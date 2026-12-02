@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -18,10 +17,10 @@ from sqlalchemy.exc import ProgrammingError
 
 from icecream.config import Settings
 from icecream.main import create_app
-from icecream.registry.store import Registry
+from icecream.registry.store import RegistryStore
 from icecream.session.middleware import COOKIE_NAME
 from icecream.session.store import SessionStore
-from tests.fakes import MemorySessionStore
+from tests.fakes import MemoryRegistry, MemorySessionStore
 
 GRAFANA = "http://grafana.test"
 COMPLIANCE = "http://compliance.test"
@@ -117,11 +116,20 @@ def fake_pool(pool: FakePool | None = None) -> WebDatabasePool:
 
 
 def memory_app(
-    settings: Settings, *, clock: Callable[[], float] = time.time, pool: FakePool | None = None
+    settings: Settings,
+    *,
+    clock: Callable[[], float] = time.time,
+    pool: FakePool | None = None,
+    registry: RegistryStore | None = None,
 ) -> FastAPI:
-    """`create_app` with sessions in memory and a fake SQL pool: no unit test reaches SQL Server."""
+    """`create_app` with sessions and the registry in memory and a fake SQL pool: no unit test
+    reaches SQL Server."""
     return create_app(
-        settings, clock=clock, sessions=MemorySessionStore(settings, clock), pool=fake_pool(pool)
+        settings,
+        clock=clock,
+        sessions=MemorySessionStore(settings, clock),
+        registry=registry or MemoryRegistry(clock),
+        pool=fake_pool(pool),
     )
 
 
@@ -137,11 +145,10 @@ class FakeClock:
 
 
 @pytest.fixture
-def settings(tmp_path: Path) -> Settings:
+def settings() -> Settings:
     return Settings(
         grafana_url=GRAFANA,
         compliance_service_url=COMPLIANCE,
-        registry_data_dir=str(tmp_path),
         session_secret="test-secret-0123456789",
         grafana_admin_token=ADMIN_TOKEN,
         migration_status_token=STATUS_TOKEN,
@@ -174,8 +181,8 @@ def client(app: FastAPI, mock: respx.MockRouter) -> Iterator[TestClient]:
 
 
 @pytest.fixture
-def registry(app: FastAPI) -> Registry:
-    registry: Registry = app.state.services.registry
+def registry(app: FastAPI) -> RegistryStore:
+    registry: RegistryStore = app.state.services.registry
     return registry
 
 

@@ -42,6 +42,10 @@ class DatabaseUnavailableError(ApiError):
         super().__init__(503, "database_unavailable", "The database can't be reached. Try again.")
 
 
+class RegistryUnavailableError(DatabaseUnavailableError):
+    """The migration registry can't be read: answered as 503, never as "not migrated"."""
+
+
 class BodyError(Exception):
     """A body express.json() would reject; answered with the one error body."""
 

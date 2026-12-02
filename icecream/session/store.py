@@ -22,6 +22,7 @@ from alerts_bi_shared.logging_setup import log
 
 from icecream.config import Settings
 from icecream.errors import DatabaseUnavailableError
+from icecream.sql import utc_naive
 
 # The id is 32 random bytes, as the spec says.
 SESSION_ID_BYTES = 32
@@ -99,11 +100,6 @@ class SessionLifetime:
         return min(self._clock() + self._ttl, data.created_at + self._max_ttl)
 
 
-def _utc(seconds: float) -> datetime:
-    """DATETIME2(3) holds UTC without a zone, to the millisecond."""
-    return datetime.fromtimestamp(round(seconds, 3), UTC).replace(tzinfo=None)
-
-
 def _seconds(moment: datetime) -> float:
     return moment.replace(tzinfo=UTC).timestamp()
 
@@ -157,9 +153,9 @@ class SqlSessionStore(SessionLifetime):
                     "user_id": data.user_id or 0,
                     "org_role": data.org_role or "",
                     "teams": json.dumps(data.teams),
-                    "created_at": _utc(data.created_at),
-                    "last_used_at": _utc(data.last_used_at),
-                    "last_verified_at": _utc(data.last_verified_at),
+                    "created_at": utc_naive(data.created_at),
+                    "last_used_at": utc_naive(data.last_used_at),
+                    "last_verified_at": utc_naive(data.last_verified_at),
                 },
             )
         return sid
@@ -193,7 +189,7 @@ class SqlSessionStore(SessionLifetime):
                     "user_id": data.user_id or 0,
                     "org_role": data.org_role or "",
                     "teams": json.dumps(data.teams),
-                    "last_verified_at": _utc(data.last_verified_at),
+                    "last_verified_at": utc_naive(data.last_verified_at),
                 },
             )
 
@@ -204,7 +200,7 @@ class SqlSessionStore(SessionLifetime):
         with self._db() as db, db.transaction():
             db.execute(
                 "UPDATE web_sessions SET last_used_at = :now WHERE id_hash = :id_hash",
-                {"now": _utc(now), "id_hash": hash_session_id(sid)},
+                {"now": utc_naive(now), "id_hash": hash_session_id(sid)},
             )
         data.last_used_at = now
 
@@ -221,6 +217,6 @@ class SqlSessionStore(SessionLifetime):
             gone = db.query(
                 """DELETE FROM web_sessions OUTPUT deleted.id_hash
                    WHERE last_used_at <= :idle OR created_at <= :old""",
-                {"idle": _utc(now - self._ttl), "old": _utc(now - self._max_ttl)},
+                {"idle": utc_naive(now - self._ttl), "old": utc_naive(now - self._max_ttl)},
             )
         return len(gone)

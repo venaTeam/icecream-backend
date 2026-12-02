@@ -12,7 +12,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from icecream.registry.store import Registry
+from icecream.registry.store import RegistryStore
 from icecream.standard import StandardSchema, classify_rule_against_schema
 
 log = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ def base_title_of(title: str) -> str | None:
 
 
 def seed_folder(
-    registry: Registry, folder_uid: str, rules: list[RegistryRule], schema: StandardSchema
+    registry: RegistryStore, folder_uid: str, rules: list[RegistryRule], schema: StandardSchema
 ) -> int:
     """One seeder pass over a folder's rules; returns the number of rows written.
 
@@ -115,7 +115,7 @@ def seed_folder(
 
 
 def compute_migrated_flags(
-    registry: Registry, folder_uid: str, v2_uids: set[str]
+    registry: RegistryStore, folder_uid: str, v2_uids: set[str]
 ) -> dict[str, bool]:
     """The migrated flag per original uid, from the registry and the folder's v2 uids."""
     flags: dict[str, bool] = {}

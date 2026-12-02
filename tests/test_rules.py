@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -13,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from icecream.config import Settings
 from icecream.main import create_app
-from icecream.registry.store import Registry
+from icecream.registry.store import RegistryStore
 from tests.conftest import (
     ADMIN_TOKEN,
     COMPLIANCE,
@@ -48,7 +47,7 @@ ADMIN_REJECTED = (
 )
 
 
-def record_clone(registry: Registry, original: str, created: str, folder: str = "f1") -> None:
+def record_clone(registry: RegistryStore, original: str, created: str, folder: str = "f1") -> None:
     registry.record_migration(
         original_uid=original,
         original_title="CPU High",
@@ -118,7 +117,7 @@ class TestLoad:
             assert response.json() == {"error": "bad_request", "message": "Not a Grafana rule URL."}
 
     def test_flags_a_migrated_rule_whose_copy_exists(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         record_clone(registry, "o1", "c1")
         mock.post(f"{COMPLIANCE}/api/v1/evaluate").respond(json=EVALUATION)
@@ -195,7 +194,7 @@ class TestLoadFolder:
 
 class TestLoadFolderClassified:
     def test_splits_seeds_and_flags(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_schema(mock)
         mock_permissions(mock, TEAM_VIEW)
@@ -257,7 +256,7 @@ class TestClone:
         assert not create.called
 
     def test_allowed_by_team_creates_the_copy_and_records_it(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_permissions(mock, TEAM_EDIT)
         create = mock.post(RULES).respond(json={"uid": "new1"})
@@ -284,7 +283,7 @@ class TestClone:
         assert (row.created_uid, row.created_via, row.deleted_original, row.migrated_by) == (
             "new1",
             "clone",
-            0,
+            False,
             USERNAME,
         )
 
@@ -356,7 +355,7 @@ class TestCloneAndDelete:
         mock.get(RULES).respond(json=[grafana_rule("o1", "CPU High")])
 
     def test_records_one_row(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_permissions(mock, TEAM_EDIT)
         mock.post(RULES).respond(json={"uid": "new1"})
@@ -367,7 +366,7 @@ class TestCloneAndDelete:
         rows = registry.migrations_for_folder("f1")
         assert [
             (r.original_uid, r.created_uid, r.created_via, r.deleted_original) for r in rows
-        ] == [("o1", "new1", "clone-and-delete", 1)]
+        ] == [("o1", "new1", "clone-and-delete", True)]
 
     def test_no_edit_on_the_source_changes_nothing(
         self, logged_in: TestClient, mock: respx.MockRouter
@@ -385,7 +384,7 @@ class TestCloneAndDelete:
         assert not create.called
 
     def test_the_copy_is_recorded_even_when_the_delete_fails(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_permissions(mock, TEAM_EDIT)
         mock.post(RULES).respond(json={"uid": "new1"})
@@ -394,7 +393,7 @@ class TestCloneAndDelete:
         assert response.status_code == 502
         row = registry.latest_migration_for_original("o1")
         assert row is not None
-        assert (row.created_uid, row.deleted_original) == ("new1", 0)
+        assert (row.created_uid, row.deleted_original) == ("new1", False)
 
 
 class TestFolderPermission:
@@ -444,7 +443,7 @@ class TestFolderPermission:
 
 class TestCreateAndView:
     def test_create_records_a_new_rule(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_schema(mock)
         mock_permissions(mock, TEAM_EDIT)
@@ -502,7 +501,7 @@ class TestCreateAndView:
         assert sent["annotations"] == COMPLIANT_ANNOTATIONS
 
     def test_view_delete(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock.get(f"{RULES}/c1").respond(json=grafana_rule("c1", "CPU High-v2", compliant=True))
         mock_permissions(mock, [])
@@ -570,14 +569,11 @@ class TestProxies:
 
 
 class TestAdminVariants:
-    def test_basic_auth_admin_and_a_grafana_sub_path(
-        self, tmp_path: Path, mock: respx.MockRouter
-    ) -> None:
+    def test_basic_auth_admin_and_a_grafana_sub_path(self, mock: respx.MockRouter) -> None:
         grafana = f"{GRAFANA}/grafana"
         settings = Settings(
             grafana_url=grafana,
             compliance_service_url=COMPLIANCE,
-            registry_data_dir=str(tmp_path),
             grafana_admin_username="admin",
             grafana_admin_password="adminpw",
         )
@@ -613,9 +609,9 @@ class TestAdminVariants:
         }
         assert folder["rules"][0]["rule_url"] == f"{grafana}/alerting/grafana/o1/view"
 
-    def test_admin_credentials_are_required(self, tmp_path: Path) -> None:
+    def test_admin_credentials_are_required(self) -> None:
         with pytest.raises(ValueError, match="GRAFANA_ADMIN_TOKEN"):
-            create_app(Settings(registry_data_dir=str(tmp_path)))
+            create_app(Settings())
 
     def test_grafana_unreachable_is_a_502(
         self, logged_in: TestClient, mock: respx.MockRouter

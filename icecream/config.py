@@ -39,8 +39,6 @@ class Settings:
     session_cookie_secure: str = "auto"
     log_level: str = "info"
     cors_origins: tuple[str, ...] = ("http://localhost:5173",)
-    # The registry SQLite file lives here, on a persistent volume (sessions are in SQL Server).
-    registry_data_dir: str = "./data"
     grafana_admin_username: str | None = None
     grafana_admin_password: str | None = None
     # Service-account token (glsa_...); wins over the admin username/password.
@@ -114,7 +112,6 @@ class Settings:
             cors_origins=parse_origins(env["CORS_ORIGIN"])
             if "CORS_ORIGIN" in env
             else defaults.cors_origins,
-            registry_data_dir=env.get("REGISTRY_DATA_DIR", defaults.registry_data_dir),
             grafana_admin_username=env.get("GRAFANA_ADMIN_USERNAME"),
             grafana_admin_password=env.get("GRAFANA_ADMIN_PASSWORD"),
             grafana_admin_token=env.get("GRAFANA_ADMIN_TOKEN"),

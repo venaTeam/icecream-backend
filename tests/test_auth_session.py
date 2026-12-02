@@ -6,12 +6,10 @@ import base64
 import json
 from collections.abc import Iterator
 from email.utils import parsedate_to_datetime
-from pathlib import Path
 
 import httpx
 import pytest
 import respx
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings
@@ -127,7 +125,7 @@ class TestLogin:
         # The password is checked once, then dropped: nothing a store holds is named for it.
         assert PASSWORD not in repr(session)
 
-    def test_cookie_secure_modes(self, tmp_path: Path, mock: respx.MockRouter) -> None:
+    def test_cookie_secure_modes(self, mock: respx.MockRouter) -> None:
         for mode, proto, expected in [
             ("auto", "https, http", True),
             ("auto", "http", False),
@@ -136,7 +134,6 @@ class TestLogin:
         ]:
             settings = Settings(
                 grafana_url=GRAFANA,
-                registry_data_dir=str(tmp_path / mode / proto),
                 grafana_admin_token="t",
                 session_cookie_secure=mode,
             )
@@ -446,10 +443,3 @@ class TestRobustness:
             headers={"Content-Type": "application/json"},
         )
         assert response.status_code == 200
-
-    def test_start_and_stop_leave_no_registry_wal(self, settings: Settings, app: FastAPI) -> None:
-        with TestClient(app):
-            pass
-        data_dir = Path(settings.registry_data_dir)
-        assert (data_dir / "migrations.db").exists()
-        assert not (data_dir / "migrations.db-wal").exists()

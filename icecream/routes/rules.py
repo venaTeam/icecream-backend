@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from icecream.aio import gather_limited
 from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
@@ -140,7 +141,9 @@ async def load_rule(request: Request, caller: CallerDep, services: ServicesDep) 
                 data["folder_uid"] = folder_uid
             # An already-migrated rule still opens; the frontend shows a warning. On a
             # failed copy check the flag stays unset (a missing badge is recoverable).
-            previous = services.registry.latest_migration_for_original(data["rule_uid"])
+            previous = await run_in_threadpool(
+                services.registry.latest_migration_for_original, data["rule_uid"]
+            )
             if previous is not None and previous.created_uid:
                 try:
                     if await _copy_exists(services.admin, previous.created_uid):
@@ -224,7 +227,7 @@ async def _list_entry(
         schema, rule.get("labels") or {}, rule.get("annotations") or {}
     ):
         return skipped("already_v2", "Already on the v2 standard.")
-    previous = services.registry.latest_migration_for_original(uid)
+    previous = await run_in_threadpool(services.registry.latest_migration_for_original, uid)
     if previous is not None and previous.created_uid:
         try:
             copy_exists = await _copy_exists(services.admin, previous.created_uid)
@@ -309,7 +312,8 @@ async def load_folder_classified(
         # One-time seeder pass on the first load of this folder (plan section 6),
         # over the rules fetched above; no extra Grafana calls.
         try:
-            seed_folder(
+            await run_in_threadpool(
+                seed_folder,
                 services.registry,
                 folder_uid,
                 [
@@ -327,7 +331,9 @@ async def load_folder_classified(
             # A registry failure must never break the folder load.
             log.warning("[load-folder-classified] seeding failed", exc_info=True)
 
-        flags = compute_migrated_flags(services.registry, folder_uid, {rule["uid"] for rule in v2})
+        flags = await run_in_threadpool(
+            compute_migrated_flags, services.registry, folder_uid, {rule["uid"] for rule in v2}
+        )
         for rule in v1:
             if flags.get(rule["uid"]):
                 rule["migrated"] = True
@@ -363,7 +369,13 @@ async def delete_rule_view(uid: str, caller: CallerDep, services: ServicesDep) -
         log.info("[view-delete] deleting rule %s", uid)
         await services.admin.delete_rule(uid)
         # Audit note only: the copy-exists guard makes the original migratable again.
-        services.registry.record_view_delete(uid, rule.get("title") or "", folder_uid, caller.login)
+        await run_in_threadpool(
+            services.registry.record_view_delete,
+            uid,
+            rule.get("title") or "",
+            folder_uid,
+            caller.login,
+        )
         return JSONResponse({"status": "ok", "deleted": uid})
     except Exception as exc:
         return _rule_error(exc, "view-delete")
@@ -483,7 +495,7 @@ async def _perform_clone(
     # Click-time registry re-check: a rule migrated moments ago (same batch, or
     # another user) is not cloned again while its copy exists. Only a 404 means
     # the copy is gone; any other failure blocks, so nothing duplicates silently.
-    previous = services.registry.latest_migration_for_original(uid)
+    previous = await run_in_threadpool(services.registry.latest_migration_for_original, uid)
     if previous is not None and previous.created_uid:
         try:
             exists = await _copy_exists(admin, previous.created_uid)
@@ -574,7 +586,8 @@ async def _perform_clone(
     # Recorded as soon as the copy exists, so a later failure can't leave it unrecorded.
     row_id = None
     if new_uid:
-        row_id = services.registry.record_migration(
+        row_id = await run_in_threadpool(
+            services.registry.record_migration,
             original_uid=original.get("uid") or None,
             original_title=original.get("title") or None,
             created_uid=new_uid,
@@ -609,7 +622,7 @@ async def clone_and_delete_rule(
         log.info("[clone-and-delete] deleting original rule %s", uid)
         await services.admin.delete_rule(uid)
         if row_id is not None:
-            services.registry.mark_original_deleted(row_id)
+            await run_in_threadpool(services.registry.mark_original_deleted, row_id)
         return JSONResponse({**result, "original_deleted": True})
     except Exception as exc:
         return _rule_error(exc, "clone-and-delete")
@@ -650,7 +663,8 @@ async def create_rule(request: Request, caller: CallerDep, services: ServicesDep
 
         # A brand-new rule has no original; the row is history.
         if new_uid:
-            services.registry.record_migration(
+            await run_in_threadpool(
+                services.registry.record_migration,
                 original_uid=None,
                 original_title=None,
                 created_uid=new_uid,

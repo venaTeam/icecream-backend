@@ -21,13 +21,12 @@ from icecream import health
 from icecream.compliance.client import COMPLIANCE_TIMEOUT, ComplianceClient
 from icecream.config import ADMIN_CREDENTIALS_REQUIRED, Settings
 from icecream.cors import CorsMiddleware, OriginCheckMiddleware
-from icecream.db import Database
 from icecream.deps import Services
 from icecream.errors import register_error_handlers
 from icecream.grafana.client import GrafanaClient
 from icecream.jsonio import BodyLimitMiddleware
 from icecream.logs import configure
-from icecream.registry.store import REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL, Registry
+from icecream.registry.store import RegistryStore, SqlRegistry
 from icecream.routes import (
     auth,
     backtest,
@@ -72,7 +71,7 @@ def create_app(
     *,
     clock: Callable[[], float] = time.time,
     sessions: SessionStore | None = None,
-    registry: Registry | None = None,
+    registry: RegistryStore | None = None,
     pool: WebDatabasePool | None = None,
 ) -> FastAPI:
     if settings is None:
@@ -84,10 +83,8 @@ def create_app(
     configure(settings)
     sql_pool = open_pool(settings) if pool is None else pool
 
-    data_dir = Path(settings.registry_data_dir)
-    registry_db = Database(data_dir / REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL)
     if registry is None:
-        registry = Registry(registry_db)
+        registry = SqlRegistry(sql_pool, clock)
     if sessions is None:
         sessions = SqlSessionStore(sql_pool, settings, clock)
 
@@ -134,9 +131,6 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        # Open the registry now so a clean stop always checkpoints a leftover -wal.
-        with registry_db.connection():
-            pass
         log.info("UI backend listening on port %s", settings.port)
         log.info("Compliance service: %s", settings.compliance_service_url)
         cleanup = asyncio.create_task(_clean_up_sessions(sessions, rechecker))
@@ -148,7 +142,6 @@ def create_app(
                 await cleanup
             await grafana_http.aclose()
             await compliance_http.aclose()
-            registry.close()
             sql_pool.dispose()
 
     # One schema per model, so the generated client's names are the models' own.

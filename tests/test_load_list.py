@@ -8,7 +8,7 @@ import httpx
 import respx
 from fastapi.testclient import TestClient
 
-from icecream.registry.store import Registry
+from icecream.registry.store import RegistryStore
 from tests.conftest import GRAFANA, RULES, USERNAME, grafana_rule, mock_permissions, mock_schema
 
 LIMIT_MESSAGE = {"error": "bad_request", "message": "rule_urls must list 1 to 50 rule URLs."}
@@ -20,7 +20,7 @@ def url(uid: str) -> str:
 
 class TestLoadList:
     def test_sorts_rules_into_loadable_and_skipped(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_schema(mock)
         mock_permissions(mock, [{"teamId": 7, "permission": 1}])
@@ -148,7 +148,7 @@ class TestLoadList:
         assert response.status_code == 502
 
     def test_a_failed_copy_check_lists_the_rule_instead_of_failing(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_schema(mock)
         mock_permissions(mock, [{"teamId": 7, "permission": 1}])

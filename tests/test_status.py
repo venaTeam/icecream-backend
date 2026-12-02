@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import httpx
 import respx
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings
-from icecream.registry.store import Registry
+from icecream.registry.store import RegistryStore
 from tests.conftest import ADMIN_TOKEN, GRAFANA, RULES, STATUS_TOKEN, memory_app
 
 PATH = "/api/rules/migration-status"
 AUTH = {"Authorization": f"Bearer {STATUS_TOKEN}"}
 
 
-def record(registry: Registry, original: str, created: str) -> None:
+def record(registry: RegistryStore, original: str, created: str) -> None:
     registry.record_migration(
         original_uid=original,
         original_title=None,
@@ -31,7 +29,7 @@ def record(registry: Registry, original: str, created: str) -> None:
 
 class TestMigrationStatus:
     def test_lists_rules_whose_copy_still_exists(
-        self, client: TestClient, mock: respx.MockRouter, registry: Registry
+        self, client: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         record(registry, "a", "a-v2")
         record(registry, "b", "b-v2")
@@ -46,7 +44,7 @@ class TestMigrationStatus:
         assert listing.calls.last.request.headers["Authorization"] == f"Bearer {ADMIN_TOKEN}"
 
     def test_a_hundred_uids_cost_one_grafana_call(
-        self, client: TestClient, mock: respx.MockRouter, registry: Registry
+        self, client: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         for i in range(100):
             record(registry, f"r{i}", f"r{i}-v2")
@@ -90,7 +88,7 @@ class TestMigrationStatus:
             assert response.json()["message"] == "rule_uids must list 1 to 100 rule UIDs."
 
     def test_grafana_failure_is_a_502(
-        self, client: TestClient, mock: respx.MockRouter, registry: Registry
+        self, client: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         record(registry, "a", "a-v2")
         for failure in (httpx.Response(500), httpx.Response(401)):
@@ -99,10 +97,8 @@ class TestMigrationStatus:
         mock.get(RULES).mock(side_effect=httpx.ConnectTimeout("slow"))
         assert client.post(PATH, json={"rule_uids": ["a"]}, headers=AUTH).status_code == 502
 
-    def test_off_without_a_configured_token(self, tmp_path: Path) -> None:
-        settings = Settings(
-            grafana_url=GRAFANA, registry_data_dir=str(tmp_path), grafana_admin_token="t"
-        )
+    def test_off_without_a_configured_token(self) -> None:
+        settings = Settings(grafana_url=GRAFANA, grafana_admin_token="t")
         with TestClient(memory_app(settings)) as client:
             response = client.post(PATH, json={"rule_uids": ["a"]}, headers=AUTH)
         assert (response.status_code, response.json()) == (

@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import sqlite3
-from pathlib import Path
-
 import pytest
 
 from icecream.config import Settings
-from icecream.db import Database
 from icecream.standard import classify_rule_against_schema
 from icecream.urls import parse_folder_uid, parse_rule_uid, rule_view_url
 from tests.conftest import COMPLIANT_ANNOTATIONS, COMPLIANT_LABELS, SCHEMA
@@ -120,19 +116,3 @@ class TestClassification:
 )
 def test_folder_uids_from_urls_are_validated(value: str) -> None:
     assert parse_folder_uid(value) is None
-
-
-def test_a_failed_commit_does_not_wedge_later_transactions(tmp_path: Path) -> None:
-    db = Database(
-        tmp_path / "t.db",
-        "CREATE TABLE IF NOT EXISTS p (id INTEGER PRIMARY KEY);"
-        "CREATE TABLE IF NOT EXISTS c (pid INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);",
-    )
-    with db.connection() as conn:
-        conn.execute("PRAGMA foreign_keys=ON")
-    # A deferred foreign-key violation fails COMMIT and SQLite keeps the transaction open.
-    with pytest.raises(sqlite3.IntegrityError), db.transaction() as conn:
-        conn.execute("INSERT INTO c VALUES (99)")
-    with db.transaction() as conn:
-        conn.execute("INSERT INTO p VALUES (1)")
-    db.close()
