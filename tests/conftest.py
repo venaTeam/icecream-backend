@@ -205,7 +205,7 @@ def use_cookie(client: TestClient, value: str) -> None:
 def login(client: TestClient, **headers: str) -> httpx.Response:
     response: httpx.Response = client.post(
         "/api/auth/login",
-        json={"grafana_username": USERNAME, "grafana_password": PASSWORD},
+        json={"username": USERNAME, "password": PASSWORD},
         headers=headers,
     )
     return response

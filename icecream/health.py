@@ -13,6 +13,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
 
+from icecream.contract.models import ErrorBody, Status
 from icecream.deps import ServicesDep
 
 SCHEMA_TABLES: dict[str, tuple[str, ...]] = {
@@ -101,7 +102,7 @@ def schema_problems(db: Database) -> list[str]:
     return problems
 
 
-@router.get("/healthz")
+@router.get("/healthz", response_model=Status, responses={503: {"model": ErrorBody}})
 def healthz(services: ServicesDep) -> JSONResponse:
     """No session and no origin check: probes call it. Sync, so the query runs off the loop."""
     try:

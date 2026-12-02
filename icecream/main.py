@@ -24,9 +24,21 @@ from icecream.db import Database
 from icecream.deps import Services
 from icecream.errors import register_error_handlers
 from icecream.grafana.client import GrafanaClient
+from icecream.jsonio import BodyLimitMiddleware
 from icecream.logs import configure
 from icecream.registry.store import REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL, Registry
-from icecream.routes import auth, backtest, policies, rules, standard, status
+from icecream.routes import (
+    auth,
+    backtest,
+    checks,
+    policies,
+    rules,
+    rules_api,
+    standard,
+    status,
+    teams,
+    weekly,
+)
 from icecream.session.middleware import SessionMiddleware
 from icecream.session.recheck import SessionRechecker, TeamDirectory
 from icecream.session.store import SESSIONS_FILE_NAME, SESSIONS_SCHEMA_SQL, SqliteSessionStore
@@ -142,12 +154,32 @@ def create_app(
             sessions_db.close()
             sql_pool.dispose()
 
-    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    # One schema per model, so the generated client's names are the models' own.
+    app = FastAPI(
+        lifespan=lifespan,
+        title="Icecream",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url="/api/openapi.json",
+        separate_input_output_schemas=False,
+    )
     app.state.services = services
     register_error_handlers(app)
 
     # The status route first: it sits under /api/rules but needs no session.
-    for module in (health, status, auth, standard, policies, rules, backtest):
+    for module in (
+        health,
+        status,
+        auth,
+        standard,
+        policies,
+        rules,
+        backtest,
+        teams,
+        weekly,
+        rules_api,
+        checks,
+    ):
         app.include_router(module.router)
 
     # The last added runs first: CORS answers preflights, then the origin check,
@@ -164,6 +196,7 @@ def create_app(
         exempt_paths=frozenset({status.STATUS_PATH}),
     )
     app.add_middleware(CorsMiddleware, origins=settings.cors_origins)
+    app.add_middleware(BodyLimitMiddleware)
     # Outermost: one `http.request` record for every request, whatever answers it.
     app.add_middleware(RequestLogMiddleware)
     return app

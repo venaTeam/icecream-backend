@@ -36,7 +36,10 @@ from icecream.validation import NonEmptyStr, StrictBody, StringRecord, parse_bod
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/rules", dependencies=[Depends(require_session)])
+# The migration tool's routes, out of the contract until ICE-11 and ICE-18 replace their screens.
+router = APIRouter(
+    prefix="/api/rules", dependencies=[Depends(require_session)], include_in_schema=False
+)
 
 UNTITLED_RULE = "Untitled rule"
 NO_EDIT_PERMISSION = (

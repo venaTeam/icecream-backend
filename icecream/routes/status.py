@@ -22,7 +22,7 @@ STATUS_PATH = "/api/rules/migration-status"
 MAX_STATUS_UIDS = 100
 STATUS_MESSAGE = f"rule_uids must list 1 to {MAX_STATUS_UIDS} rule UIDs."
 
-router = APIRouter()
+router = APIRouter(include_in_schema=False)
 
 
 class StatusBody(StrictBody):

@@ -81,7 +81,7 @@ class TestLogin:
     ) -> None:
         mock_login(mock)
         response = login(client)
-        assert (response.status_code, response.json()) == (200, {"status": "ok"})
+        assert (response.status_code, response.json()) == (200, {"login": USERNAME})
         cookie = response.headers["set-cookie"]
         assert cookie.startswith(f"{COOKIE_NAME}=s%3A")
         for attribute in ("; Path=/", "; HttpOnly", "; SameSite=Lax"):
@@ -212,18 +212,30 @@ class TestLogin:
     @pytest.mark.parametrize(
         "body",
         [
+            {"username": "", "password": "x"},
+            {"username": "alice", "password": ""},
+        ],
+    )
+    def test_rejects_an_empty_field(self, client: TestClient, body: object) -> None:
+        response = client.post("/api/auth/login", json=body)
+        assert response.status_code == 400
+        assert response.json() == {"error": "bad_request", "message": "Invalid login payload."}
+
+    @pytest.mark.parametrize(
+        "body",
+        [
             {},
-            {"grafana_username": "alice"},
-            {"grafana_username": "", "grafana_password": "x"},
-            {"grafana_username": "alice", "grafana_password": 5},
-            {"grafana_username": "alice", "grafana_password": None},
+            {"username": "alice"},
+            {"username": "alice", "password": 5},
+            {"username": "alice", "password": None},
             ["alice", "x"],
         ],
     )
     def test_rejects_an_invalid_payload(self, client: TestClient, body: object) -> None:
         response = client.post("/api/auth/login", json=body)
-        assert response.status_code == 400
-        assert response.json() == {"error": "bad_request", "message": "Invalid login payload."}
+        assert response.status_code == 422
+        assert response.json()["error"] == "invalid_request"
+        assert "5" not in response.text
 
     def test_malformed_json_is_a_400(self, client: TestClient) -> None:
         response = client.post(
@@ -234,14 +246,13 @@ class TestLogin:
             {"error": "bad_request", "message": "Bad Request"},
         )
 
-    def test_a_non_json_body_counts_as_empty(self, client: TestClient) -> None:
+    def test_a_non_json_body_is_refused(self, client: TestClient) -> None:
         response = client.post(
             "/api/auth/login",
-            content=json.dumps({"grafana_username": "a", "grafana_password": "b"}),
+            content=json.dumps({"username": "a", "password": "b"}),
             headers={"Content-Type": "text/plain"},
         )
-        assert response.status_code == 400
-        assert response.json()["message"] == "Invalid login payload."
+        assert (response.status_code, response.json()["error"]) == (422, "invalid_request")
 
     def test_login_starts_a_new_session_id(
         self, logged_in: TestClient, mock: respx.MockRouter
@@ -387,7 +398,7 @@ class TestRobustness:
 
     def test_a_chunked_body_over_the_limit_is_refused(self, client: TestClient) -> None:
         def chunks() -> Iterator[bytes]:
-            yield b'{"grafana_username": "'
+            yield b'{"username": "'
             for _ in range(200):
                 yield b"x" * 1024
             yield b'"}'
@@ -401,7 +412,7 @@ class TestRobustness:
         self, client: TestClient, mock: respx.MockRouter
     ) -> None:
         mock_login(mock)
-        body = "\ufeff" + json.dumps({"grafana_username": USERNAME, "grafana_password": PASSWORD})
+        body = "\ufeff" + json.dumps({"username": USERNAME, "password": PASSWORD})
         response = client.post(
             "/api/auth/login",
             content=body.encode("utf-8"),

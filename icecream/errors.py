@@ -96,6 +96,7 @@ def grafana_error(exc: Exception, fallback_error: str = "request_failed") -> JSO
 _HTTP_ERRORS = {
     404: ("not_found", "Not found."),
     405: ("method_not_allowed", "Method not allowed."),
+    413: ("too_large", "Payload Too Large"),
 }
 
 

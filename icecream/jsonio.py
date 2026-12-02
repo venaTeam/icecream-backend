@@ -7,13 +7,37 @@ import json
 from typing import Any, NoReturn
 
 from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from icecream.errors import BodyError
 
 # express.json()'s default limit ("100kb").
 JSON_BODY_LIMIT_BYTES = 100 * 1024
 _JSON_WHITESPACE = " \t\n\r"
+
+
+class BodyLimitMiddleware:
+    """Refuses a body over the limit as it streams in, for typed routes too (they read it
+    themselves, past `read_json_body`)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        size = 0
+
+        async def limited() -> Message:
+            nonlocal size
+            message = await receive()
+            size += len(message.get("body", b""))
+            if size > JSON_BODY_LIMIT_BYTES:
+                # An HTTPException: FastAPI's typed body reader re-raises it as it is.
+                raise HTTPException(413)
+            return message
+
+        await self.app(scope, limited if scope["type"] == "http" else receive, send)
 
 
 def dumps(value: Any) -> str:

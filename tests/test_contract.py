@@ -1,0 +1,178 @@
+"""The API contract: the committed OpenAPI file, every planned route, and the stubs."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+CONTRACT = Path(__file__).resolve().parent.parent / "contract" / "openapi.json"
+NOT_BUILT = {"error": "not_implemented", "message": "Not built yet."}
+COMMON_ERRORS = {"401", "403", "422", "502", "503"}
+
+# The technical plan's "Backend API" table, without /api/team-names and with
+# /api/teams/{team_id}/tabs (MVP plans index, open question 3).
+PLANNED = [
+    ("post", "/api/auth/login"),
+    ("post", "/api/auth/logout"),
+    ("get", "/api/auth/me"),
+    ("get", "/api/teams"),
+    ("get", "/api/teams/{team_id}"),
+    ("post", "/api/teams"),
+    ("put", "/api/teams/{team_id}"),
+    ("get", "/api/policies"),
+    ("get", "/api/standard"),
+    ("get", "/api/teams/{team_id}/weeks"),
+    ("get", "/api/teams/{team_id}/overview"),
+    ("get", "/api/teams/{team_id}/plan"),
+    ("get", "/api/teams/{team_id}/alerts"),
+    ("get", "/api/teams/{team_id}/alerts/{alert_id}"),
+    ("get", "/api/teams/{team_id}/tabs"),
+    ("get", "/api/teams/{team_id}/rules"),
+    ("get", "/api/rules/{uid}"),
+    ("post", "/api/rules/resolve"),
+    ("get", "/api/folders/{uid}/rules"),
+    ("get", "/api/rules/{uid}/form"),
+    ("post", "/api/rules/{uid}/migrate"),
+    ("post", "/api/rules"),
+    ("put", "/api/rules/{uid}"),
+    ("delete", "/api/rules/{uid}"),
+    ("post", "/api/rules/{uid}/fixed-checks"),
+    ("get", "/api/rules/{uid}/fixed-checks/{check_id}"),
+    ("post", "/api/teams/{team_id}/folders/{uid}/fixed-checks"),
+    ("get", "/healthz"),
+]
+# Routes that answer without a session.
+OPEN = {("post", "/api/auth/login"), ("post", "/api/auth/logout"), ("get", "/healthz")}
+
+
+@pytest.fixture
+def schema(app: FastAPI) -> dict[str, Any]:
+    return app.openapi()
+
+
+def operations(schema: dict[str, Any]) -> set[tuple[str, str]]:
+    return {(method, path) for path, item in schema["paths"].items() for method in item}
+
+
+def test_openapi_is_committed(schema: dict[str, Any]) -> None:
+    # Regenerate with: python -m icecream.contract > contract/openapi.json
+    assert schema == json.loads(CONTRACT.read_text())
+
+
+def test_every_planned_route_exists(schema: dict[str, Any]) -> None:
+    assert len(PLANNED) == len(set(PLANNED)) == 28
+    assert set(PLANNED) <= operations(schema)
+
+
+def test_only_planned_routes_are_published(schema: dict[str, Any]) -> None:
+    assert operations(schema) == set(PLANNED)
+
+
+def test_old_routes_hidden(schema: dict[str, Any]) -> None:
+    for path in (
+        "/api/rules/load",
+        "/api/rules/migration-status",
+        "/api/standard/schema",
+        "/api/notification-policies",
+        "/api/backtest",
+        "/api/team-names",
+    ):
+        assert path not in schema["paths"]
+
+
+def test_every_route_declares_its_errors(schema: dict[str, Any]) -> None:
+    error_ref = {"$ref": "#/components/schemas/ErrorBody"}
+    for method, path in PLANNED:
+        responses = schema["paths"][path][method]["responses"]
+        errors = {code for code in responses if code[0] in "45"}
+        expected = {"503"} if path == "/healthz" else COMMON_ERRORS
+        assert expected <= errors, (method, path)
+        for code in errors:
+            assert responses[code]["content"]["application/json"]["schema"] == error_ref
+
+
+def test_error_body_lists_the_codes(schema: dict[str, Any]) -> None:
+    description = schema["components"]["schemas"]["ErrorBody"]["description"]
+    for code in ("bad_request", "unauthorized", "forbidden", "not_found", "invalid_request"):
+        assert f"`{code}`" in description
+
+
+def test_login_takes_login_in_and_answers_me(schema: dict[str, Any]) -> None:
+    login = schema["paths"]["/api/auth/login"]["post"]
+    body = login["requestBody"]["content"]["application/json"]["schema"]
+    answer = login["responses"]["200"]["content"]["application/json"]["schema"]
+    assert (body, answer) == (
+        {"$ref": "#/components/schemas/LoginIn"},
+        {"$ref": "#/components/schemas/Me"},
+    )
+
+
+def test_rule_row_names_its_schema(schema: dict[str, Any]) -> None:
+    row = schema["components"]["schemas"]["RuleRow"]
+    assert set(row["properties"]) == {
+        "uid",
+        "title",
+        "schema",
+        "state",
+        "problems",
+        "alerts",
+        "url",
+        "migrated",
+    }
+
+
+@pytest.mark.parametrize(
+    ("method", "path"), [route for route in PLANNED if route not in OPEN], ids=str
+)
+def test_contract_routes_need_a_session(client: TestClient, method: str, path: str) -> None:
+    response = client.request(method, path.replace("{", "").replace("}", ""), json={})
+    assert (response.status_code, response.json()["error"]) == (401, "unauthorized")
+
+
+def test_stub_answers_501(logged_in: TestClient) -> None:
+    response = logged_in.get("/api/teams/x/overview")
+    assert (response.status_code, response.json()) == (501, NOT_BUILT)
+
+
+@pytest.mark.parametrize("path", ["/api/rules/{uid}", "/api/folders/{uid}/rules"])
+def test_rules_read_names_team(schema: dict[str, Any], logged_in: TestClient, path: str) -> None:
+    parameters = schema["paths"][path]["get"]["parameters"]
+    team = next(p for p in parameters if p["name"] == "team")
+    assert (team["in"], team["required"]) == ("query", True)
+
+    url = path.replace("{uid}", "r1")
+    response = logged_in.get(url)
+    assert (response.status_code, response.json()["fields"]) == (
+        422,
+        {"query.team": "Field required"},
+    )
+    assert logged_in.get(url, params={"team": "t1"}).status_code == 501
+
+
+@pytest.mark.parametrize(
+    ("query", "status"),
+    [
+        ("problem=stuck&schema=v1&page=1", 501),
+        ("problem=bogus", 422),
+        ("schema=v3", 422),
+        ("page=0", 422),
+        ("q=" + "x" * 201, 422),
+        ("week=not-a-date", 422),
+    ],
+)
+def test_alerts_parameters_are_checked(logged_in: TestClient, query: str, status: int) -> None:
+    assert logged_in.get(f"/api/teams/t1/alerts?{query}").status_code == status
+
+
+def test_rules_state_is_checked(logged_in: TestClient) -> None:
+    assert logged_in.get("/api/teams/t1/rules?state=migrated").status_code == 501
+    assert logged_in.get("/api/teams/t1/rules?state=bogus").status_code == 422
+
+
+def test_openapi_served_without_a_session(client: TestClient, schema: dict[str, Any]) -> None:
+    assert client.get("/api/openapi.json").json() == schema

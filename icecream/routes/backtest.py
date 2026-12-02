@@ -12,7 +12,7 @@ from icecream.deps import ServicesDep, require_session
 from icecream.errors import compliance_answer, compliance_error
 from icecream.validation import JsInt, JsNumber, NonEmptyStr, StrictBody, parse_body
 
-router = APIRouter(dependencies=[Depends(require_session)])
+router = APIRouter(dependencies=[Depends(require_session)], include_in_schema=False)
 
 
 class BacktestBody(StrictBody):

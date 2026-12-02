@@ -1,4 +1,4 @@
-"""Login and logout."""
+"""Login, logout and who is signed in."""
 
 from __future__ import annotations
 
@@ -6,40 +6,36 @@ import asyncio
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends
 
-from icecream.deps import ServicesDep, SessionDep
-from icecream.errors import error_response
+from icecream.contract import errors, not_built
+from icecream.contract.models import LoginIn, Me, Status
+from icecream.deps import ServicesDep, SessionDep, require_session
+from icecream.errors import ApiError
 from icecream.grafana.errors import GrafanaAPIError, GrafanaAuthError
 from icecream.grafana.users import role_in_org, team_refs
 from icecream.session.store import SessionData
-from icecream.validation import NonEmptyStr, StrictBody, parse_body
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth")
 
 
-class LoginBody(StrictBody):
-    grafana_username: NonEmptyStr
-    grafana_password: NonEmptyStr
-
-
-@router.post("/login")
-async def login(request: Request, services: ServicesDep, session: SessionDep) -> JSONResponse:
-    body = await parse_body(request, LoginBody, "Invalid login payload.")
-    grafana = services.user_grafana(body.grafana_username, body.grafana_password)
+@router.post("/login", responses=errors(400))
+async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me:
+    if not body.username or not body.password:
+        raise ApiError(400, "bad_request", "Invalid login payload.")
+    grafana = services.user_grafana(body.username, body.password)
 
     # The password is checked by Grafana (and LDAP behind it) and then dropped.
     try:
         user = await grafana.get_current_user()
     except GrafanaAuthError:
-        return error_response(401, "unauthorized", "Invalid Grafana credentials.")
+        raise ApiError(401, "unauthorized", "Invalid Grafana credentials.") from None
     except GrafanaAPIError as exc:
-        return error_response(exc.status_code, "grafana_error", str(exc))
+        raise ApiError(exc.status_code, "grafana_error", str(exc)) from None
     except Exception as exc:
-        return error_response(502, "grafana_error", f"Could not reach Grafana: {exc}")
+        raise ApiError(502, "grafana_error", f"Could not reach Grafana: {exc}") from None
 
     teams: list[dict[str, Any]] = []
     org_role = None
@@ -59,10 +55,11 @@ async def login(request: Request, services: ServicesDep, session: SessionDep) ->
         log.warning("[login] could not fetch user teams/org role: %s", exc)
         verified_at = 0.0
 
+    who = user.get("login") or body.username
     try:
         session.login(
             SessionData(
-                login=user.get("login") or body.grafana_username,
+                login=who,
                 user_id=user.get("id"),
                 org_role=org_role,
                 teams=teams,
@@ -71,11 +68,16 @@ async def login(request: Request, services: ServicesDep, session: SessionDep) ->
         )
     except Exception:
         log.exception("Session save failed")
-        return error_response(500, "session_error", "Could not save session.")
-    return JSONResponse({"status": "ok"})
+        raise ApiError(500, "session_error", "Could not save session.") from None
+    return Me(login=who)
 
 
-@router.post("/logout")
-async def logout(session: SessionDep) -> JSONResponse:
+@router.post("/logout", responses=errors())
+async def logout(session: SessionDep) -> Status:
     session.destroy()
-    return JSONResponse({"status": "ok"})
+    return Status(status="ok")
+
+
+@router.get("/me", dependencies=[Depends(require_session)], responses=errors(501))
+async def me() -> Me:
+    not_built()

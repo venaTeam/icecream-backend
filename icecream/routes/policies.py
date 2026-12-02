@@ -10,7 +10,7 @@ from icecream.errors import compliance_answer, compliance_error
 from icecream.standard import OPERATOR_LABEL_PREFIX
 from icecream.urls import quote_component
 
-router = APIRouter(dependencies=[Depends(require_session)])
+router = APIRouter(dependencies=[Depends(require_session)], include_in_schema=False)
 
 
 @router.get("/api/notification-policies")
