@@ -1,0 +1,18 @@
+alerts_bi_shared-0.1.11-py3-none-any.whl
+
+repo:    alerts-bi-admin (https://github.com/venaTeam/alerts-bi-admin), path packages/shared
+branch:  feat/icecream (local only when vendored; alerts-bi-admin's released shared is 0.1.10)
+commit:  3a727039db35df2dc4cb9018c7cd34d96f31d2a4
+         (the last commit touching packages/shared, "fix(shared): read no uid from an alerting
+         link that has only the ..."; the tree was clean when built)
+sha256:  958d4c3cd7507eb2e485e8c741768807b0dfa800fec0d17a3f78d6eb7c6dad56 (see SHA256SUMS)
+
+Rebuild, from a checkout of that commit (the wheel comes out byte-identical, so the checksum
+above is the proof):
+
+    cd packages/shared
+    poetry build -f wheel        # Poetry 2.3.1; writes dist/alerts_bi_shared-0.1.11-py3-none-any.whl
+
+Until admin releases 0.1.11, two different builds can carry this version: if admin changes
+packages/shared again, bump its version there and vendor the new wheel instead of overwriting
+this one. When this version is released, replace the branch line with the release tag.

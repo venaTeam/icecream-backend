@@ -47,5 +47,7 @@ can't be reached.
 ## The shared library
 
 `alerts-bi-shared` is a wheel in `vendor/`, built from alerts-bi-admin's `packages/shared`
-(`poetry build -f wheel`); `vendor/SHA256SUMS` has its checksum. To take a new version, copy the
-wheel in, update `SHA256SUMS` and the two lines in `pyproject.toml`, then run `poetry lock`.
+(`poetry build -f wheel`); `vendor/SHA256SUMS` has its checksum and `vendor/SOURCE` the branch,
+commit and rebuild command (0.1.11 is on admin's `feat/icecream` until admin releases it). To take
+a new version, copy the wheel in, update `SHA256SUMS`, `SOURCE` and the two lines in
+`pyproject.toml`, then run `poetry lock`.
