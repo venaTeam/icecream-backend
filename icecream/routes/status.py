@@ -10,6 +10,7 @@ import logging
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
 
 from icecream.deps import ServicesDep
 from icecream.errors import error_response
@@ -40,7 +41,7 @@ async def migration_status(request: Request, services: ServicesDep) -> JSONRespo
     token = services.settings.migration_status_token
     if not token:
         # Off: answer as for a route that doesn't exist.
-        return JSONResponse({"detail": "Not Found"}, status_code=404)
+        raise HTTPException(404)
     if not _bearer_token_matches(request, token):
         return error_response(401, "Unauthorized", "Invalid service token.")
 

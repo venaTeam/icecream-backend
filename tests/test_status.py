@@ -106,4 +106,7 @@ class TestMigrationStatus:
         )
         with TestClient(create_app(settings)) as client:
             response = client.post(PATH, json={"rule_uids": ["a"]}, headers=AUTH)
-        assert (response.status_code, response.json()) == (404, {"detail": "Not Found"})
+        assert (response.status_code, response.json()) == (
+            404,
+            {"error": "not_found", "message": "Not found."},
+        )

@@ -225,11 +225,14 @@ class TestLogin:
         assert response.status_code == 400
         assert response.json() == {"error": "Bad Request", "message": "Invalid login payload."}
 
-    def test_malformed_json_is_a_plain_400(self, client: TestClient) -> None:
+    def test_malformed_json_is_a_400(self, client: TestClient) -> None:
         response = client.post(
             "/api/auth/login", content="{nope", headers={"Content-Type": "application/json"}
         )
-        assert (response.status_code, response.text) == (400, "Bad Request")
+        assert (response.status_code, response.json()) == (
+            400,
+            {"error": "bad_request", "message": "Bad Request"},
+        )
 
     def test_a_non_json_body_counts_as_empty(self, client: TestClient) -> None:
         response = client.post(

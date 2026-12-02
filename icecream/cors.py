@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from icecream.jsonio import dumps
+from icecream.errors import error_response
 
 ALLOWED_METHODS = b"GET,HEAD,PUT,PATCH,POST,DELETE"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -99,17 +99,7 @@ class OriginCheckMiddleware:
             headers = Headers(scope=scope)
             origin = headers.get("origin")
             if origin is not None and not self._allowed(origin, headers):
-                body = dumps({"error": "Forbidden", "message": CROSS_ORIGIN_MESSAGE}).encode()
-                await send(
-                    {
-                        "type": "http.response.start",
-                        "status": 403,
-                        "headers": [
-                            (b"content-type", b"application/json"),
-                            (b"content-length", str(len(body)).encode()),
-                        ],
-                    }
-                )
-                await send({"type": "http.response.body", "body": body})
+                response = error_response(403, "Forbidden", CROSS_ORIGIN_MESSAGE)
+                await response(scope, receive, send)
                 return
         await self.app(scope, receive, send)
