@@ -112,9 +112,21 @@ def test_login_takes_login_in_and_answers_me(schema: dict[str, Any]) -> None:
     )
 
 
-def test_rule_row_names_its_schema(schema: dict[str, Any]) -> None:
-    row = schema["components"]["schemas"]["RuleRow"]
-    assert set(row["properties"]) == {
+STAGE2_PROPERTIES = {
+    "RuleRef": {"uid", "title"},
+    "StandardField": {
+        "name",
+        "kind",
+        "required",
+        "allowed",
+        "max_length",
+        "min_length",
+        "default",
+        "exact",
+        "starts_with",
+        "description",
+    },
+    "RuleRow": {
         "uid",
         "title",
         "schema",
@@ -123,7 +135,40 @@ def test_rule_row_names_its_schema(schema: dict[str, Any]) -> None:
         "alerts",
         "url",
         "migrated",
-    }
+        "folder",
+        "copy_of",
+        "new",
+        "elsewhere",
+    },
+    "FolderSection": {"folder", "v1_left", "migrated", "v2", "rules"},
+    "RulesPage": {"as_of", "stale", "counts", "omitted_folders", "sections", "rule_count"},
+    "RuleAlert": {
+        "alert_id",
+        "message",
+        "application",
+        "component",
+        "lane",
+        "category",
+        "cycles",
+        "events",
+    },
+    "NameValue": {"name", "value"},
+    "MigrationInfo": {"migrated", "original", "new"},
+    "RulePage": {"rule", "labels", "alerts", "what_to_fix", "migration", "as_of", "stale"},
+}
+
+
+def test_stage2_models(schema: dict[str, Any]) -> None:
+    schemas = schema["components"]["schemas"]
+    for name, properties in STAGE2_PROPERTIES.items():
+        assert set(schemas[name]["properties"]) == properties, name
+    assert schemas["Category"]["enum"] == [
+        "meets_standard",
+        "better_message",
+        "should_delete",
+        "not_checked",
+    ]
+    assert "/api/team-names" not in schema["paths"]
 
 
 @pytest.mark.parametrize(
