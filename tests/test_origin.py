@@ -8,8 +8,7 @@ import respx
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings, parse_origins
-from icecream.main import create_app
-from tests.conftest import GRAFANA, fake_pool, login, mock_login
+from tests.conftest import GRAFANA, login, memory_app, mock_login
 
 UI = "https://migration.example"
 OTHER_UI = "https://migration-dev.example"
@@ -22,7 +21,7 @@ def client_for(tmp_path: Path, cors_origin: str) -> TestClient:
         grafana_admin_token="t",
         cors_origins=parse_origins(cors_origin),
     )
-    return TestClient(create_app(settings, pool=fake_pool()))
+    return TestClient(memory_app(settings))
 
 
 class TestCors:

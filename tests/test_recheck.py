@@ -11,9 +11,10 @@ import respx
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings
+from icecream.grafana.client import GrafanaClient
 from icecream.session.middleware import COOKIE_NAME, SessionContext
 from icecream.session.recheck import SessionRechecker, TeamDirectory
-from icecream.session.store import SessionData, SqliteSessionStore
+from icecream.session.store import SessionData, SessionStore
 from tests.conftest import (
     ADMIN_TOKEN,
     COMPLIANCE,
@@ -26,6 +27,7 @@ from tests.conftest import (
     mock_login,
     use_cookie,
 )
+from tests.fakes import MemorySessionStore
 from tests.test_auth_session import session_of
 
 LOOKUP = f"{GRAFANA}/api/users/lookup"
@@ -72,7 +74,7 @@ class TestServerAdminPath:
     def test_refreshes_role_and_teams(
         self,
         settings: Settings,
-        store: SqliteSessionStore,
+        store: SessionStore,
         due: TestClient,
         mock: respx.MockRouter,
         clock: FakeClock,
@@ -99,7 +101,7 @@ class TestServerAdminPath:
     def test_a_user_gone_from_grafana_is_logged_out(
         self,
         settings: Settings,
-        store: SqliteSessionStore,
+        store: SessionStore,
         due: TestClient,
         mock: respx.MockRouter,
         lookup_response: httpx.Response,
@@ -171,7 +173,7 @@ class TestOrgFallback:
     def test_refreshes_from_the_org_and_shares_the_team_cache(
         self,
         settings: Settings,
-        store: SqliteSessionStore,
+        store: SessionStore,
         client: TestClient,
         two_sessions: tuple[str, str],
         mock: respx.MockRouter,
@@ -228,20 +230,10 @@ def two_sessions(client: TestClient, mock: respx.MockRouter) -> tuple[str, str]:
 
 class TestConcurrentRequests:
     def test_parallel_requests_share_one_recheck(
-        self, tmp_path: Any, mock: respx.MockRouter
+        self, settings: Settings, mock: respx.MockRouter
     ) -> None:
         clock = FakeClock()
-        from icecream.db import Database
-        from icecream.grafana.client import GrafanaClient
-        from icecream.session.store import SESSIONS_SCHEMA_SQL
-
-        store = SqliteSessionStore(
-            Database(tmp_path / "s.db", SESSIONS_SCHEMA_SQL),
-            ttl_seconds=7 * DAY,
-            max_ttl_seconds=30 * DAY,
-            touch_interval_seconds=300,
-            clock=clock,
-        )
+        store = MemorySessionStore(settings, clock)
 
         async def slow_lookup(request: httpx.Request) -> httpx.Response:
             await asyncio.sleep(0.02)

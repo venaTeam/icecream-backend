@@ -35,6 +35,13 @@ class ApiError(Exception):
         self.fields = fields
 
 
+class DatabaseUnavailableError(ApiError):
+    """SQL Server can't answer: never read as signed out, and never let through."""
+
+    def __init__(self) -> None:
+        super().__init__(503, "database_unavailable", "The database can't be reached. Try again.")
+
+
 class BodyError(Exception):
     """A body express.json() would reject; answered with the one error body."""
 

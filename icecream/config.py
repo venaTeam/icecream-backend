@@ -39,7 +39,7 @@ class Settings:
     session_cookie_secure: str = "auto"
     log_level: str = "info"
     cors_origins: tuple[str, ...] = ("http://localhost:5173",)
-    # The registry and session SQLite files live here, on a persistent volume.
+    # The registry SQLite file lives here, on a persistent volume (sessions are in SQL Server).
     registry_data_dir: str = "./data"
     grafana_admin_username: str | None = None
     grafana_admin_password: str | None = None

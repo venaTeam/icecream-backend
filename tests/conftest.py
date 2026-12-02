@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -20,7 +20,8 @@ from icecream.config import Settings
 from icecream.main import create_app
 from icecream.registry.store import Registry
 from icecream.session.middleware import COOKIE_NAME
-from icecream.session.store import SqliteSessionStore
+from icecream.session.store import SessionStore
+from tests.fakes import MemorySessionStore
 
 GRAFANA = "http://grafana.test"
 COMPLIANCE = "http://compliance.test"
@@ -115,9 +116,18 @@ def fake_pool(pool: FakePool | None = None) -> WebDatabasePool:
     return pool or FakePool()  # type: ignore[return-value]
 
 
+def memory_app(
+    settings: Settings, *, clock: Callable[[], float] = time.time, pool: FakePool | None = None
+) -> FastAPI:
+    """`create_app` with sessions in memory and a fake SQL pool: no unit test reaches SQL Server."""
+    return create_app(
+        settings, clock=clock, sessions=MemorySessionStore(settings, clock), pool=fake_pool(pool)
+    )
+
+
 class FakeClock:
-    def __init__(self) -> None:
-        self.now = time.time()
+    def __init__(self, start: float | None = None) -> None:
+        self.now = time.time() if start is None else start
 
     def __call__(self) -> float:
         return self.now
@@ -145,7 +155,7 @@ def clock() -> FakeClock:
 
 @pytest.fixture
 def app(settings: Settings, clock: FakeClock) -> FastAPI:
-    return create_app(settings, clock=clock, pool=fake_pool())
+    return memory_app(settings, clock=clock)
 
 
 @pytest.fixture
@@ -170,8 +180,8 @@ def registry(app: FastAPI) -> Registry:
 
 
 @pytest.fixture
-def store(app: FastAPI) -> SqliteSessionStore:
-    store: SqliteSessionStore = app.state.services.sessions
+def store(app: FastAPI) -> SessionStore:
+    store: SessionStore = app.state.services.sessions
     return store
 
 

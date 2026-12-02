@@ -24,6 +24,7 @@ from tests.conftest import (
     USERNAME,
     grafana_rule,
     login,
+    memory_app,
     mock_login,
     mock_permissions,
     mock_schema,
@@ -593,7 +594,7 @@ class TestAdminVariants:
             json=[grafana_rule("o1", "X")]
         )
 
-        with TestClient(create_app(settings)) as client:
+        with TestClient(memory_app(settings)) as client:
             assert login(client).status_code == 200
             assert client.post("/api/rules/load", json={"rule_url": "o1"}).status_code == 200
             folder = client.post("/api/rules/load-folder", json={"folder_url": "f1"}).json()

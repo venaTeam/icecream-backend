@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-import sqlite3
 from collections.abc import Iterator
-from contextlib import closing
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -19,12 +17,7 @@ from fastapi.testclient import TestClient
 from icecream.config import Settings
 from icecream.main import create_app
 from icecream.session.middleware import COOKIE_NAME, read_session_id, sign, unsign
-from icecream.session.store import (
-    SESSIONS_FILE_NAME,
-    SessionData,
-    SqliteSessionStore,
-    hash_session_id,
-)
+from icecream.session.store import SessionData, SessionStore
 from tests.conftest import (
     COMPLIANCE,
     DAY,
@@ -33,12 +26,19 @@ from tests.conftest import (
     USER_ID,
     USERNAME,
     FakeClock,
+    FakePool,
+    fake_pool,
     login,
+    memory_app,
     mock_login,
     use_cookie,
 )
 
 UNAUTHORIZED = {"error": "unauthorized", "message": "Session expired or invalid."}
+DATABASE_DOWN = {
+    "error": "database_unavailable",
+    "message": "The database can't be reached. Try again.",
+}
 GUARDED = [
     ("GET", "/api/standard/schema"),
     ("GET", "/api/notification-policies"),
@@ -61,7 +61,7 @@ def session_id(settings: Settings, client: TestClient) -> str:
     return sid
 
 
-def session_of(settings: Settings, store: SqliteSessionStore, client: TestClient) -> SessionData:
+def session_of(settings: Settings, store: SessionStore, client: TestClient) -> SessionData:
     session = store.get(session_id(settings, client))
     assert session is not None
     return session
@@ -69,10 +69,6 @@ def session_of(settings: Settings, store: SqliteSessionStore, client: TestClient
 
 def mock_schema_proxy(mock: respx.MockRouter) -> respx.Route:
     return mock.get(f"{COMPLIANCE}/api/v1/standard/schema").respond(json={"version": "0.1.0"})
-
-
-def sessions_file(settings: Settings) -> Path:
-    return Path(settings.registry_data_dir) / SESSIONS_FILE_NAME
 
 
 class TestLogin:
@@ -106,7 +102,7 @@ class TestLogin:
     def test_role_comes_from_the_admin_accounts_org(
         self,
         settings: Settings,
-        store: SqliteSessionStore,
+        store: SessionStore,
         client: TestClient,
         mock: respx.MockRouter,
     ) -> None:
@@ -116,10 +112,10 @@ class TestLogin:
         login(client)
         assert session_of(settings, store, client).org_role == "Viewer"
 
-    def test_keeps_who_the_user_is_and_never_the_password(
+    def test_keeps_who_the_user_is(
         self,
         settings: Settings,
-        store: SqliteSessionStore,
+        store: SessionStore,
         client: TestClient,
         mock: respx.MockRouter,
     ) -> None:
@@ -128,14 +124,8 @@ class TestLogin:
         session = session_of(settings, store, client)
         assert (session.login, session.user_id, session.org_role) == (USERNAME, USER_ID, "Editor")
         assert session.teams == [{"id": 7, "name": "ops"}]
-        raw = sessions_file(settings).read_bytes()
-        assert PASSWORD.encode() not in raw
-        sid = session_id(settings, client)
-        assert sid.encode() not in raw
-        with closing(sqlite3.connect(sessions_file(settings))) as conn:
-            assert conn.execute("SELECT id_hash FROM sessions").fetchall() == [
-                (hash_session_id(sid),)
-            ]
+        # The password is checked once, then dropped: nothing a store holds is named for it.
+        assert PASSWORD not in repr(session)
 
     def test_cookie_secure_modes(self, tmp_path: Path, mock: respx.MockRouter) -> None:
         for mode, proto, expected in [
@@ -151,14 +141,14 @@ class TestLogin:
                 session_cookie_secure=mode,
             )
             mock_login(mock)
-            with TestClient(create_app(settings)) as client:
+            with TestClient(memory_app(settings)) as client:
                 cookie = login(client, **{"X-Forwarded-Proto": proto}).headers["set-cookie"]
             assert ("; Secure" in cookie) is expected, (mode, proto)
 
     def test_missing_teams_are_filled_in_by_the_next_request(
         self,
         settings: Settings,
-        store: SqliteSessionStore,
+        store: SessionStore,
         client: TestClient,
         mock: respx.MockRouter,
     ) -> None:
@@ -325,7 +315,7 @@ class TestLifetime:
     def test_last_used_is_written_at_most_every_five_minutes(
         self,
         settings: Settings,
-        store: SqliteSessionStore,
+        store: SessionStore,
         logged_in: TestClient,
         mock: respx.MockRouter,
         clock: FakeClock,
@@ -339,39 +329,76 @@ class TestLifetime:
         logged_in.get("/api/standard/schema")
         assert session_of(settings, store, logged_in).last_used_at == clock.now
 
-    def test_expired_rows_are_deleted(self, store: SqliteSessionStore, clock: FakeClock) -> None:
-        idle = store.create(SessionData(login="idle"))
-        clock.advance(DAY)
-        fresh = store.create(SessionData(login="fresh"))
-        clock.advance(6 * DAY)
-        # `idle` has now been unused for 7 days, `fresh` for 6.
-        assert store.delete_expired() == 1
-        assert store.get(fresh) is not None
-        assert store.get(idle) is None
-
 
 class TestLogout:
     def test_deletes_the_session(
         self,
         settings: Settings,
+        store: SessionStore,
         logged_in: TestClient,
         mock: respx.MockRouter,
     ) -> None:
         mock_schema_proxy(mock)
         old_cookie = logged_in.cookies[COOKIE_NAME]
+        sid = session_id(settings, logged_in)
         response = logged_in.post("/api/auth/logout")
         assert (response.status_code, response.json()) == (200, {"status": "ok"})
         assert response.headers["set-cookie"] == (
             f"{COOKIE_NAME}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
         )
-        with closing(sqlite3.connect(sessions_file(settings))) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone() == (0,)
+        assert store.get(sid) is None
         use_cookie(logged_in, old_cookie)
         assert logged_in.get("/api/standard/schema").status_code == 401
 
     def test_without_a_session(self, client: TestClient) -> None:
         response = client.post("/api/auth/logout")
         assert (response.status_code, response.json()) == (200, {"status": "ok"})
+
+
+class TestMe:
+    def test_answers_who_is_signed_in(self, logged_in: TestClient) -> None:
+        response = logged_in.get("/api/auth/me")
+        assert (response.status_code, response.json()) == (200, {"login": USERNAME})
+
+    def test_needs_a_session(self, client: TestClient) -> None:
+        response = client.get("/api/auth/me")
+        assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+
+    def test_cookie_without_row_is_401(
+        self, settings: Settings, store: SessionStore, logged_in: TestClient
+    ) -> None:
+        # Signed out in another tab, expired, or removed by the cleanup.
+        store.delete(session_id(settings, logged_in))
+        response = logged_in.get("/api/auth/me")
+        assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+        assert response.headers["set-cookie"].startswith(f"{COOKIE_NAME}=;")
+        assert "1970" in response.headers["set-cookie"]
+
+
+class TestSqlDown:
+    """The session lives in SQL Server: when it can't answer, nobody is signed out or let in."""
+
+    @pytest.fixture
+    def down(self, settings: Settings, mock: respx.MockRouter) -> Iterator[TestClient]:
+        pool = fake_pool(FakePool(error=RuntimeError("SQL Server is down")))
+        with TestClient(create_app(settings, pool=pool)) as client:
+            yield client
+
+    def test_sql_down_is_503_not_401(self, settings: Settings, down: TestClient) -> None:
+        # A cookie that was signed by this service: whether its session is live is unknown.
+        use_cookie(down, f"s:{sign('some-session-id', settings.session_secret)}")
+        response = down.get("/api/auth/me")
+        assert (response.status_code, response.json()) == (503, DATABASE_DOWN)
+        # The browser keeps its cookie: the user may well still be signed in.
+        assert "set-cookie" not in response.headers
+
+    def test_sql_down_while_signing_in_is_503(
+        self, down: TestClient, mock: respx.MockRouter
+    ) -> None:
+        mock_login(mock)
+        response = login(down)
+        assert (response.status_code, response.json()) == (503, DATABASE_DOWN)
+        assert "set-cookie" not in response.headers
 
 
 class TestCookieSigning:

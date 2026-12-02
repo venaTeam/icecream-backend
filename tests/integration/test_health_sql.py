@@ -10,24 +10,12 @@ from dataclasses import replace
 
 import pytest
 from alerts_bi_shared.config.sql import load_sql_config
-from alerts_bi_shared.db.connection import connect
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings
 from icecream.main import create_app
 
 pytestmark = pytest.mark.integration
-
-
-@pytest.fixture(autouse=True)
-def sql_server() -> None:
-    """Skip, with the reason, when SQL Server can't be reached; a 503 would then prove nothing."""
-    config = replace(load_sql_config(), request_timeout_ms=3000)
-    try:
-        with connect(config, "master") as db:
-            db.query("SELECT 1 AS one")
-    except Exception as exc:
-        pytest.skip(f"SQL Server is not reachable: {type(exc).__name__}")
 
 
 def healthz(settings: Settings, database: str) -> tuple[int, object]:

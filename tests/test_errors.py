@@ -13,8 +13,7 @@ from pydantic import BaseModel
 
 from icecream.config import Settings
 from icecream.jsonio import JSON_BODY_LIMIT_BYTES
-from icecream.main import create_app
-from tests.conftest import COMPLIANCE, RULES, fake_pool, grafana_rule, mock_permissions
+from tests.conftest import COMPLIANCE, RULES, grafana_rule, memory_app, mock_permissions
 
 JSON_HEADER = {"Content-Type": "application/json"}
 LOGIN = "/api/auth/login"
@@ -38,7 +37,7 @@ def add_test_routes(app: FastAPI) -> None:
 
 @pytest.fixture
 def error_client(settings: Settings) -> TestClient:
-    app = create_app(settings, pool=fake_pool())
+    app = memory_app(settings)
     add_test_routes(app)
     # An unhandled exception is still re-raised to the server; the test reads the answer.
     return TestClient(app, raise_server_exceptions=False)
@@ -130,7 +129,7 @@ def test_500_logs_the_traceback_and_never_the_request_body(
     settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("LOG_FORMAT", "json")
-    app = create_app(replace(settings, log_level="debug"), pool=fake_pool())
+    app = memory_app(replace(settings, log_level="debug"))
     add_test_routes(app)
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.post("/test/boom", json={"password": SECRET})

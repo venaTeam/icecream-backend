@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 from alerts_bi_shared.db.connection import WebDatabasePool
 from alerts_bi_shared.request_logging import RequestLogMiddleware
+from anyio import to_thread
 from dotenv import load_dotenv
 from fastapi import FastAPI
 
@@ -41,7 +42,7 @@ from icecream.routes import (
 )
 from icecream.session.middleware import SessionMiddleware
 from icecream.session.recheck import SessionRechecker, TeamDirectory
-from icecream.session.store import SESSIONS_FILE_NAME, SESSIONS_SCHEMA_SQL, SqliteSessionStore
+from icecream.session.store import SessionStore, SqlSessionStore
 from icecream.sql import open_pool
 from icecream.standard import StandardSchemaCache
 
@@ -50,22 +51,26 @@ log = logging.getLogger(__name__)
 SESSION_CLEANUP_SECONDS = 3600
 
 
-async def _clean_up_sessions(sessions: SqliteSessionStore, rechecker: SessionRechecker) -> None:
+async def _clean_up_sessions(sessions: SessionStore, rechecker: SessionRechecker) -> None:
+    """At start and then hourly, in the background: a slow or down SQL Server never delays start."""
     while True:
-        await asyncio.sleep(SESSION_CLEANUP_SECONDS)
         try:
-            removed = sessions.delete_expired()
+            # Abandoned on shutdown: a SQL Server that is down must not hold the stop up.
+            removed = await to_thread.run_sync(sessions.delete_expired, abandon_on_cancel=True)
             if removed:
                 log.info("[sessions] removed %d expired session(s)", removed)
         except Exception:
             log.warning("[sessions] cleanup failed", exc_info=True)
         rechecker.prune()
+        await asyncio.sleep(SESSION_CLEANUP_SECONDS)
 
 
 def create_app(
     settings: Settings | None = None,
     *,
     clock: Callable[[], float] = time.time,
+    sessions: SessionStore | None = None,
+    registry: Registry | None = None,
     pool: WebDatabasePool | None = None,
 ) -> FastAPI:
     if settings is None:
@@ -79,16 +84,10 @@ def create_app(
 
     data_dir = Path(settings.registry_data_dir)
     registry_db = Database(data_dir / REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL)
-    registry = Registry(registry_db)
-    # A file of its own, so the registry file stays readable by the Express service.
-    sessions_db = Database(data_dir / SESSIONS_FILE_NAME, SESSIONS_SCHEMA_SQL)
-    sessions = SqliteSessionStore(
-        sessions_db,
-        ttl_seconds=settings.session_ttl_minutes * 60,
-        max_ttl_seconds=settings.session_max_ttl_days * 86400,
-        touch_interval_seconds=settings.session_touch_interval_seconds,
-        clock=clock,
-    )
+    if registry is None:
+        registry = Registry(registry_db)
+    if sessions is None:
+        sessions = SqlSessionStore(sql_pool, settings, clock)
 
     # The token wins over the admin username/password.
     token = settings.grafana_admin_token or None
@@ -138,9 +137,6 @@ def create_app(
             pass
         log.info("UI backend listening on port %s", settings.port)
         log.info("Compliance service: %s", settings.compliance_service_url)
-        removed = sessions.delete_expired()
-        if removed:
-            log.info("[sessions] removed %d expired session(s)", removed)
         cleanup = asyncio.create_task(_clean_up_sessions(sessions, rechecker))
         try:
             yield
@@ -151,7 +147,6 @@ def create_app(
             await grafana_http.aclose()
             await compliance_http.aclose()
             registry.close()
-            sessions_db.close()
             sql_pool.dispose()
 
     # One schema per model, so the generated client's names are the models' own.

@@ -9,9 +9,8 @@ import respx
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings
-from icecream.main import create_app
 from icecream.registry.store import Registry
-from tests.conftest import ADMIN_TOKEN, GRAFANA, RULES, STATUS_TOKEN
+from tests.conftest import ADMIN_TOKEN, GRAFANA, RULES, STATUS_TOKEN, memory_app
 
 PATH = "/api/rules/migration-status"
 AUTH = {"Authorization": f"Bearer {STATUS_TOKEN}"}
@@ -104,7 +103,7 @@ class TestMigrationStatus:
         settings = Settings(
             grafana_url=GRAFANA, registry_data_dir=str(tmp_path), grafana_admin_token="t"
         )
-        with TestClient(create_app(settings)) as client:
+        with TestClient(memory_app(settings)) as client:
             response = client.post(PATH, json={"rule_uids": ["a"]}, headers=AUTH)
         assert (response.status_code, response.json()) == (
             404,

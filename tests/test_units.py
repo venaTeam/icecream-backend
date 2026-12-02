@@ -9,7 +9,6 @@ import pytest
 
 from icecream.config import Settings
 from icecream.db import Database
-from icecream.session.store import SESSIONS_SCHEMA_SQL, SqliteSessionStore
 from icecream.standard import classify_rule_against_schema
 from icecream.urls import parse_folder_uid, parse_rule_uid, rule_view_url
 from tests.conftest import COMPLIANT_ANNOTATIONS, COMPLIANT_LABELS, SCHEMA
@@ -121,14 +120,6 @@ class TestClassification:
 )
 def test_folder_uids_from_urls_are_validated(value: str) -> None:
     assert parse_folder_uid(value) is None
-
-
-def test_touch_interval_never_exceeds_half_the_ttl(tmp_path: Path) -> None:
-    db = Database(tmp_path / "s.db", SESSIONS_SCHEMA_SQL)
-    store = SqliteSessionStore(
-        db, ttl_seconds=120, max_ttl_seconds=3600, touch_interval_seconds=300
-    )
-    assert store._touch_interval == 60
 
 
 def test_a_failed_commit_does_not_wedge_later_transactions(tmp_path: Path) -> None:

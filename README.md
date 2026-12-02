@@ -6,8 +6,9 @@ alerts-bi-design (`docs/icecream-spec.md`, `docs/icecream-technical-plan.md`).
 
 **Status: seed only.** This is a snapshot of migration-ui-backend `feat/python-backend` (`0a77493`),
 Python parts only. It still runs as the migration backend (`python -m icecream`, SQLite registry
-and session files). ICE-3 turns it into the Icecream backend: the `icecream/` package, Poetry, CI,
-the SQL settings, the `icecream` log stream and `GET /healthz` are in place; the SQL stores follow.
+file). ICE-3 turns it into the Icecream backend: the `icecream/` package, Poetry, CI, the SQL
+settings, the `icecream` log stream, `GET /healthz` and sessions in SQL Server are in place; the
+SQL registry follows.
 
 ## Develop
 

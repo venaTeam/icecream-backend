@@ -111,13 +111,13 @@ class SessionRechecker:
 
         if user is None:
             log.info("[recheck] %s is gone from Grafana; ending the session", data.login)
-            session.destroy()
+            await session.destroy()
             return False
         data.user_id, data.org_role, data.teams = user.user_id, user.org_role, user.teams
         data.last_verified_at = self._clock()
         self._retry_at.pop(sid, None)
         try:
-            session.save()
+            await session.save()
         except Exception:
             log.warning("[recheck] could not save the refreshed session", exc_info=True)
         return True

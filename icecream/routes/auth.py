@@ -6,12 +6,12 @@ import asyncio
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 
-from icecream.contract import errors, not_built
+from icecream.contract import errors
 from icecream.contract.models import LoginIn, Me, Status
-from icecream.deps import ServicesDep, SessionDep, require_session
-from icecream.errors import ApiError
+from icecream.deps import CallerDep, ServicesDep, SessionDep
+from icecream.errors import ApiError, DatabaseUnavailableError
 from icecream.grafana.errors import GrafanaAPIError, GrafanaAuthError
 from icecream.grafana.users import role_in_org, team_refs
 from icecream.session.store import SessionData
@@ -57,7 +57,7 @@ async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me
 
     who = user.get("login") or body.username
     try:
-        session.login(
+        await session.login(
             SessionData(
                 login=who,
                 user_id=user.get("id"),
@@ -66,6 +66,8 @@ async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me
                 last_verified_at=verified_at,
             )
         )
+    except DatabaseUnavailableError:
+        raise
     except Exception:
         log.exception("Session save failed")
         raise ApiError(500, "session_error", "Could not save session.") from None
@@ -74,10 +76,10 @@ async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me
 
 @router.post("/logout", responses=errors())
 async def logout(session: SessionDep) -> Status:
-    session.destroy()
+    await session.destroy()
     return Status(status="ok")
 
 
-@router.get("/me", dependencies=[Depends(require_session)], responses=errors(501))
-async def me() -> Me:
-    not_built()
+@router.get("/me", responses=errors())
+async def me(caller: CallerDep) -> Me:
+    return Me(login=caller.login)

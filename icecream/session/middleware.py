@@ -4,7 +4,11 @@ Cookie `sessionId`, value `s:<id>.<HMAC-SHA256>` signed with SESSION_SECRET (the
 express-session format). HttpOnly, SameSite=Lax, Path=/; Secure per
 SESSION_COOKIE_SECURE, where "auto" means the request came over https (directly
 or per X-Forwarded-Proto). Sliding expiry: every response for a live session
-re-sends the cookie and touches the store. No cookie is set until login.
+re-sends the cookie and touches the store. No cookie is set until login, and a
+cookie whose session is gone (signed out elsewhere, expired, cleaned up) is cleared.
+
+The store is SQL and synchronous, so every call runs in the thread pool. When SQL Server
+can't answer, the request is a 503: the session is neither gone nor valid.
 """
 
 from __future__ import annotations
@@ -16,9 +20,11 @@ import logging
 from email.utils import formatdate
 from urllib.parse import quote, unquote
 
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from icecream.errors import DatabaseUnavailableError, error_response
 from icecream.session.store import SessionData, SessionStore
 
 log = logging.getLogger(__name__)
@@ -38,20 +44,20 @@ class SessionContext:
         self.data = data
         self.cleared = False
 
-    def login(self, data: SessionData) -> None:
+    async def login(self, data: SessionData) -> None:
         """Start a new session; an id from before the login is never reused."""
-        new_sid = self._store.create(data)
+        new_sid = await run_in_threadpool(self._store.create, data)
         if self.sid is not None:
-            self._store.delete(self.sid)
+            await run_in_threadpool(self._store.delete, self.sid)
         self.sid, self.data, self.cleared = new_sid, data, False
 
-    def save(self) -> None:
+    async def save(self) -> None:
         if self.sid is not None and self.data is not None:
-            self._store.update(self.sid, self.data)
+            await run_in_threadpool(self._store.update, self.sid, self.data)
 
-    def destroy(self) -> None:
+    async def destroy(self) -> None:
         if self.sid is not None:
-            self._store.delete(self.sid)
+            await run_in_threadpool(self._store.delete, self.sid)
         self.sid, self.data, self.cleared = None, None, True
 
 
@@ -124,13 +130,19 @@ class SessionMiddleware:
             return
 
         sid = read_session_id(Headers(scope=scope).get("cookie"), self.secret)
-        data = self.store.get(sid) if sid is not None else None
+        try:
+            data = await run_in_threadpool(self.store.get, sid) if sid is not None else None
+        except DatabaseUnavailableError as exc:
+            await error_response(exc.status, exc.error, exc.message)(scope, receive, send)
+            return
         context = SessionContext(self.store, sid if data is not None else None, data)
+        # A cookie for a session that is gone is sent back cleared, with whatever the answer is.
+        context.cleared = sid is not None and data is None
         scope.setdefault("state", {})[STATE_KEY] = context
 
         async def send_with_cookie(message: Message) -> None:
             if message["type"] == "http.response.start":
-                cookie = self._cookie_for(context, scope)
+                cookie = await self._cookie_for(context, scope)
                 if cookie is not None:
                     headers = [
                         *message.get("headers", []),
@@ -141,13 +153,13 @@ class SessionMiddleware:
 
         await self.app(scope, receive, send_with_cookie)
 
-    def _cookie_for(self, context: SessionContext, scope: Scope) -> str | None:
+    async def _cookie_for(self, context: SessionContext, scope: Scope) -> str | None:
         if context.cleared:
             return CLEARED_COOKIE
         if context.sid is None or context.data is None:
             return None
         try:
-            self.store.touch(context.sid, context.data)
+            await run_in_threadpool(self.store.touch, context.sid, context.data)
         except Exception:
             # The request already ran; a missed touch only shortens the idle window.
             log.exception("Session touch failed")

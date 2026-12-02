@@ -31,6 +31,6 @@ RUN mkdir -p data && chown 1001 data
 
 USER 1001
 EXPOSE 3000
-# One worker (python -m icecream runs uvicorn with workers=1): the SQLite session and
-# registry files must not be shared between processes.
+# One worker (python -m icecream runs uvicorn with workers=1): the SQLite registry
+# file must not be shared between processes.
 CMD ["python", "-m", "icecream"]

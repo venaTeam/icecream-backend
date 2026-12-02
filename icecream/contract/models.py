@@ -41,7 +41,8 @@ class ErrorBody(BaseModel):
     failed: 400, 403 or 502), `grafana_admin_error` (502: Grafana refused the service account),
     `compliance_error` (the compliance service refused or failed: its 4xx, or 502),
     `request_failed` (502: an action failed for another reason), `schema_missing` (503: the
-    database is not ready), `http_error` (any other status). A route adds its own codes.
+    database is not ready), `database_unavailable` (503: the database can't be reached),
+    `http_error` (any other status). A route adds its own codes.
     """
 
     error: str

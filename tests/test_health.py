@@ -10,14 +10,13 @@ from fastapi.testclient import TestClient
 
 from icecream.config import Settings
 from icecream.health import SCHEMA_TABLES, schema_problems
-from icecream.main import create_app
-from tests.conftest import FakeDb, FakePool, fake_pool
+from tests.conftest import FakeDb, FakePool, memory_app
 
 NOT_READY = {"error": "schema_missing", "message": "The database schema is not ready."}
 
 
 def health(settings: Settings, pool: FakePool) -> tuple[int, object, bool]:
-    with TestClient(create_app(settings, pool=fake_pool(pool))) as client:
+    with TestClient(memory_app(settings, pool=pool)) as client:
         response = client.get("/healthz")
     return response.status_code, response.json(), "set-cookie" in response.headers
 
@@ -68,7 +67,7 @@ def test_logs_go_to_icecream_stream(
     settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("LOG_FORMAT", "json")
-    app = create_app(replace(settings, log_level="debug"), pool=fake_pool())
+    app = memory_app(replace(settings, log_level="debug"))
     with TestClient(app) as client:
         client.get("/healthz")
     records = [
