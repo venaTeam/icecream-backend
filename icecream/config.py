@@ -48,6 +48,9 @@ class Settings:
     grafana_insecure_tls: bool = False
     # Bearer token for /api/rules/migration-status; the route is off when unset.
     migration_status_token: str | None = None
+    # The database on the SQL Server that SQL_HOST, SQL_PORT, SQL_USER and SQL_PASSWORD name;
+    # alerts_bi_shared reads those four itself.
+    sql_database: str = "alerts_bi_dev"
 
     @property
     def has_admin_credentials(self) -> bool:
@@ -117,6 +120,7 @@ class Settings:
             grafana_admin_token=env.get("GRAFANA_ADMIN_TOKEN"),
             grafana_insecure_tls=env.get("GRAFANA_INSECURE_TLS") == "true",
             migration_status_token=env.get("MIGRATION_STATUS_TOKEN") or None,
+            sql_database=env.get("SQL_DATABASE") or defaults.sql_database,
         )
         if not settings.has_admin_credentials:
             errors.append(ADMIN_CREDENTIALS_REQUIRED)

@@ -16,4 +16,4 @@ jobs:
       - run: poetry install
       - run: poetry run ruff check .
       - run: poetry run mypy icecream
-      - run: poetry run pytest -q
+      - run: poetry run pytest -q -m "not integration"

@@ -13,8 +13,7 @@ from icecream.config import Settings
 def main() -> None:
     load_dotenv(Path.cwd() / ".env")
     settings = Settings.from_env()
-    # One worker: sessions live in this process, and only one process may use
-    # the registry file.
+    # One worker: only one process may use the SQLite session and registry files.
     uvicorn.run("icecream.main:create_app", factory=True, host="0.0.0.0", port=settings.port, workers=1)
 
 

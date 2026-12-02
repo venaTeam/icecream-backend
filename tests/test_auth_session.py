@@ -267,7 +267,7 @@ class TestGuard:
         assert logged_in.get("/api/standard/schema").status_code == 401
 
     def test_health_needs_no_session(self, client: TestClient) -> None:
-        response = client.get("/api/health")
+        response = client.get("/healthz")
         assert (response.status_code, response.json()) == (200, {"status": "ok"})
 
 
@@ -379,7 +379,7 @@ class TestRobustness:
     ) -> None:
         mock_login(mock)
         client.cookies.set(COOKIE_NAME, "s%3A%C3%A9.abc", domain="testserver.local")
-        assert client.get("/api/health").status_code == 200
+        assert client.get("/healthz").status_code == 200
         assert login(client).status_code == 200
 
     def test_a_chunked_body_over_the_limit_is_refused(self, client: TestClient) -> None:

@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "FastAPI backend of Icecream"
 requires-python = ">=3.12"
 dependencies = [
+    "alerts-bi-shared==0.1.11",
     "fastapi==0.141.1",
     "httpx==0.28.1",
     "pydantic==2.13.4",
@@ -14,6 +15,9 @@ dependencies = [
 [tool.poetry]
 package-mode = false
 
+[tool.poetry.dependencies]
+alerts-bi-shared = {path = "vendor/alerts_bi_shared-0.1.11-py3-none-any.whl"}
+
 [tool.poetry.group.dev.dependencies]
 pytest = "8.4.2"
 respx = "0.22.0"
@@ -22,6 +26,7 @@ mypy = "2.3.0"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["integration: needs a SQL Server (SQL_HOST, SQL_PORT, SQL_USER, SQL_PASSWORD); read-only"]
 # Starlette's TestClient now prefers the httpx2 package; httpx still works.
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`:UserWarning"]
 # The local-stack scripts run as `python local/seed_grafana.py`, so they import each other by name.

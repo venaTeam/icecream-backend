@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 import respx
+from alerts_bi_shared.db.connection import WebDatabasePool
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import ProgrammingError
 
 from icecream.config import Settings
 from icecream.main import create_app
@@ -72,6 +75,46 @@ COMPLIANT_LABELS = {"Send-Alert": "true", "Appchi - ops": "true", "component": "
 COMPLIANT_ANNOTATIONS = {"message": "CPU is high"}
 
 
+class FakeDb:
+    """Answers `SELECT TOP 0 ... FROM [table]` as SQL Server does: an error for a missing one."""
+
+    def __init__(self, missing: tuple[str, ...] = ()) -> None:
+        self.missing = missing
+        self.sql: list[str] = []
+
+    def query(self, sql: str) -> list[dict[str, object]]:
+        self.sql.append(sql)
+        if any(f"FROM [{table}]" in sql for table in self.missing):
+            raise ProgrammingError(sql, None, Exception("Invalid object name"))
+        return []
+
+    def rollback(self) -> None:
+        pass
+
+
+class FakePool:
+    """Stands in for the SQL pool, so unit tests never reach a SQL Server."""
+
+    def __init__(self, db: FakeDb | None = None, error: Exception | None = None) -> None:
+        self.db = db or FakeDb()
+        self.error = error
+        self.disposed = False
+
+    @contextmanager
+    def connect(self) -> Iterator[FakeDb]:
+        if self.error is not None:
+            raise self.error
+        yield self.db
+
+    def dispose(self) -> None:
+        self.disposed = True
+
+
+def fake_pool(pool: FakePool | None = None) -> WebDatabasePool:
+    """The fake as the type `create_app` takes."""
+    return pool or FakePool()  # type: ignore[return-value]
+
+
 class FakeClock:
     def __init__(self) -> None:
         self.now = time.time()
@@ -102,7 +145,7 @@ def clock() -> FakeClock:
 
 @pytest.fixture
 def app(settings: Settings, clock: FakeClock) -> FastAPI:
-    return create_app(settings, clock=clock)
+    return create_app(settings, clock=clock, pool=fake_pool())
 
 
 @pytest.fixture

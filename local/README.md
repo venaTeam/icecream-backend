@@ -14,6 +14,15 @@ There is no SQL Server or Elasticsearch here. When you need them, start admin's:
 docker compose -f ../alerts-bi-admin/docker-compose.yml up -d es sqlserver
 ```
 
+Then create the schema with admin's migrations, in its checkout, before starting this backend
+(Icecream has no migrations of its own; `GET /healthz` answers 503 until they are applied):
+
+```bash
+poetry run alerts-bi-admin db setup
+```
+
+Give the backend the same `SQL_*` settings in `.env` (see `.env.example`).
+
 ## Start and seed
 
 From the repository root:

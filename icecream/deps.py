@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 import httpx
+from alerts_bi_shared.db.connection import WebDatabasePool
 from fastapi import Depends, Request
 
 from icecream.compliance.client import ComplianceClient
@@ -25,6 +26,7 @@ UNAUTHORIZED_MESSAGE = "Session expired or invalid."
 @dataclass
 class Services:
     settings: Settings
+    pool: WebDatabasePool
     registry: Registry
     sessions: SessionStore
     compliance: ComplianceClient

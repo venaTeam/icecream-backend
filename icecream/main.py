@@ -11,10 +11,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
+from alerts_bi_shared.db.connection import WebDatabasePool
+from alerts_bi_shared.request_logging import RequestLogMiddleware
 from dotenv import load_dotenv
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 
+from icecream import health
 from icecream.compliance.client import COMPLIANCE_TIMEOUT, ComplianceClient
 from icecream.config import ADMIN_CREDENTIALS_REQUIRED, Settings
 from icecream.cors import CorsMiddleware, OriginCheckMiddleware
@@ -22,22 +24,18 @@ from icecream.db import Database
 from icecream.deps import Services
 from icecream.errors import register_error_handlers
 from icecream.grafana.client import GrafanaClient
+from icecream.logs import configure
 from icecream.registry.store import REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL, Registry
 from icecream.routes import auth, backtest, policies, rules, standard, status
 from icecream.session.middleware import SessionMiddleware
 from icecream.session.recheck import SessionRechecker, TeamDirectory
 from icecream.session.store import SESSIONS_FILE_NAME, SESSIONS_SCHEMA_SQL, SqliteSessionStore
+from icecream.sql import open_pool
 from icecream.standard import StandardSchemaCache
 
 log = logging.getLogger(__name__)
 
 SESSION_CLEANUP_SECONDS = 3600
-_LOG_LEVELS = {
-    "debug": logging.DEBUG,
-    "info": logging.INFO,
-    "warn": logging.WARNING,
-    "error": logging.ERROR,
-}
 
 
 async def _clean_up_sessions(sessions: SqliteSessionStore, rechecker: SessionRechecker) -> None:
@@ -53,7 +51,10 @@ async def _clean_up_sessions(sessions: SqliteSessionStore, rechecker: SessionRec
 
 
 def create_app(
-    settings: Settings | None = None, *, clock: Callable[[], float] = time.time
+    settings: Settings | None = None,
+    *,
+    clock: Callable[[], float] = time.time,
+    pool: WebDatabasePool | None = None,
 ) -> FastAPI:
     if settings is None:
         load_dotenv(Path.cwd() / ".env")
@@ -61,8 +62,8 @@ def create_app(
     if not settings.has_admin_credentials:
         raise ValueError(f"Invalid configuration: {ADMIN_CREDENTIALS_REQUIRED}")
 
-    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logging.getLogger("icecream").setLevel(_LOG_LEVELS[settings.log_level])
+    configure(settings)
+    sql_pool = open_pool(settings) if pool is None else pool
 
     data_dir = Path(settings.registry_data_dir)
     registry_db = Database(data_dir / REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL)
@@ -107,6 +108,7 @@ def create_app(
     )
     services = Services(
         settings=settings,
+        pool=sql_pool,
         registry=registry,
         sessions=sessions,
         compliance=compliance,
@@ -138,17 +140,14 @@ def create_app(
             await compliance_http.aclose()
             registry.close()
             sessions_db.close()
+            sql_pool.dispose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.services = services
     register_error_handlers(app)
 
-    @app.get("/api/health")
-    async def health() -> JSONResponse:
-        return JSONResponse({"status": "ok"})
-
     # The status route first: it sits under /api/rules but needs no session.
-    for module in (status, auth, standard, policies, rules, backtest):
+    for module in (health, status, auth, standard, policies, rules, backtest):
         app.include_router(module.router)
 
     # The last added runs first: CORS answers preflights, then the origin check,
@@ -165,4 +164,6 @@ def create_app(
         exempt_paths=frozenset({status.STATUS_PATH}),
     )
     app.add_middleware(CorsMiddleware, origins=settings.cors_origins)
+    # Outermost: one `http.request` record for every request, whatever answers it.
+    app.add_middleware(RequestLogMiddleware)
     return app

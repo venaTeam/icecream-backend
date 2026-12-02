@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from icecream.config import Settings, parse_origins
 from icecream.main import create_app
-from tests.conftest import GRAFANA, login, mock_login
+from tests.conftest import GRAFANA, fake_pool, login, mock_login
 
 UI = "https://migration.example"
 OTHER_UI = "https://migration-dev.example"
@@ -22,17 +22,17 @@ def client_for(tmp_path: Path, cors_origin: str) -> TestClient:
         grafana_admin_token="t",
         cors_origins=parse_origins(cors_origin),
     )
-    return TestClient(create_app(settings))
+    return TestClient(create_app(settings, pool=fake_pool()))
 
 
 class TestCors:
     def test_echoes_an_allowed_origin_only(self, tmp_path: Path) -> None:
         with client_for(tmp_path, f"{UI}, {OTHER_UI}") as client:
             for origin in (UI, OTHER_UI):
-                response = client.get("/api/health", headers={"Origin": origin})
+                response = client.get("/healthz", headers={"Origin": origin})
                 assert response.headers["access-control-allow-origin"] == origin
                 assert response.headers["access-control-allow-credentials"] == "true"
-            response = client.get("/api/health", headers={"Origin": "https://evil.example"})
+            response = client.get("/healthz", headers={"Origin": "https://evil.example"})
             assert "access-control-allow-origin" not in response.headers
             assert response.headers["vary"] == "Origin"
 
@@ -81,5 +81,5 @@ class TestOriginCheck:
 
     def test_reads_are_not_checked(self, tmp_path: Path) -> None:
         with client_for(tmp_path, UI) as client:
-            response = client.get("/api/health", headers={"Origin": "https://evil.example"})
+            response = client.get("/healthz", headers={"Origin": "https://evil.example"})
             assert response.status_code == 200
