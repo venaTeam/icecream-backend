@@ -8,12 +8,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Runtime dependencies only (--only main skips the dev group).
+# Runtime dependencies only. Poetry runs in a throwaway venv just to turn the lock into pinned
+# requirements (poetry export reads the lock and downloads nothing); pip then installs them, so
+# PIP_INDEX_URL covers every download. Neither Poetry nor its dependencies stay in the image.
 COPY pyproject.toml poetry.lock ./
 RUN [ -n "$PIP_INDEX_URL" ] || unset PIP_INDEX_URL; \
-    pip install --no-cache-dir poetry==2.3.1 \
-    && poetry config virtualenvs.create false \
-    && poetry install --only main --no-root
+    python -m venv /tmp/poetry-venv \
+    && /tmp/poetry-venv/bin/pip install --no-cache-dir poetry==2.3.1 poetry-plugin-export==1.10.2 \
+    && /tmp/poetry-venv/bin/poetry export -f requirements.txt --only main --without-hashes \
+        -o /tmp/runtime-requirements.txt \
+    && pip install --no-cache-dir -r /tmp/runtime-requirements.txt \
+    && rm -rf /tmp/poetry-venv /tmp/runtime-requirements.txt
 
 COPY icecream ./icecream
 
