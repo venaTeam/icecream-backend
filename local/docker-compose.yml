@@ -1,0 +1,29 @@
+# Local Grafana 12 and Prometheus for developing Icecream.
+# Run: docker compose -f local/docker-compose.yml up -d --wait
+name: icecream
+
+services:
+  grafana:
+    image: grafana/grafana:12.3.0
+    ports:
+      - "127.0.0.1:3400:3000"
+    environment:
+      # Local only: the seed script logs in with admin/admin.
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  prometheus:
+    image: prom/prometheus:v2.50.1
+    ports:
+      - "127.0.0.1:9092:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+volumes:
+  grafana-data:

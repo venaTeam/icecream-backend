@@ -1,0 +1,234 @@
+"""The local-stack seed script, against a mocked Grafana."""
+
+from __future__ import annotations
+
+import json
+import stat
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import respx
+
+import seed_data
+import seed_grafana
+from icecream.standard import classify_rule_against_schema
+from tests.conftest import SCHEMA
+
+GRAFANA = "http://grafana.test"
+TOKEN = "glsa_local_token_0123"
+RULES = "/api/v1/provisioning/alert-rules"
+CONTACT_POINTS = "/api/v1/provisioning/contact-points"
+CHECKOUT_OPERATOR = "Appchi - Checkout Platform"
+DATA_OPERATOR = "Appchi - Data Platform"
+RULE_UIDS = {
+    f"{prefix}-{version}-{number}"
+    for prefix in ("chk", "data")
+    for version, count in (("v1", 3), ("v2", 2))
+    for number in range(1, count + 1)
+}
+# conftest's schema plus the two required labels the real standard adds.
+STANDARD = {
+    "fields": [
+        *SCHEMA["fields"],
+        *(
+            {"name": name, "location": "label", "required": True, "constraints": {"min_length": 2}}
+            for name in ("application", "site")
+        ),
+    ]
+}
+
+
+@pytest.fixture
+def grafana() -> Iterator[respx.MockRouter]:
+    with respx.mock(base_url=GRAFANA, assert_all_called=False) as router:
+        yield router
+
+
+def mock_grafana(router: respx.MockRouter, *, existing: bool) -> None:
+    """Grafana with nothing seeded yet, or with everything the seed creates already there."""
+    found = 200 if existing else 404
+    router.get("/api/datasources/uid/local-prom").respond(found, json={})
+    router.post("/api/datasources").respond(200, json={})
+    router.put("/api/datasources/uid/local-prom").respond(200, json={})
+
+    router.get(path__regex=r"/api/folders/[^/]+").respond(found, json={})
+    router.post("/api/folders").respond(200, json={})
+    router.put(path__regex=r"/api/folders/[^/]+").respond(200, json={})
+
+    default = {"uid": "", "name": "email receiver", "type": "email"}
+    seeded = [
+        {"uid": "appchi-checkout", "name": CHECKOUT_OPERATOR},
+        {"uid": "appchi-data", "name": DATA_OPERATOR},
+    ]
+    router.get(CONTACT_POINTS).respond(200, json=[default, *(seeded if existing else [])])
+    router.post(CONTACT_POINTS).respond(202, json={})
+    router.put(path__regex=rf"{CONTACT_POINTS}/[^/]+").respond(202, json={})
+    router.put("/api/v1/provisioning/policies").respond(202, json={})
+
+    router.get(path__regex=rf"{RULES}/[^/]+").respond(found, json={})
+    router.post(RULES).respond(201, json={})
+    router.put(path__regex=rf"{RULES}/[^/]+").respond(200, json={})
+
+    accounts = [{"id": 2, "name": "icecream-local"}, {"id": 3, "name": "icecream-local-other"}]
+    router.get("/api/serviceaccounts/search").respond(
+        200, json={"serviceAccounts": accounts if existing else []}
+    )
+    router.post("/api/serviceaccounts").respond(201, json={"id": 2})
+    router.get("/api/serviceaccounts/2/tokens").respond(
+        200, json=[{"id": 9, "name": "local-dev"}, {"id": 10, "name": "other"}] if existing else []
+    )
+    router.delete(path__regex=r"/api/serviceaccounts/2/tokens/\d+").respond(200, json={})
+    router.post("/api/serviceaccounts/2/tokens").respond(
+        200, json={"id": 11, "name": "local-dev", "key": TOKEN}
+    )
+
+
+def sent(router: respx.MockRouter, method: str, path: str) -> list[httpx.Request]:
+    """Requests to exactly `path`."""
+    return [
+        call.request
+        for call in router.calls
+        if call.request.method == method and call.request.url.path == path
+    ]
+
+
+def sent_below(router: respx.MockRouter, method: str, path: str) -> list[httpx.Request]:
+    """Requests to a path under `path`."""
+    return [
+        call.request
+        for call in router.calls
+        if call.request.method == method and call.request.url.path.startswith(path + "/")
+    ]
+
+
+def body(request: httpx.Request) -> Any:
+    return json.loads(request.content)
+
+
+def seed(tmp_path: Path) -> Path:
+    env_path = tmp_path / ".env"
+    seed_grafana.main(GRAFANA, env_path)
+    return env_path
+
+
+def test_seed_creates_everything(grafana: respx.MockRouter, tmp_path: Path) -> None:
+    mock_grafana(grafana, existing=False)
+
+    seed(tmp_path)
+
+    [data_source] = [body(r) for r in sent(grafana, "POST", "/api/datasources")]
+    assert (data_source["uid"], data_source["type"], data_source["url"]) == (
+        "local-prom",
+        "prometheus",
+        "http://prometheus:9090",
+    )
+    folders = {body(r)["uid"]: body(r)["title"] for r in sent(grafana, "POST", "/api/folders")}
+    assert folders == {"checkout": "Checkout Platform", "data": "Data Platform"}
+    contact_points = {body(r)["name"] for r in sent(grafana, "POST", CONTACT_POINTS)}
+    assert contact_points == {CHECKOUT_OPERATOR, DATA_OPERATOR}
+
+    [policy_tree] = [body(r) for r in sent(grafana, "PUT", "/api/v1/provisioning/policies")]
+    assert {
+        (route["receiver"], tuple(route["object_matchers"][0]))
+        for route in policy_tree["routes"]
+    } == {
+        (CHECKOUT_OPERATOR, (CHECKOUT_OPERATOR, "=", "true")),
+        (DATA_OPERATOR, (DATA_OPERATOR, "=", "true")),
+    }
+
+    created = sent(grafana, "POST", RULES)
+    assert {body(r)["uid"] for r in created} == RULE_UIDS
+    assert len(created) == 10
+    assert all(r.headers["X-Disable-Provenance"] == "true" for r in created)
+    assert not sent_below(grafana, "PUT", RULES)
+
+    [account] = [body(r) for r in sent(grafana, "POST", "/api/serviceaccounts")]
+    assert account == {"name": "icecream-local", "role": "Admin"}
+    assert len(sent(grafana, "POST", "/api/serviceaccounts/2/tokens")) == 1
+
+
+def test_seed_is_idempotent(grafana: respx.MockRouter, tmp_path: Path) -> None:
+    mock_grafana(grafana, existing=True)
+
+    seed(tmp_path)
+
+    assert not sent(grafana, "POST", RULES)
+    updated = sent_below(grafana, "PUT", RULES)
+    assert {r.url.path.rsplit("/", 1)[1] for r in updated} == RULE_UIDS
+    assert len(updated) == 10
+    assert all(r.headers["X-Disable-Provenance"] == "true" for r in updated)
+
+    assert not sent(grafana, "POST", "/api/datasources")
+    assert not sent(grafana, "POST", "/api/folders")
+    assert not sent(grafana, "POST", CONTACT_POINTS)
+    assert len(sent_below(grafana, "PUT", CONTACT_POINTS)) == 2
+    # The service account is found by its exact name, and its old token is replaced.
+    assert not sent(grafana, "POST", "/api/serviceaccounts")
+    assert [r.url.path for r in sent_below(grafana, "DELETE", "/api/serviceaccounts")] == [
+        "/api/serviceaccounts/2/tokens/9"
+    ]
+    assert len(sent(grafana, "POST", "/api/serviceaccounts/2/tokens")) == 1
+
+
+def test_rule_shapes() -> None:
+    rules = {rule["uid"]: rule for rule in seed_data.all_rules()}
+
+    assert set(rules) == RULE_UIDS
+    for rule in rules.values():
+        assert rule["ruleGroup"] == "local"
+        queries = [q for q in rule["data"] if q["datasourceUid"] != "__expr__"]
+        assert [q["datasourceUid"] for q in queries] == ["local-prom"]
+        assert queries[0]["model"]["expr"]
+
+    for uid, rule in rules.items():
+        verdict = classify_rule_against_schema(STANDARD, rule["labels"], rule["annotations"])
+        if "-v1-" in uid:
+            assert "Send-Alert" not in rule["labels"]
+            assert {"object", "application", "operator"} <= rule["labels"].keys()
+            assert rule["labels"]["severity"] == "error"
+            assert "Send-Alert" in verdict
+        else:
+            operator = CHECKOUT_OPERATOR if uid.startswith("chk") else DATA_OPERATOR
+            assert rule["labels"]["Send-Alert"] == "true"
+            assert rule["labels"][operator] == "true"
+            # Only the last v2 rule of each folder lacks a required field: `site`.
+            assert verdict == (["site"] if uid.endswith("-v2-2") else [])
+    assert rules["chk-v1-1"]["folderUID"] == "checkout"
+    assert rules["data-v2-1"]["folderUID"] == "data"
+
+
+def test_seed_never_prints_token(
+    grafana: respx.MockRouter, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mock_grafana(grafana, existing=False)
+
+    env_path = seed(tmp_path)
+
+    output = capsys.readouterr()
+    assert TOKEN not in output.out + output.err
+    assert f"GRAFANA_ADMIN_TOKEN={TOKEN}" in env_path.read_text().splitlines()
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+
+
+def test_seed_keeps_other_env_lines(grafana: respx.MockRouter, tmp_path: Path) -> None:
+    mock_grafana(grafana, existing=False)
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "# local settings\nSESSION_SECRET=keep-me-0123456789\n"
+        "GRAFANA_URL=http://old\nGRAFANA_ADMIN_TOKEN=old\nLOG_LEVEL=debug\n"
+    )
+    env_path.chmod(0o644)
+
+    seed_grafana.main(GRAFANA, env_path)
+
+    assert env_path.read_text().splitlines() == [
+        "# local settings",
+        "SESSION_SECRET=keep-me-0123456789",
+        f"GRAFANA_URL={GRAFANA}",
+        f"GRAFANA_ADMIN_TOKEN={TOKEN}",
+        "LOG_LEVEL=debug",
+    ]
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
