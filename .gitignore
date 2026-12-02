@@ -50,3 +50,6 @@ test-results/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local plan-execution scratch
+.superpowers/
