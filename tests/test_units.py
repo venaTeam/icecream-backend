@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Settings
-from app.db import Database
-from app.session.store import SESSIONS_SCHEMA_SQL, SqliteSessionStore
-from app.standard import classify_rule_against_schema
-from app.urls import parse_folder_uid, parse_rule_uid, rule_view_url
+from icecream.config import Settings
+from icecream.db import Database
+from icecream.session.store import SESSIONS_SCHEMA_SQL, SqliteSessionStore
+from icecream.standard import classify_rule_against_schema
+from icecream.urls import parse_folder_uid, parse_rule_uid, rule_view_url
 from tests.conftest import COMPLIANT_ANNOTATIONS, COMPLIANT_LABELS, SCHEMA
 
 ADMIN_ENV = {"GRAFANA_ADMIN_TOKEN": "glsa_x"}

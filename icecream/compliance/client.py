@@ -7,8 +7,8 @@ from typing import Any
 
 import httpx
 
-from app.grafana.errors import GrafanaAdminAuthError
-from app.jsonio import dumps
+from icecream.grafana.errors import GrafanaAdminAuthError
+from icecream.jsonio import dumps
 
 log = logging.getLogger(__name__)
 

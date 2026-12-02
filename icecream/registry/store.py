@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from app.db import Database
+from icecream.db import Database
 
 log = logging.getLogger(__name__)
 

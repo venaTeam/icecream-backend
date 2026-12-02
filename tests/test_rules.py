@@ -11,9 +11,9 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
-from app.config import Settings
-from app.main import create_app
-from app.registry.store import Registry
+from icecream.config import Settings
+from icecream.main import create_app
+from icecream.registry.store import Registry
 from tests.conftest import (
     ADMIN_TOKEN,
     COMPLIANCE,

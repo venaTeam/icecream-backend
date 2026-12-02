@@ -9,7 +9,7 @@ from typing import Any, NoReturn
 from starlette.datastructures import Headers
 from starlette.requests import Request
 
-from app.errors import BodyError
+from icecream.errors import BodyError
 
 # express.json()'s default limit ("100kb").
 JSON_BODY_LIMIT_BYTES = 100 * 1024

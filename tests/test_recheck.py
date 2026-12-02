@@ -10,10 +10,10 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
-from app.config import Settings
-from app.session.middleware import COOKIE_NAME, SessionContext
-from app.session.recheck import SessionRechecker, TeamDirectory
-from app.session.store import SessionData, SqliteSessionStore
+from icecream.config import Settings
+from icecream.session.middleware import COOKIE_NAME, SessionContext
+from icecream.session.recheck import SessionRechecker, TeamDirectory
+from icecream.session.store import SessionData, SqliteSessionStore
 from tests.conftest import (
     ADMIN_TOKEN,
     COMPLIANCE,
@@ -231,9 +231,9 @@ class TestConcurrentRequests:
         self, tmp_path: Any, mock: respx.MockRouter
     ) -> None:
         clock = FakeClock()
-        from app.db import Database
-        from app.grafana.client import GrafanaClient
-        from app.session.store import SESSIONS_SCHEMA_SQL
+        from icecream.db import Database
+        from icecream.grafana.client import GrafanaClient
+        from icecream.session.store import SESSIONS_SCHEMA_SQL
 
         store = SqliteSessionStore(
             Database(tmp_path / "s.db", SESSIONS_SCHEMA_SQL),

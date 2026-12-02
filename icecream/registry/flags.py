@@ -12,8 +12,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from app.registry.store import Registry
-from app.standard import StandardSchema, classify_rule_against_schema
+from icecream.registry.store import Registry
+from icecream.standard import StandardSchema, classify_rule_against_schema
 
 log = logging.getLogger(__name__)
 

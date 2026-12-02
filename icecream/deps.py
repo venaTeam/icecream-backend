@@ -9,15 +9,15 @@ from typing import Annotated
 import httpx
 from fastapi import Depends, Request
 
-from app.compliance.client import ComplianceClient
-from app.config import Settings
-from app.errors import ApiError
-from app.grafana.client import GrafanaClient
-from app.registry.store import Registry
-from app.session.middleware import STATE_KEY, SessionContext
-from app.session.recheck import SessionRechecker
-from app.session.store import SessionData, SessionStore
-from app.standard import StandardSchemaCache
+from icecream.compliance.client import ComplianceClient
+from icecream.config import Settings
+from icecream.errors import ApiError
+from icecream.grafana.client import GrafanaClient
+from icecream.registry.store import Registry
+from icecream.session.middleware import STATE_KEY, SessionContext
+from icecream.session.recheck import SessionRechecker
+from icecream.session.store import SessionData, SessionStore
+from icecream.standard import StandardSchemaCache
 
 UNAUTHORIZED_MESSAGE = "Session expired or invalid."
 

@@ -8,9 +8,9 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
-from app.deps import ServicesDep, require_session
-from app.errors import compliance_error
-from app.validation import JsInt, JsNumber, NonEmptyStr, StrictBody, parse_body
+from icecream.deps import ServicesDep, require_session
+from icecream.errors import compliance_error
+from icecream.validation import JsInt, JsNumber, NonEmptyStr, StrictBody, parse_body
 
 router = APIRouter(dependencies=[Depends(require_session)])
 

@@ -16,11 +16,11 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from app.aio import gather_limited
-from app.grafana.client import GrafanaClient
-from app.grafana.errors import GrafanaForbiddenError
-from app.grafana.users import role_in_org, team_refs
-from app.session.middleware import SessionContext
+from icecream.aio import gather_limited
+from icecream.grafana.client import GrafanaClient
+from icecream.grafana.errors import GrafanaForbiddenError
+from icecream.grafana.users import role_in_org, team_refs
+from icecream.session.middleware import SessionContext
 
 log = logging.getLogger(__name__)
 

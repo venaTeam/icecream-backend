@@ -9,12 +9,12 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from app.deps import ServicesDep, SessionDep
-from app.errors import error_response
-from app.grafana.errors import GrafanaAPIError, GrafanaAuthError
-from app.grafana.users import role_in_org, team_refs
-from app.session.store import SessionData
-from app.validation import NonEmptyStr, StrictBody, parse_body
+from icecream.deps import ServicesDep, SessionDep
+from icecream.errors import error_response
+from icecream.grafana.errors import GrafanaAPIError, GrafanaAuthError
+from icecream.grafana.users import role_in_org, team_refs
+from icecream.session.store import SessionData
+from icecream.validation import NonEmptyStr, StrictBody, parse_body
 
 log = logging.getLogger(__name__)
 

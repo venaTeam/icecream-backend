@@ -16,10 +16,15 @@ import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.config import Settings
-from app.main import create_app
-from app.session.middleware import COOKIE_NAME, read_session_id, sign, unsign
-from app.session.store import SESSIONS_FILE_NAME, SessionData, SqliteSessionStore, hash_session_id
+from icecream.config import Settings
+from icecream.main import create_app
+from icecream.session.middleware import COOKIE_NAME, read_session_id, sign, unsign
+from icecream.session.store import (
+    SESSIONS_FILE_NAME,
+    SessionData,
+    SqliteSessionStore,
+    hash_session_id,
+)
 from tests.conftest import (
     COMPLIANCE,
     DAY,

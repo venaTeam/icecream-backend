@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from app.db import Database
-from app.registry.flags import RegistryRule, base_title_of, compute_migrated_flags, seed_folder
-from app.registry.store import REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL, Registry
+from icecream.db import Database
+from icecream.registry.flags import RegistryRule, base_title_of, compute_migrated_flags, seed_folder
+from icecream.registry.store import REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL, Registry
 
 # Mirrors the real schema's shape: one required label (component), one required
 # annotation (message), one defaulted label (Send-Alert). Hand-made "-v2" rules lack them.

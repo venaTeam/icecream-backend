@@ -1,4 +1,24 @@
-# Tool configuration only; dependencies are in requirements.txt.
+[project]
+name = "icecream-backend"
+version = "0.1.0"
+description = "FastAPI backend of Icecream"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.141.1",
+    "httpx==0.28.1",
+    "pydantic==2.13.4",
+    "python-dotenv==1.2.4",
+    "uvicorn==0.52.1",
+]
+
+[tool.poetry]
+package-mode = false
+
+[tool.poetry.group.dev.dependencies]
+pytest = "8.4.2"
+respx = "0.22.0"
+ruff = "0.15.14"
+mypy = "2.3.0"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -15,7 +35,7 @@ select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF", "N"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "tests"]
+known-first-party = ["icecream", "tests"]
 
 [tool.mypy]
 python_version = "3.12"

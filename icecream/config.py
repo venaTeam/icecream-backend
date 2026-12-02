@@ -7,7 +7,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from app.urls import parse_absolute_url
+from icecream.urls import parse_absolute_url
 
 LOG_LEVELS = ("debug", "info", "warn", "error")
 COOKIE_SECURE_MODES = ("auto", "true", "false")

@@ -13,11 +13,11 @@ import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.config import Settings
-from app.main import create_app
-from app.registry.store import Registry
-from app.session.middleware import COOKIE_NAME
-from app.session.store import SqliteSessionStore
+from icecream.config import Settings
+from icecream.main import create_app
+from icecream.registry.store import Registry
+from icecream.session.middleware import COOKIE_NAME
+from icecream.session.store import SqliteSessionStore
 
 GRAFANA = "http://grafana.test"
 COMPLIANCE = "http://compliance.test"

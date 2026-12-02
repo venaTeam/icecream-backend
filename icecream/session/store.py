@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from app.db import Database
+from icecream.db import Database
 
 # express-session's id size (uid-safe, 24 bytes).
 SESSION_ID_BYTES = 24

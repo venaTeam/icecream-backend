@@ -7,8 +7,8 @@ from pathlib import Path
 import respx
 from fastapi.testclient import TestClient
 
-from app.config import Settings, parse_origins
-from app.main import create_app
+from icecream.config import Settings, parse_origins
+from icecream.main import create_app
 from tests.conftest import GRAFANA, login, mock_login
 
 UI = "https://migration.example"

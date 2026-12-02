@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
-from app.grafana.errors import (
+from icecream.grafana.errors import (
     FolderNotFoundError,
     GrafanaAdminAuthError,
     GrafanaAPIError,

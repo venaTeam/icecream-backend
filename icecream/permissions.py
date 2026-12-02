@@ -6,10 +6,10 @@ import math
 from enum import IntEnum
 from typing import TYPE_CHECKING
 
-from app.grafana.client import GrafanaClient
+from icecream.grafana.client import GrafanaClient
 
 if TYPE_CHECKING:
-    from app.deps import Caller
+    from icecream.deps import Caller
 
 # A built-in role grant means "this role or higher", so an Admin passes an
 # Editor-only grant.

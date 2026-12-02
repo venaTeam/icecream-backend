@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from app.grafana.errors import (
+from icecream.grafana.errors import (
     FolderNotFoundError,
     GrafanaAdminAuthError,
     GrafanaAPIError,
@@ -16,8 +16,8 @@ from app.grafana.errors import (
     GrafanaForbiddenError,
     RuleNotFoundError,
 )
-from app.jsonio import dumps
-from app.urls import quote_component
+from icecream.jsonio import dumps
+from icecream.urls import quote_component
 
 GRAFANA_TIMEOUT_SECONDS = 15.0
 ALERT_RULES_PATH = "/api/v1/provisioning/alert-rules"

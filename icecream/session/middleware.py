@@ -19,7 +19,7 @@ from urllib.parse import quote, unquote
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.session.store import SessionData, SessionStore
+from icecream.session.store import SessionData, SessionStore
 
 log = logging.getLogger(__name__)
 

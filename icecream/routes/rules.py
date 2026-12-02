@@ -16,17 +16,17 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from app.aio import gather_limited
-from app.deps import Caller, CallerDep, Services, ServicesDep, require_session
-from app.errors import ApiError, compliance_error, error_response, grafana_error
-from app.grafana.client import GrafanaClient
-from app.grafana.errors import FolderNotFoundError, RuleNotFoundError
-from app.jsonio import dumps
-from app.permissions import FolderPermission, check_folder_permission
-from app.registry.flags import RegistryRule, compute_migrated_flags, seed_folder
-from app.standard import StandardSchema, classify_rule_against_schema, validate_clone_payload
-from app.urls import parse_folder_uid, parse_rule_uid, rule_view_url
-from app.validation import NonEmptyStr, StrictBody, StringRecord, parse_body
+from icecream.aio import gather_limited
+from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
+from icecream.errors import ApiError, compliance_error, error_response, grafana_error
+from icecream.grafana.client import GrafanaClient
+from icecream.grafana.errors import FolderNotFoundError, RuleNotFoundError
+from icecream.jsonio import dumps
+from icecream.permissions import FolderPermission, check_folder_permission
+from icecream.registry.flags import RegistryRule, compute_migrated_flags, seed_folder
+from icecream.standard import StandardSchema, classify_rule_against_schema, validate_clone_payload
+from icecream.urls import parse_folder_uid, parse_rule_uid, rule_view_url
+from icecream.validation import NonEmptyStr, StrictBody, StringRecord, parse_body
 
 log = logging.getLogger(__name__)
 

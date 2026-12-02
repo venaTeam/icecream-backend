@@ -5,10 +5,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from app.deps import ServicesDep, require_session
-from app.errors import compliance_error
-from app.standard import OPERATOR_LABEL_PREFIX
-from app.urls import quote_component
+from icecream.deps import ServicesDep, require_session
+from icecream.errors import compliance_error
+from icecream.standard import OPERATOR_LABEL_PREFIX
+from icecream.urls import quote_component
 
 router = APIRouter(dependencies=[Depends(require_session)])
 

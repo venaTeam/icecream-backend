@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.jsonio import dumps
+from icecream.jsonio import dumps
 
 ALLOWED_METHODS = b"GET,HEAD,PUT,PATCH,POST,DELETE"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}

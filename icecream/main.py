@@ -1,4 +1,4 @@
-"""FastAPI application factory: `uvicorn app.main:create_app --factory`."""
+"""FastAPI application factory: `uvicorn icecream.main:create_app --factory`."""
 
 from __future__ import annotations
 
@@ -15,19 +15,19 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from app.compliance.client import COMPLIANCE_TIMEOUT, ComplianceClient
-from app.config import ADMIN_CREDENTIALS_REQUIRED, Settings
-from app.cors import CorsMiddleware, OriginCheckMiddleware
-from app.db import Database
-from app.deps import Services
-from app.errors import register_error_handlers
-from app.grafana.client import GrafanaClient
-from app.registry.store import REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL, Registry
-from app.routes import auth, backtest, policies, rules, standard, status
-from app.session.middleware import SessionMiddleware
-from app.session.recheck import SessionRechecker, TeamDirectory
-from app.session.store import SESSIONS_FILE_NAME, SESSIONS_SCHEMA_SQL, SqliteSessionStore
-from app.standard import StandardSchemaCache
+from icecream.compliance.client import COMPLIANCE_TIMEOUT, ComplianceClient
+from icecream.config import ADMIN_CREDENTIALS_REQUIRED, Settings
+from icecream.cors import CorsMiddleware, OriginCheckMiddleware
+from icecream.db import Database
+from icecream.deps import Services
+from icecream.errors import register_error_handlers
+from icecream.grafana.client import GrafanaClient
+from icecream.registry.store import REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL, Registry
+from icecream.routes import auth, backtest, policies, rules, standard, status
+from icecream.session.middleware import SessionMiddleware
+from icecream.session.recheck import SessionRechecker, TeamDirectory
+from icecream.session.store import SESSIONS_FILE_NAME, SESSIONS_SCHEMA_SQL, SqliteSessionStore
+from icecream.standard import StandardSchemaCache
 
 log = logging.getLogger(__name__)
 
@@ -62,7 +62,7 @@ def create_app(
         raise ValueError(f"Invalid configuration: {ADMIN_CREDENTIALS_REQUIRED}")
 
     logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logging.getLogger("app").setLevel(_LOG_LEVELS[settings.log_level])
+    logging.getLogger("icecream").setLevel(_LOG_LEVELS[settings.log_level])
 
     data_dir = Path(settings.registry_data_dir)
     registry_db = Database(data_dir / REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL)

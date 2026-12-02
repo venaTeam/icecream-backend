@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from app.compliance.client import ComplianceClient
+from icecream.compliance.client import ComplianceClient
 
 OPERATOR_FIELD = "Appchi-$operator"
 OPERATOR_LABEL_PREFIX = "Appchi - "
