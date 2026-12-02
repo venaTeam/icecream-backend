@@ -74,7 +74,7 @@ async def require_session(session: SessionDep, services: ServicesDep) -> Caller:
     """The auth guard: 401 unless the request carries a live session of a current user."""
     data = session.data
     if data is None or not await services.rechecker.ensure_current(session):
-        raise ApiError(401, "Unauthorized", UNAUTHORIZED_MESSAGE)
+        raise ApiError(401, "unauthorized", UNAUTHORIZED_MESSAGE)
     # The re-check refreshes this same object.
     return Caller(session, data)
 

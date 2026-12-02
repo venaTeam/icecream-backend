@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
@@ -13,7 +14,7 @@ from pydantic import BaseModel
 from icecream.config import Settings
 from icecream.jsonio import JSON_BODY_LIMIT_BYTES
 from icecream.main import create_app
-from tests.conftest import fake_pool
+from tests.conftest import COMPLIANCE, RULES, fake_pool, grafana_rule, mock_permissions
 
 JSON_HEADER = {"Content-Type": "application/json"}
 LOGIN = "/api/auth/login"
@@ -72,7 +73,7 @@ CASES: dict[str, tuple[str, str, dict[str, Any], int, str]] = {
         LOGIN,
         {"json": {}, "headers": {"Origin": "https://evil.example"}},
         403,
-        "Forbidden",
+        "forbidden",
     ),
     "raising_route": ("POST", "/test/boom", {}, 500, "internal"),
 }
@@ -138,3 +139,75 @@ def test_500_logs_the_traceback_and_never_the_request_body(
     assert SECRET not in response.text
     assert "RuntimeError" in logged
     assert SECRET not in logged
+
+
+def test_malformed_json_on_a_typed_route_is_a_400(error_client: TestClient) -> None:
+    response = error_client.post("/test/typed", content=b"{not json", headers=JSON_HEADER)
+    assert (response.status_code, response.json()) == (
+        400,
+        {"error": "bad_request", "message": "Bad Request"},
+    )
+
+
+# A compliance failure carrying what it was sent: only a plain `message` may pass.
+LEAKY = {"detail": [{"input": SECRET, "msg": "bad"}], "input": SECRET, "message": "Rule is bad."}
+COMPLIANCE_ROUTES = {
+    "standard": ("GET", "/api/standard/schema", "GET", "/standard/schema", None),
+    "policies": ("GET", "/api/notification-policies", "GET", "/notification-policies", None),
+    "backtest": (
+        "POST",
+        "/api/backtest",
+        "POST",
+        "/backtest",
+        {"rule_query": "up", "threshold": 1},
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "answer"),
+    [
+        (422, LEAKY, (422, "Rule is bad.")),
+        (500, {"detail": SECRET}, (502, "The compliance service failed.")),
+        (400, {"message": {"nested": SECRET}}, (400, "The compliance service failed.")),
+    ],
+)
+@pytest.mark.parametrize(
+    ("method", "path", "upstream_method", "upstream", "json"),
+    COMPLIANCE_ROUTES.values(),
+    ids=COMPLIANCE_ROUTES,
+)
+def test_compliance_failures_answer_one_body(
+    logged_in: TestClient,
+    mock: respx.MockRouter,
+    method: str,
+    path: str,
+    upstream_method: str,
+    upstream: str,
+    json: dict[str, Any] | None,
+    status: int,
+    body: dict[str, Any],
+    answer: tuple[int, str],
+) -> None:
+    mock.request(upstream_method, url__startswith=f"{COMPLIANCE}/api/v1{upstream}").respond(
+        status, json=body
+    )
+    response = logged_in.request(method, path, json=json)
+    assert (response.status_code, response.json()) == (
+        answer[0],
+        {"error": "compliance_error", "message": answer[1]},
+    )
+    assert SECRET not in response.text
+
+
+def test_compliance_failure_on_load_answers_one_body(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "CPU High"))
+    mock_permissions(mock, [{"teamId": 7, "permission": 1}])
+    mock.post(f"{COMPLIANCE}/api/v1/evaluate").respond(422, json=LEAKY)
+    response = logged_in.post("/api/rules/load", json={"rule_url": "o1"})
+    assert (response.status_code, response.json()) == (
+        422,
+        {"error": "compliance_error", "message": "Rule is bad."},
+    )

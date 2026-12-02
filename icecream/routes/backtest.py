@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from icecream.deps import ServicesDep, require_session
-from icecream.errors import compliance_error
+from icecream.errors import compliance_answer, compliance_error
 from icecream.validation import JsInt, JsNumber, NonEmptyStr, StrictBody, parse_body
 
 router = APIRouter(dependencies=[Depends(require_session)])
@@ -30,6 +30,6 @@ async def backtest(request: Request, services: ServicesDep) -> JSONResponse:
         response = await services.compliance.request(
             "POST", "/backtest", json_body=body.model_dump()
         )
-        return JSONResponse(response.json(), status_code=response.status_code)
+        return compliance_answer(response)
     except Exception as exc:
         return compliance_error(exc)

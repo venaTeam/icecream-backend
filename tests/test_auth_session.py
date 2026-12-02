@@ -38,7 +38,7 @@ from tests.conftest import (
     use_cookie,
 )
 
-UNAUTHORIZED = {"error": "Unauthorized", "message": "Session expired or invalid."}
+UNAUTHORIZED = {"error": "unauthorized", "message": "Session expired or invalid."}
 GUARDED = [
     ("GET", "/api/standard/schema"),
     ("GET", "/api/notification-policies"),
@@ -187,7 +187,7 @@ class TestLogin:
         response = login(client)
         assert response.status_code == 401
         assert response.json() == {
-            "error": "Unauthorized",
+            "error": "unauthorized",
             "message": "Invalid Grafana credentials.",
         }
         assert "set-cookie" not in response.headers
@@ -197,7 +197,7 @@ class TestLogin:
         response = login(client)
         assert response.status_code == 503
         assert response.json() == {
-            "error": "Grafana API Error",
+            "error": "grafana_error",
             "message": "Failed to fetch user: down",
         }
 
@@ -205,7 +205,7 @@ class TestLogin:
         response = login(client)
         assert response.status_code == 502
         assert response.json() == {
-            "error": "Grafana API Error",
+            "error": "grafana_error",
             "message": "Could not reach Grafana: refused",
         }
 
@@ -223,7 +223,7 @@ class TestLogin:
     def test_rejects_an_invalid_payload(self, client: TestClient, body: object) -> None:
         response = client.post("/api/auth/login", json=body)
         assert response.status_code == 400
-        assert response.json() == {"error": "Bad Request", "message": "Invalid login payload."}
+        assert response.json() == {"error": "bad_request", "message": "Invalid login payload."}
 
     def test_malformed_json_is_a_400(self, client: TestClient) -> None:
         response = client.post(

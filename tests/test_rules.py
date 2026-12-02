@@ -99,7 +99,7 @@ class TestLoad:
         response = logged_in.post("/api/rules/load", json={"rule_url": "o1"})
         assert response.status_code == 403
         assert response.json() == {
-            "error": "Forbidden",
+            "error": "forbidden",
             "message": "You don't have access to this rule's folder.",
         }
         assert not evaluate.called
@@ -114,7 +114,7 @@ class TestLoad:
         for bad in ("ftp://g/alerting/grafana/o1/view", "not a uid!", "https://g/alerting/new"):
             response = logged_in.post("/api/rules/load", json={"rule_url": bad})
             assert response.status_code == 400, bad
-            assert response.json() == {"error": "Bad Request", "message": "Not a Grafana rule URL."}
+            assert response.json() == {"error": "bad_request", "message": "Not a Grafana rule URL."}
 
     def test_flags_a_migrated_rule_whose_copy_exists(
         self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
@@ -133,11 +133,11 @@ class TestLoad:
         mock.post(f"{COMPLIANCE}/api/v1/evaluate").respond(401, json={"detail": "no"})
         response = logged_in.post("/api/rules/load", json={"rule_url": "o1"})
         assert response.status_code == 502
-        assert response.json() == {"error": "Grafana Admin Error", "message": ADMIN_REJECTED}
+        assert response.json() == {"error": "grafana_admin_error", "message": ADMIN_REJECTED}
 
         mock.get(f"{RULES}/o1").respond(401)
         response = logged_in.post("/api/rules/load", json={"rule_url": "o1"})
-        assert (response.status_code, response.json()["error"]) == (502, "Grafana Admin Error")
+        assert (response.status_code, response.json()["error"]) == (502, "grafana_admin_error")
 
 
 class TestLoadFolder:
@@ -170,7 +170,7 @@ class TestLoadFolder:
             response = logged_in.post(path, json={"folder_url": FOLDER_URL})
             assert response.status_code == 403
             assert response.json() == {
-                "error": "Forbidden",
+                "error": "forbidden",
                 "message": "You don't have access to this folder.",
             }
         assert not listing.called
@@ -189,7 +189,7 @@ class TestLoadFolder:
         assert (response.status_code, response.json()["message"]) == (404, "Folder 'f1' not found")
         mock.get(f"{GRAFANA}/api/folders/f1/permissions").respond(403)
         response = logged_in.post("/api/rules/load-folder", json={"folder_url": "f1"})
-        assert (response.status_code, response.json()["error"]) == (502, "Grafana Admin Error")
+        assert (response.status_code, response.json()["error"]) == (502, "grafana_admin_error")
 
 
 class TestLoadFolderClassified:
@@ -233,7 +233,7 @@ class TestLoadFolderClassified:
         response = logged_in.post("/api/rules/load-folder-classified", json={"folder_url": "f1"})
         assert response.status_code == 502
         assert response.json() == {
-            "error": "Folder load failed",
+            "error": "request_failed",
             "message": "Failed to load standard schema: 500",
         }
 
@@ -252,7 +252,7 @@ class TestClone:
         create = mock.post(RULES).respond(json={"uid": "new1"})
         response = logged_in.post("/api/rules/o1/clone", json=clone_body())
         assert response.status_code == 403
-        assert response.json() == {"error": "Request failed", "message": NO_EDIT}
+        assert response.json() == {"error": "forbidden", "message": NO_EDIT}
         assert not create.called
 
     def test_allowed_by_team_creates_the_copy_and_records_it(
@@ -378,7 +378,7 @@ class TestCloneAndDelete:
         response = logged_in.post("/api/rules/o1/clone-and-delete", json=body)
         assert response.status_code == 403
         assert response.json() == {
-            "error": "Forbidden",
+            "error": "forbidden",
             "message": "You do not have Edit/Admin permission for the folder the original alert rule belongs to.",
         }
         assert not create.called
@@ -468,7 +468,7 @@ class TestCreateAndView:
         response = logged_in.put("/api/rules/view/c1", json=body)
         assert response.status_code == 400
         assert response.json() == {
-            "error": "Validation Error",
+            "error": "bad_request",
             "message": "This edit would take the rule out of v2. Failing fields: message",
         }
 
@@ -508,7 +508,7 @@ class TestCreateAndView:
         response = logged_in.delete("/api/rules/view/c1")
         assert (response.status_code, response.json()) == (
             403,
-            {"error": "Forbidden", "message": NO_EDIT},
+            {"error": "forbidden", "message": NO_EDIT},
         )
         mock_permissions(mock, TEAM_EDIT)
         mock.delete(f"{RULES}/c1").respond(204)
@@ -565,7 +565,7 @@ class TestProxies:
         assert route.calls.last.request.url.query == b"prefix=Appchi%20-%20"
         route.respond(401, json={})
         response = logged_in.get("/api/notification-policies")
-        assert (response.status_code, response.json()["error"]) == (502, "Grafana Admin Error")
+        assert (response.status_code, response.json()["error"]) == (502, "grafana_admin_error")
 
 
 class TestAdminVariants:
@@ -625,6 +625,6 @@ class TestAdminVariants:
         response = logged_in.post("/api/rules/load-folder", json={"folder_url": "f1"})
         assert response.status_code == 502
         assert response.json() == {
-            "error": "Grafana API Error",
+            "error": "grafana_error",
             "message": "Could not reach Grafana: down",
         }

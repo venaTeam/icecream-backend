@@ -55,7 +55,7 @@ class TestOriginCheck:
             response = login(client, Origin="https://evil.example")
             assert response.status_code == 403
             assert response.json() == {
-                "error": "Forbidden",
+                "error": "forbidden",
                 "message": "Requests from this origin are not allowed.",
             }
             assert not mock.calls

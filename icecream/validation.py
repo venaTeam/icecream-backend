@@ -48,4 +48,4 @@ async def parse_body[BodyT: StrictBody](
     try:
         return model.model_validate(raw)
     except ValidationError:
-        raise ApiError(400, "Bad Request", message) from None
+        raise ApiError(400, "bad_request", message) from None

@@ -43,11 +43,11 @@ async def migration_status(request: Request, services: ServicesDep) -> JSONRespo
         # Off: answer as for a route that doesn't exist.
         raise HTTPException(404)
     if not _bearer_token_matches(request, token):
-        return error_response(401, "Unauthorized", "Invalid service token.")
+        return error_response(401, "unauthorized", "Invalid service token.")
 
     body = await parse_body(request, StatusBody, STATUS_MESSAGE)
     if not 1 <= len(body.rule_uids) <= MAX_STATUS_UIDS:
-        return error_response(400, "Bad Request", STATUS_MESSAGE)
+        return error_response(400, "bad_request", STATUS_MESSAGE)
     uids = list(dict.fromkeys(body.rule_uids))
 
     latest = services.registry.latest_migrations_for_originals(uids)
@@ -59,5 +59,5 @@ async def migration_status(request: Request, services: ServicesDep) -> JSONRespo
         existing = {rule.get("uid") for rule in await services.admin.list_rules()}
     except Exception as exc:
         log.warning("[migration-status] Grafana listing failed: %s", exc)
-        return error_response(502, "Grafana API Error", str(exc))
+        return error_response(502, "grafana_error", str(exc))
     return JSONResponse({"migrated": [uid for uid in uids if copies.get(uid) in existing]})

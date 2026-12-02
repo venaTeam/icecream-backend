@@ -35,11 +35,11 @@ async def login(request: Request, services: ServicesDep, session: SessionDep) ->
     try:
         user = await grafana.get_current_user()
     except GrafanaAuthError:
-        return error_response(401, "Unauthorized", "Invalid Grafana credentials.")
+        return error_response(401, "unauthorized", "Invalid Grafana credentials.")
     except GrafanaAPIError as exc:
-        return error_response(exc.status_code, "Grafana API Error", str(exc))
+        return error_response(exc.status_code, "grafana_error", str(exc))
     except Exception as exc:
-        return error_response(502, "Grafana API Error", f"Could not reach Grafana: {exc}")
+        return error_response(502, "grafana_error", f"Could not reach Grafana: {exc}")
 
     teams: list[dict[str, Any]] = []
     org_role = None
@@ -71,7 +71,7 @@ async def login(request: Request, services: ServicesDep, session: SessionDep) ->
         )
     except Exception:
         log.exception("Session save failed")
-        return error_response(500, "Session Error", "Could not save session.")
+        return error_response(500, "session_error", "Could not save session.")
     return JSONResponse({"status": "ok"})
 
 

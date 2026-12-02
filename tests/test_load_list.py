@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from icecream.registry.store import Registry
 from tests.conftest import GRAFANA, RULES, USERNAME, grafana_rule, mock_permissions, mock_schema
 
-LIMIT_MESSAGE = {"error": "Bad Request", "message": "rule_urls must list 1 to 50 rule URLs."}
+LIMIT_MESSAGE = {"error": "bad_request", "message": "rule_urls must list 1 to 50 rule URLs."}
 
 
 def url(uid: str) -> str:

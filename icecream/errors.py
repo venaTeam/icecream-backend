@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
@@ -17,7 +18,8 @@ from icecream.grafana.errors import (
     RuleNotFoundError,
 )
 
-ADMIN_ERROR = "Grafana Admin Error"
+ADMIN_ERROR = "grafana_admin_error"
+COMPLIANCE_FAILED = "The compliance service failed."
 
 
 class ApiError(Exception):
@@ -54,21 +56,39 @@ def error_response(
 def compliance_error(exc: Exception) -> JSONResponse:
     """A call to the compliance service failed outright (network, bad JSON, ...)."""
     if isinstance(exc, ApiError | GrafanaError):
-        return grafana_error(exc, "Compliance Service Error")
-    return error_response(502, "Compliance Service Error", str(exc))
+        return grafana_error(exc, "compliance_error")
+    return error_response(502, "compliance_error", str(exc))
 
 
-def grafana_error(exc: Exception, fallback_error: str) -> JSONResponse:
+def compliance_answer(response: httpx.Response) -> JSONResponse:
+    """A compliance answer: a success as it came, a failure in the one error body.
+
+    A failure keeps only a plain-string `message`; `detail` and `input` can echo what was sent.
+    """
+    if response.is_success:
+        return JSONResponse(response.json(), status_code=response.status_code)
+    try:
+        message = response.json().get("message")
+    except (ValueError, AttributeError):
+        message = None
+    if not isinstance(message, str) or not message:
+        message = COMPLIANCE_FAILED
+    # The client already turned 401/403 into GrafanaAdminAuthError; a 5xx is a failed upstream.
+    status = 502 if response.status_code >= 500 else response.status_code
+    return error_response(status, "compliance_error", message)
+
+
+def grafana_error(exc: Exception, fallback_error: str = "request_failed") -> JSONResponse:
     """The answer for a failed Grafana-backed action; anything unexpected is a 502."""
     if isinstance(exc, ApiError):
         return error_response(exc.status, exc.error, exc.message, exc.fields)
     if isinstance(exc, GrafanaAdminAuthError):
         return error_response(502, ADMIN_ERROR, str(exc))
     if isinstance(exc, RuleNotFoundError | FolderNotFoundError):
-        return error_response(404, "Not Found", str(exc))
+        return error_response(404, "not_found", str(exc))
     if isinstance(exc, GrafanaAPIError):
         status = 403 if exc.status_code == 403 else 502 if exc.status_code >= 500 else 400
-        return error_response(status, "Grafana API Error", str(exc))
+        return error_response(status, "grafana_error", str(exc))
     return error_response(502, fallback_error, str(exc))
 
 
@@ -92,9 +112,13 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _invalid_request(_request: Request, exc: RequestValidationError) -> Response:
+        problems = exc.errors()
+        # Malformed JSON answers as the legacy body reader does, not with an offset as a field.
+        if any(problem["type"] == "json_invalid" for problem in problems):
+            return error_response(400, "bad_request", "Bad Request")
         # Only the validation message: `input` and `ctx` can hold what was submitted.
         fields: dict[str, str] = {}
-        for problem in exc.errors():
+        for problem in problems:
             name = ".".join(str(part) for part in problem["loc"] if part != "body")
             fields.setdefault(name or "body", problem["msg"])
         return error_response(422, "invalid_request", "Some fields are not valid.", fields)

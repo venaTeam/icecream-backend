@@ -18,7 +18,13 @@ from fastapi.responses import JSONResponse
 
 from icecream.aio import gather_limited
 from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
-from icecream.errors import ApiError, compliance_error, error_response, grafana_error
+from icecream.errors import (
+    ApiError,
+    compliance_answer,
+    compliance_error,
+    error_response,
+    grafana_error,
+)
 from icecream.grafana.client import GrafanaClient
 from icecream.grafana.errors import FolderNotFoundError, RuleNotFoundError
 from icecream.jsonio import dumps
@@ -33,7 +39,6 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/rules", dependencies=[Depends(require_session)])
 
 UNTITLED_RULE = "Untitled rule"
-REQUEST_FAILED = "Request failed"
 NO_EDIT_PERMISSION = (
     "You do not have Edit/Admin permission for the folder this alert rule belongs to."
 )
@@ -90,7 +95,7 @@ def _rule_result(action: str, uid: Any, rule_url: str, title: str) -> dict[str, 
 
 def _rule_error(exc: Exception, route: str) -> JSONResponse:
     log.error("[%s] error: %s", route, exc)
-    return grafana_error(exc, "Clone failed")
+    return grafana_error(exc)
 
 
 async def _allowed(
@@ -113,19 +118,21 @@ async def load_rule(request: Request, caller: CallerDep, services: ServicesDep) 
     body = await parse_body(request, LoadBody, "rule_url is required.")
     uid = parse_rule_uid(body.rule_url)
     if uid is None:
-        return error_response(400, "Bad Request", NOT_A_RULE_URL)
+        return error_response(400, "bad_request", NOT_A_RULE_URL)
     try:
         rule = await services.admin.get_rule(uid)
         folder_uid = rule.get("folderUID") or ""
         if not folder_uid or not await _allowed(
             services, folder_uid, caller, FolderPermission.VIEW
         ):
-            raise ApiError(403, "Forbidden", NO_RULE_FOLDER_ACCESS)
+            raise ApiError(403, "forbidden", NO_RULE_FOLDER_ACCESS)
 
         # The UID, so the service evaluates exactly the rule checked above.
         response = await services.compliance.evaluate(uid)
+        if not response.is_success:
+            return compliance_answer(response)
         data = response.json()
-        if response.is_success and isinstance(data, dict) and isinstance(data.get("rule_uid"), str):
+        if isinstance(data, dict) and isinstance(data.get("rule_uid"), str):
             if data.get("folder_uid") is None:
                 data["folder_uid"] = folder_uid
             # An already-migrated rule still opens; the frontend shows a warning. On a
@@ -152,7 +159,7 @@ async def load_rule_list(
     body = await parse_body(request, LoadListBody, LOAD_LIST_MESSAGE)
     rule_urls = list(dict.fromkeys(body.rule_urls))
     if not 1 <= len(rule_urls) <= MAX_LOAD_LIST:
-        return error_response(400, "Bad Request", LOAD_LIST_MESSAGE)
+        return error_response(400, "bad_request", LOAD_LIST_MESSAGE)
 
     folder_access: dict[str, bool] = {}
     folder_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -176,7 +183,7 @@ async def load_rule_list(
         )
     except Exception as exc:
         log.error("[load-list] error: %s", exc)
-        return grafana_error(exc, "Rule list load failed")
+        return grafana_error(exc)
     rules: dict[str, dict[str, Any]] = {}
     for is_rule, entry in entries:
         if is_rule:
@@ -240,9 +247,9 @@ async def _viewable_folder(
     """The folder's UID once the user may view it, or the error to answer."""
     folder_uid = parse_folder_uid(folder_url)
     if not folder_uid:
-        return error_response(400, "Bad Request", "Could not parse folder UID from URL.")
+        return error_response(400, "bad_request", "Could not parse folder UID from URL.")
     if not await _allowed(services, folder_uid, caller, FolderPermission.VIEW):
-        return error_response(403, "Forbidden", NO_FOLDER_ACCESS)
+        return error_response(403, "forbidden", NO_FOLDER_ACCESS)
     return folder_uid
 
 
@@ -265,7 +272,7 @@ async def load_folder(request: Request, caller: CallerDep, services: ServicesDep
         return JSONResponse({"folder_uid": folder_uid, "rules": items})
     except Exception as exc:
         log.error("[load-folder] error: %s", exc)
-        return grafana_error(exc, "Folder load failed")
+        return grafana_error(exc)
 
 
 @router.post("/load-folder-classified")
@@ -329,7 +336,7 @@ async def load_folder_classified(
         )
     except Exception as exc:
         log.error("[load-folder-classified] error: %s", exc)
-        return grafana_error(exc, "Folder load failed")
+        return grafana_error(exc)
 
 
 async def _editable_rule(
@@ -340,9 +347,9 @@ async def _editable_rule(
     rule = await services.admin.get_rule(uid)
     folder_uid = rule.get("folderUID") or ""
     if not folder_uid:
-        raise ApiError(400, "Bad Request", "Rule has no folder UID.")
+        raise ApiError(400, "bad_request", "Rule has no folder UID.")
     if not await _allowed(services, folder_uid, caller, FolderPermission.EDIT):
-        raise ApiError(403, "Forbidden", NO_EDIT_PERMISSION)
+        raise ApiError(403, "forbidden", NO_EDIT_PERMISSION)
     return rule, folder_uid
 
 
@@ -371,7 +378,7 @@ async def update_rule_view(
         if failed:
             raise ApiError(
                 400,
-                "Validation Error",
+                "bad_request",
                 f"This edit would take the rule out of v2. Failing fields: {', '.join(failed)}",
             )
         rule, _folder_uid = await _editable_rule(services, caller, uid, "view-update")
@@ -463,7 +470,7 @@ async def _perform_clone(
     schema = await services.standard_schema.get()
     missing = validate_clone_payload(schema, body.labels, body.annotations)
     if missing:
-        raise ApiError(400, REQUEST_FAILED, f"Missing required fields: {', '.join(missing)}")
+        raise ApiError(400, "bad_request", f"Missing required fields: {', '.join(missing)}")
 
     admin = services.admin
     log.info("[clone] fetching original rule %s", uid)
@@ -485,24 +492,24 @@ async def _perform_clone(
             )
             raise ApiError(
                 502,
-                REQUEST_FAILED,
+                "grafana_error",
                 "Could not verify whether this rule's v2 copy still exists. Try again shortly.",
             ) from exc
         if exists:
             raise ApiError(
                 409,
-                REQUEST_FAILED,
+                "already_migrated",
                 f"This rule has already been migrated (copy: {previous.created_title}). "
                 "Delete the v2 copy first if you want to migrate it again.",
             )
 
     source_folder_uid = original.get("folderUID") or ""
     if not source_folder_uid:
-        raise ApiError(400, REQUEST_FAILED, "Original rule has no folder UID.")
+        raise ApiError(400, "bad_request", "Original rule has no folder UID.")
     dest_folder_uid = parse_folder_uid(body.folder_url) if body.folder_url else source_folder_uid
     if not dest_folder_uid:
         raise ApiError(
-            400, REQUEST_FAILED, "Could not parse folder UID from the destination folder URL."
+            400, "bad_request", "Could not parse folder UID from the destination folder URL."
         )
 
     # All checks before anything changes: EDIT on the source when it will be deleted,
@@ -512,21 +519,21 @@ async def _perform_clone(
         if not await _allowed(services, source_folder_uid, caller, FolderPermission.EDIT):
             raise ApiError(
                 403,
-                "Forbidden",
+                "forbidden",
                 "You do not have Edit/Admin permission for the folder the original alert rule belongs to.",
             )
     elif not same_folder and not await _allowed(
         services, source_folder_uid, caller, FolderPermission.VIEW
     ):
         raise ApiError(
-            403, REQUEST_FAILED, "You do not have access to the folder this alert rule belongs to."
+            403, "forbidden", "You do not have access to the folder this alert rule belongs to."
         )
     if not (delete_original and same_folder) and not await _allowed(
         services, dest_folder_uid, caller, FolderPermission.EDIT
     ):
         where = "this alert rule belongs to" if same_folder else "chosen as the destination"
         raise ApiError(
-            403, REQUEST_FAILED, f"You do not have Edit/Admin permission for the folder {where}."
+            403, "forbidden", f"You do not have Edit/Admin permission for the folder {where}."
         )
 
     cloned = build_cloned_rule(original, body.labels, body.annotations, dest_folder_uid)
@@ -615,17 +622,15 @@ async def create_rule(request: Request, caller: CallerDep, services: ServicesDep
         schema = await services.standard_schema.get()
         missing = validate_clone_payload(schema, body.labels, body.annotations)
         if missing:
-            raise ApiError(
-                400, "Validation Error", f"Missing required fields: {', '.join(missing)}"
-            )
+            raise ApiError(400, "bad_request", f"Missing required fields: {', '.join(missing)}")
 
         folder_uid = parse_folder_uid(body.folder_url)
         if not folder_uid:
-            raise ApiError(400, "Bad Request", "Could not parse folder UID from URL.")
+            raise ApiError(400, "bad_request", "Could not parse folder UID from URL.")
         log.info("[create] folderUid: %s", folder_uid)
         if not await _allowed(services, folder_uid, caller, FolderPermission.EDIT):
             raise ApiError(
-                403, "Forbidden", "You do not have Edit/Admin permission for this folder."
+                403, "forbidden", "You do not have Edit/Admin permission for this folder."
             )
 
         rule = build_skeleton_rule(folder_uid, body.title, body.labels, body.annotations)

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from icecream.deps import ServicesDep, require_session
-from icecream.errors import compliance_error
+from icecream.errors import compliance_answer, compliance_error
 
 router = APIRouter(prefix="/api/standard", dependencies=[Depends(require_session)])
 
@@ -15,6 +15,6 @@ router = APIRouter(prefix="/api/standard", dependencies=[Depends(require_session
 async def get_schema(services: ServicesDep) -> JSONResponse:
     try:
         response = await services.compliance.request("GET", "/standard/schema")
-        return JSONResponse(response.json(), status_code=response.status_code)
+        return compliance_answer(response)
     except Exception as exc:
         return compliance_error(exc)

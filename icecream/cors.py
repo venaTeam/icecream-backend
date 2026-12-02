@@ -99,7 +99,7 @@ class OriginCheckMiddleware:
             headers = Headers(scope=scope)
             origin = headers.get("origin")
             if origin is not None and not self._allowed(origin, headers):
-                response = error_response(403, "Forbidden", CROSS_ORIGIN_MESSAGE)
+                response = error_response(403, "forbidden", CROSS_ORIGIN_MESSAGE)
                 await response(scope, receive, send)
                 return
         await self.app(scope, receive, send)

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from icecream.deps import ServicesDep, require_session
-from icecream.errors import compliance_error
+from icecream.errors import compliance_answer, compliance_error
 from icecream.standard import OPERATOR_LABEL_PREFIX
 from icecream.urls import quote_component
 
@@ -23,6 +23,6 @@ async def list_policies(request: Request, services: ServicesDep) -> JSONResponse
             "GET",
             f"/notification-policies?prefix={quote_component(prefix)}",
         )
-        return JSONResponse(response.json(), status_code=response.status_code)
+        return compliance_answer(response)
     except Exception as exc:
         return compliance_error(exc)

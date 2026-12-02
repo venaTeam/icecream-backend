@@ -69,7 +69,7 @@ class TestMigrationStatus:
         for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": STATUS_TOKEN}):
             response = client.post(PATH, json={"rule_uids": ["a"]}, headers=headers)
             assert response.status_code == 401, headers
-            assert response.json() == {"error": "Unauthorized", "message": "Invalid service token."}
+            assert response.json() == {"error": "unauthorized", "message": "Invalid service token."}
 
     def test_needs_no_session_and_no_origin(
         self, client: TestClient, mock: respx.MockRouter
