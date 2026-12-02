@@ -57,10 +57,7 @@ Neither new repo has a GitHub remote. Don't create or push one without Yarin's O
 
 ## Open items
 
-1. **Task 3 Step 4: one live weekly run on Claude.** It waits for Yarin's OK on cost, estimated at $0.20–$0.95, most likely $0.35–$0.50.
-   - The admin worktree's `.env` is ready, pointing at `alerts_bi_test`, with `LLM_PROVIDER=anthropic`, `LLM_MODEL=claude-opus-5-5` and the key.
-   - Run: `poetry run alerts-bi-admin run --team checkout-api --database alerts_bi_test --run-at 2026-08-24T00:00:00Z`. The mock data is dated July–August 2026; 9 alerts, 7 batches.
-   - Check that `llm_review_attempts` holds succeeded rows, and report tokens and cached tokens.
+1. **Task 3 Step 4: done 2026-12-02.** Live run `faa53247…` on `claude-opus-5-5`: 7 batches in 34.1 s, 0 retries, 7 `succeeded` rows in `llm_review_attempts` (all `end_turn`). Tokens: 3,039 input, 57,306 cache reads (batches 2–7, 9,551 each), 2,968 output, plus about 9,551 cache-write tokens on batch 1. Cost about $0.13 at $4/$20/$0.20/$5 per MTok. Verdicts: 2 flagged, 5 good; readiness 60%.
 2. **Example rule titles in the seed** (`local/seed_data.py`) need Yarin's approval: Kafka, PostgreSQL, Redis, HTTP 5xx, disk, Elasticsearch, Airflow, Spark.
 3. **The v1 rule shape in the seed is a placeholder** (`v1_rule` in `local/seed_data.py`). Ask Yarin for one real v1 rule example: labels, annotations and how it routes to Appchi v1.
 4. **The seeded v2 rules missing `site` show in the v1 lane** until ICE-7 follows ST-1: a rule sending to Appchi V2 is v2 even if it fails the standard.
@@ -71,7 +68,8 @@ Deferred minor items, none blocking:
   - `_retry_after` is duplicated;
   - the audit records `max_completion_tokens` as None while 64,000 applies;
   - `ImportError` is caught too broadly;
-  - `provider` could be a `Literal`.
+  - `provider` could be a `Literal`;
+  - the audit doesn't record `cache_creation_input_tokens` (`anthropic_client.py:119` stores only cache reads), so cache-write cost isn't visible.
 - **Seed:**
   - write `.env` atomically (temp file plus rename);
   - the policy update replaces the whole tree;
@@ -79,6 +77,16 @@ Deferred minor items, none blocking:
   - bare-name imports in `local/`.
 
 ## Next plan
+
+**Written 2026-12-02, waiting for Yarin's review.** It is three plans, one per repository, in `docs/superpowers/plans/`:
+- `2026-12-02-icecream-admin-data.md`: ICE-4, ICE-5, migrations 023 to 026, and `rule_uid_of` in shared 0.1.11.
+- `2026-12-02-icecream-backend-contract-signin.md`: the rest of ICE-3, and ICE-6.
+- `2026-12-02-icecream-frontend-frame.md`: ICE-3's frontend part, and ICE-10.
+
+Run admin Task 1 first. The backend needs admin Tasks 1 and 10; the frontend's Task 2 needs the backend's Task 3.
+
+The scope notes below were the input to these plans.
+
 
 Follow the Jira task order and dependencies (`docs/icecream-jira-tasks.md`), as amended by the plan-changes doc. Next up:
 - **ICE-3, the rest:** the API contract as stub FastAPI routes with generated TypeScript types, `/healthz`, one error body, and the log helper.
@@ -111,7 +119,7 @@ Sign-in per Segev's design (SI-1 to SI-3, NF-5):
 
 ## Rules
 
-- Local branches only. No push, merge or PR unless Yarin says so.
+- Local branches only. **No push to any origin** until Yarin approves, and he approves only once the MVP is proven working (2026-12-02). No merge or PR either.
 - Never touch `dev`/`main` of the existing repos or Segev's branches.
 - Never print keys or tokens: the admin worktree `.env`, the icecream-backend `.env`, `migration-ui-backend/.env`.
 - Examples use generic systems (Kafka, PostgreSQL…), never internal names.
