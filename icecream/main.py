@@ -55,7 +55,9 @@ async def _clean_up_sessions(sessions: SessionStore, rechecker: SessionRechecker
     """At start and then hourly, in the background: a slow or down SQL Server never delays start."""
     while True:
         try:
-            # Abandoned on shutdown: a SQL Server that is down must not hold the stop up.
+            # Abandoned on shutdown, so the stop doesn't wait on it. Its worker thread is not a
+            # daemon: against a SQL Server that is down, the process can stay up until the connect
+            # gives up (SQL_REQUEST_TIMEOUT_MS).
             removed = await to_thread.run_sync(sessions.delete_expired, abandon_on_cancel=True)
             if removed:
                 log.info("[sessions] removed %d expired session(s)", removed)

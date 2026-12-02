@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import replace
@@ -22,9 +23,10 @@ from alerts_bi_shared.db.connection import WebDatabasePool
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings
+from icecream.errors import DatabaseUnavailableError
 from icecream.main import create_app
 from icecream.session.middleware import COOKIE_NAME, sign
-from icecream.session.store import SqlSessionStore
+from icecream.session.store import SessionData, SqlSessionStore
 from icecream.sql import open_pool
 from tests.conftest import DAY, FakeClock, use_cookie
 from tests.contracts.session_store_contract import (
@@ -114,7 +116,9 @@ def pool(sql_settings: Settings) -> Iterator[WebDatabasePool]:
 
 @pytest.fixture
 def clock() -> FakeClock:
-    return FakeClock()
+    # Three days back, and no test advances it past now. The app's cleanup at start then only
+    # removes rows that are expired in real time too, never another user's live session.
+    return FakeClock(float(int(time.time()) - 3 * DAY))
 
 
 def rows(pool: WebDatabasePool, login: str | None = None) -> list[dict[str, Any]]:
@@ -139,6 +143,26 @@ class TestSqlSessionStore(SessionStoreContract):
     @pytest.fixture
     def make_store(self, pool: WebDatabasePool) -> StoreFactory:
         return lambda settings, clock: SqlSessionStore(pool, settings, clock)
+
+
+def test_a_failed_query_logs_no_session_id_or_team(
+    sql_settings: Settings,
+    pool: WebDatabasePool,
+    clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(secrets, "token_urlsafe", lambda _size: "SID-MARKER-0123456789")
+    store = SqlSessionStore(pool, sql_settings, clock)
+    # A login too long for its column: SQL Server refuses the insert.
+    data = SessionData(login=LOGIN_PREFIX + "x" * 300, teams=[{"id": 1, "name": "TEAM-MARKER"}])
+    with pytest.raises(DatabaseUnavailableError):
+        store.create(data)
+    output = capsys.readouterr()
+    logged = output.out + output.err
+    assert "A session query failed" in logged
+    assert "SID-MARKER" not in logged
+    assert "TEAM-MARKER" not in logged
 
 
 class TestSignIn:

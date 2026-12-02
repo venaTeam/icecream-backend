@@ -6,7 +6,7 @@ A subclass named `Test...` supplies the `make_store` fixture.
 
 from __future__ import annotations
 
-import time
+import base64
 from collections.abc import Callable
 
 import pytest
@@ -15,6 +15,7 @@ from icecream.config import Settings
 from icecream.session.store import SessionData, SessionStore
 from tests.conftest import DAY, FakeClock
 
+JAN_2001 = 978_307_200  # 2001-01-01 00:00:00 UTC
 # Every row this suite creates has this login prefix, so an integration run can clean up its own.
 LOGIN_PREFIX = "icecream-it-"
 StoreFactory = Callable[[Settings, FakeClock], SessionStore]
@@ -31,9 +32,10 @@ class SessionStoreContract:
 
     @pytest.fixture
     def clock(self) -> FakeClock:
-        # Whole seconds, 60 days back: the times survive SQL's milliseconds exactly, and
-        # `delete_expired` on a shared database only removes rows that are expired in real time.
-        return FakeClock(float(int(time.time()) - 60 * DAY))
+        # Whole seconds survive SQL's milliseconds exactly. And 2001 is long before any real row,
+        # so on a shared database both `delete_expired` thresholds fall before every row but
+        # this suite's own: it removes nothing else, and its counts are exact.
+        return FakeClock(float(JAN_2001))
 
     @pytest.fixture
     def store(self, make_store: StoreFactory, settings: Settings, clock: FakeClock) -> SessionStore:
@@ -43,7 +45,6 @@ class SessionStoreContract:
         teams = [{"id": 7, "name": "צוות ops"}]
         data = user(user_id=42, org_role="Editor", teams=teams, last_verified_at=clock.now)
         sid = store.create(data)
-        assert len(sid) >= 32
         assert store.get(sid) == SessionData(
             login=f"{LOGIN_PREFIX}alice",
             user_id=42,
@@ -53,6 +54,13 @@ class SessionStoreContract:
             last_used_at=clock.now,
             last_verified_at=clock.now,
         )
+
+    def test_the_id_is_32_random_bytes(self, store: SessionStore) -> None:
+        first, second = store.create(user()), store.create(user())
+        assert first != second
+        for sid in (first, second):
+            # URL-safe base64 without padding.
+            assert len(base64.urlsafe_b64decode(sid + "=" * (-len(sid) % 4))) == 32
 
     def test_unknown_id_is_none(self, store: SessionStore) -> None:
         assert store.get("no-such-session") is None
@@ -149,8 +157,6 @@ class SessionStoreContract:
         assert store.cookie_expires_at(data) == clock.now + 7 * DAY
 
     def test_delete_expired_counts(self, store: SessionStore, clock: FakeClock) -> None:
-        # Rows another run left behind that are older than all of this one's.
-        store.delete_expired()
         idle = store.create(user("idle"))
         clock.advance(DAY)
         fresh = store.create(user("fresh"))
@@ -164,7 +170,6 @@ class SessionStoreContract:
     def test_delete_expired_counts_the_absolute_cap(
         self, store: SessionStore, clock: FakeClock
     ) -> None:
-        store.delete_expired()
         sid = store.create(user("old"))
         for _ in range(4):
             clock.advance(6 * DAY)

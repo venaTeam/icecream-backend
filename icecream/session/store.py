@@ -23,8 +23,8 @@ from alerts_bi_shared.logging_setup import log
 from icecream.config import Settings
 from icecream.errors import DatabaseUnavailableError
 
-# express-session's id size (uid-safe, 24 bytes).
-SESSION_ID_BYTES = 24
+# The id is 32 random bytes, as the spec says.
+SESSION_ID_BYTES = 32
 
 
 @dataclass
@@ -136,7 +136,9 @@ class SqlSessionStore(SessionLifetime):
             with self._pool.connect() as db:
                 yield db
         except Exception as exc:
-            # The log redacts the error: a driver message can carry what was sent.
+            # The engine hides bound parameters, and the log trims the message and strips URL
+            # credentials. SQL Server's own text can still quote a value it truncated (a login or
+            # a role here): never a password, token or session id, which no column holds.
             log.warn("sessions.sql", "A session query failed", exc=exc)
             raise DatabaseUnavailableError from None
 
