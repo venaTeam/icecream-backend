@@ -132,7 +132,9 @@ class TestSignIn:
         caplog.set_level(logging.DEBUG)
         mock_login(mock)
         mock.get(f"{GRAFANA}/api/user/teams").respond(500, text=SECRET_BODY)
-        assert login(client).status_code == 200
+        response = login(client)
+        assert response.status_code == 502
+        assert SECRET_BODY not in response.text
         assert "/api/user/teams" in caplog.text
         assert SECRET_BODY not in caplog.text
 

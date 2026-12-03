@@ -144,30 +144,19 @@ class TestLogin:
                 cookie = login(client, **{"X-Forwarded-Proto": proto}).headers["set-cookie"]
             assert ("; Secure" in cookie) is expected, (mode, proto)
 
-    def test_missing_teams_are_filled_in_by_the_next_request(
-        self,
-        settings: Settings,
-        store: SessionStore,
-        client: TestClient,
-        mock: respx.MockRouter,
+    @pytest.mark.parametrize("path", ["/api/user/teams", "/api/user/orgs", "/api/org"])
+    def test_unknown_membership_refuses_the_login(
+        self, store: SessionStore, client: TestClient, mock: respx.MockRouter, path: str
     ) -> None:
         mock_login(mock)
-        mock.get(f"{GRAFANA}/api/user/teams").respond(500, text="boom")
-        assert login(client).status_code == 200
-        session = session_of(settings, store, client)
-        assert (session.org_role, session.teams, session.last_verified_at) == (None, [], 0.0)
-
-        mock.get(f"{GRAFANA}/api/users/lookup").respond(
-            json={"id": USER_ID, "login": USERNAME, "orgId": 1}
+        mock.get(f"{GRAFANA}{path}").respond(500, text="boom")
+        response = login(client)
+        assert (response.status_code, response.json()) == (
+            502,
+            {"error": "grafana_error", "message": "Grafana can't be reached. Try again."},
         )
-        mock.get(f"{GRAFANA}/api/users/{USER_ID}/orgs").respond(
-            json=[{"orgId": 1, "role": "Editor"}]
-        )
-        mock.get(f"{GRAFANA}/api/users/{USER_ID}/teams").respond(json=[{"id": 9, "name": "db"}])
-        mock_schema_proxy(mock)
-        assert client.get("/api/standard/schema").status_code == 200
-        session = session_of(settings, store, client)
-        assert (session.org_role, session.teams) == ("Editor", [{"id": 9, "name": "db"}])
+        assert "set-cookie" not in response.headers
+        assert store._rows == {}  # type: ignore[attr-defined]
 
     def test_rejects_bad_credentials(self, client: TestClient, mock: respx.MockRouter) -> None:
         mock.get(f"{GRAFANA}/api/user").respond(

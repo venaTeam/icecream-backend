@@ -42,8 +42,6 @@ async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me
         raise ApiError(502, "grafana_error", GRAFANA_UNREACHABLE) from None
 
     teams: list[dict[str, Any]] = []
-    org_role = None
-    verified_at = services.clock()
     try:
         user_teams, user_orgs, admin_org = await asyncio.gather(
             grafana.get_current_user_teams(),
@@ -55,14 +53,13 @@ async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me
         # not the user's current org.
         org_role = role_in_org(user_orgs, admin_org)
     except Exception as exc:
-        # Logged in without them; the next request re-checks with the admin account.
+        # Fail closed: membership is unknown, so no session.
         log.warning("[login] could not fetch user teams/org role: %s", failure(exc))
-        verified_at = 0.0
-    else:
-        # Not in the service account's org: answered as a wrong password, so membership
-        # is not revealed.
-        if org_role is None:
-            raise ApiError(401, "unauthorized", WRONG_ACCOUNT)
+        raise ApiError(502, "grafana_error", GRAFANA_UNREACHABLE) from None
+    # Not in the service account's org: answered as a wrong password, so membership
+    # is not revealed.
+    if org_role is None:
+        raise ApiError(401, "unauthorized", WRONG_ACCOUNT)
 
     who = user.get("login") or body.username
     try:
@@ -72,7 +69,7 @@ async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me
                 user_id=user.get("id"),
                 org_role=org_role,
                 teams=teams,
-                last_verified_at=verified_at,
+                last_verified_at=services.clock(),
             )
         )
     except DatabaseUnavailableError:
