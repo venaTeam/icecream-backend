@@ -11,7 +11,7 @@ import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 import respx
@@ -124,7 +124,8 @@ def test_rows_of_the_old_tool_are_read_as_those_of_icecream(
         migrated_by="carol",
         source_id=uid("old-2"),
     )
-    record(registry, "old-o", "new-c")  # Icecream's own, written after
+    clock.now = datetime(2020, 6, 1, tzinfo=UTC).timestamp()
+    record(registry, "old-o", "new-c")  # Icecream's own, written after, and dated after
 
     old = registry.migrations_for_folder(uid("old-f"))
     new = registry.migrations_for_folder(uid("f1"))
@@ -136,7 +137,7 @@ def test_rows_of_the_old_tool_are_read_as_those_of_icecream(
     assert old[0].migrated_by is None
 
     latest = registry.latest_migrations_for_originals([uid("old-o"), uid("old-o2")])
-    # The newer row of the same original wins, whoever wrote either.
+    # The newer row (by date, then id) of the same original wins, whoever wrote either.
     assert (latest[uid("old-o")].created_uid, latest[uid("old-o")].source) == (
         uid("new-c"),
         "icecream",

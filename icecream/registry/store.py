@@ -130,7 +130,7 @@ class RegistryStore(Protocol):
         ...
 
     def migrations_for(self, uids: Collection[str]) -> list[MigrationRow]:
-        """The rows whose original or copy is one of `uids`, oldest first. Any number of uids."""
+        """The rows whose original or copy is one of `uids`, in the order written. Any number of uids."""
         ...
 
     def created_by_team(self, team_id: str) -> list[str]:
@@ -225,7 +225,8 @@ class SqlRegistryTx:
     def latest_migration_for_original(self, original_uid: str) -> MigrationRow | None:
         row = self._db.query_one(
             f"""SELECT TOP 1 {COLUMNS} FROM rule_migrations
-                WHERE original_uid = :original_uid ORDER BY id DESC""",
+                WHERE original_uid = :original_uid
+                ORDER BY migrated_at DESC, id DESC""",
             {"original_uid": original_uid},
         )
         return _row(row) if row is not None else None
@@ -237,7 +238,8 @@ class SqlRegistryTx:
         rows = self._db.query(
             f"""SELECT {COLUMNS} FROM (
                     SELECT {COLUMNS},
-                           ROW_NUMBER() OVER (PARTITION BY original_uid ORDER BY id DESC) AS n
+                           ROW_NUMBER() OVER (PARTITION BY original_uid
+                                              ORDER BY migrated_at DESC, id DESC) AS n
                     FROM rule_migrations
                     WHERE original_uid IN ({", ".join(f":{name}" for name in binds)})
                 ) latest WHERE n = 1""",

@@ -178,7 +178,8 @@ class MemoryRegistry:
         return [row for row in self._rows if row.folder_uid == folder_uid]
 
     def latest_migration_for_original(self, original_uid: str) -> MigrationRow | None:
-        return next((row for row in reversed(self._rows) if row.original_uid == original_uid), None)
+        rows = (row for row in self._rows if row.original_uid == original_uid)
+        return max(rows, key=lambda row: (row.migrated_at, row.id), default=None)
 
     def latest_migrations_for_originals(self, original_uids: list[str]) -> dict[str, MigrationRow]:
         latest = (self.latest_migration_for_original(uid) for uid in original_uids)

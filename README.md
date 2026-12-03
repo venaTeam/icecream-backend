@@ -47,6 +47,25 @@ SQL_HOST=localhost SQL_PASSWORD=... poetry run pytest -q -m integration -rs
 They use `SQL_TEST_DATABASE` (default `alerts_bi_test`) and `master`, and skip when SQL Server
 can't be reached.
 
+## Cutover from the old tool
+
+The old migration tool kept its registry in a SQLite file, `migrations.db`. At cutover it is
+imported once, and then Grafana's folders are scanned for copies made before any registry existed.
+Both commands take the settings the service runs with, print counts only, and on an error print one
+fixed line and exit non-zero.
+
+1. Scale the old tool to zero and wait until it has stopped. A tool that stopped cleanly leaves
+   `migrations.db` alone in its folder, with no `-wal` file beside it; copy the file where the
+   import can read it.
+2. `poetry run python -m icecream import-registry /path/to/migrations.db` writes every row with
+   `source` `old tool`, in one transaction (a failure leaves nothing), and prints
+   `read N, inserted N, already there N`. Run again, it inserts nothing and reports every row as
+   already there; it never changes or deletes a row.
+3. `poetry run python -m icecream seed-registry` runs the one-time seeder over every Grafana folder
+   that holds rules, with the service account, and prints `seeded N migration(s)`. Run it after the
+   import, so a pair the old tool recorded is not written again. A folder already scanned is
+   skipped. When Grafana can't be reached it writes nothing.
+
 ## The shared library
 
 `alerts-bi-shared` is a wheel in `vendor/`, built from alerts-bi-admin's `packages/shared`

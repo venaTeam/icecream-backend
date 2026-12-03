@@ -64,6 +64,20 @@ class LiveMigrationCases:
         # Both are there: the newest record.
         assert live_in(registry, "a", "a2", "a3").migrated[uid("a")].id == newer
 
+    def test_the_newest_record_by_date_wins_whatever_the_id(
+        self, registry: RegistryStore, clock: FakeClock
+    ) -> None:
+        # An imported row of the old tool is older than Icecream's, though its id is higher.
+        clock.now = JAN_2001 + 30 * 86400
+        newer = record(registry, "a", "a2")
+        clock.now = JAN_2001
+        older = record(registry, "a", "a3")
+        assert older > newer
+        live = live_in(registry, "a", "a2", "a3")
+        assert live.migrated[uid("a")].id == newer
+        # The newer copy gone: the older record still dates the original.
+        assert live_in(registry, "a", "a3").migrated[uid("a")].id == older
+
     def test_record_without_name(self, registry: RegistryStore) -> None:
         record(registry, "a", "a2", by=None)
         record(registry, "b", "b2", by="bob")

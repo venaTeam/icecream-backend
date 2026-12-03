@@ -121,6 +121,30 @@ class RegistryContract:
             uid("b"): uid("b1"),
         }
 
+    def test_the_latest_is_the_newest_by_date_whatever_the_id(
+        self, registry: RegistryStore, clock: FakeClock
+    ) -> None:
+        # What an import leaves: an old row, written later and so with a higher id, that is older.
+        clock.now = JAN_2001 + 30 * 86400
+        newer = record(registry, "a", "a-new")
+        record(registry, "b", "b-new")
+        clock.now = JAN_2001
+        record(registry, "a", "a-old")
+        row = registry.latest_migration_for_original(uid("a"))
+        assert row is not None
+        assert (row.id, row.created_uid) == (newer, uid("a-new"))
+        latest = registry.latest_migrations_for_originals([uid("a"), uid("b")])
+        assert {key: row.created_uid for key, row in latest.items()} == {
+            uid("a"): uid("a-new"),
+            uid("b"): uid("b-new"),
+        }
+        # Written in the same millisecond, the higher id is the latest.
+        clock.now = JAN_2001 + 30 * 86400
+        last = record(registry, "a", "a-same")
+        again = registry.latest_migration_for_original(uid("a"))
+        assert again is not None
+        assert again.id == last
+
     def test_no_originals_is_empty(self, registry: RegistryStore) -> None:
         record(registry, "a", "a1")
         assert registry.latest_migrations_for_originals([]) == {}

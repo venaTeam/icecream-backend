@@ -31,7 +31,8 @@ def live_migrations(rows: Iterable[MigrationRow], live_uids: Collection[str]) ->
     migrated: dict[str, MigrationRow] = {}
     copy_of: dict[str, MigrationRow] = {}
     created_new: set[str] = set()
-    for row in sorted(rows, key=lambda row: row.id):  # a later record replaces an earlier one
+    # A later record replaces an earlier one: by date, then id (an imported row's id says nothing).
+    for row in sorted(rows, key=lambda row: (row.migrated_at, row.id)):
         copy = row.created_uid
         if copy is None or copy not in live:
             continue
