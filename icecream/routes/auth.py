@@ -58,6 +58,11 @@ async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me
         # Logged in without them; the next request re-checks with the admin account.
         log.warning("[login] could not fetch user teams/org role: %s", failure(exc))
         verified_at = 0.0
+    else:
+        # Not in the service account's org: answered as a wrong password, so membership
+        # is not revealed.
+        if org_role is None:
+            raise ApiError(401, "unauthorized", WRONG_ACCOUNT)
 
     who = user.get("login") or body.username
     try:

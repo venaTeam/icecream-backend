@@ -181,6 +181,19 @@ class TestLogin:
         }
         assert "set-cookie" not in response.headers
 
+    def test_a_user_outside_the_service_accounts_org_is_refused(
+        self, client: TestClient, mock: respx.MockRouter
+    ) -> None:
+        mock_login(mock)
+        mock.get(f"{GRAFANA}/api/user/orgs").respond(json=[{"orgId": 2, "role": "Admin"}])
+        response = login(client)
+        assert response.status_code == 401
+        assert response.json() == {
+            "error": "unauthorized",
+            "message": "The username or password is not valid.",
+        }
+        assert "set-cookie" not in response.headers
+
     def test_grafana_errors(self, client: TestClient, mock: respx.MockRouter) -> None:
         unreachable = {"error": "grafana_error", "message": "Grafana can't be reached. Try again."}
         mock.get(f"{GRAFANA}/api/user").respond(503, text="down")

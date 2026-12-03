@@ -115,6 +115,28 @@ class TestServerAdminPath:
         use_cookie(due, old_cookie)
         assert schema_call(due) == 401
 
+    def test_a_user_no_longer_in_the_org_is_logged_out(
+        self, due: TestClient, mock: respx.MockRouter
+    ) -> None:
+        mock_server_admin_lookup(mock)
+        mock.get(f"{GRAFANA}/api/users/{USER_ID}/orgs").respond(
+            json=[{"orgId": 2, "role": "Admin"}]
+        )
+        assert schema_call(due) == 401
+
+    def test_a_login_now_held_by_another_user_is_logged_out(
+        self, due: TestClient, mock: respx.MockRouter
+    ) -> None:
+        mock_server_admin_lookup(mock)
+        mock.get(LOOKUP, params={"loginOrEmail": USERNAME}).respond(
+            json={"id": USER_ID + 1, "login": USERNAME, "orgId": 1, "isDisabled": False}
+        )
+        mock.get(f"{GRAFANA}/api/users/{USER_ID + 1}/orgs").respond(
+            json=[{"orgId": 1, "role": "Editor"}]
+        )
+        mock.get(f"{GRAFANA}/api/users/{USER_ID + 1}/teams").respond(json=[])
+        assert schema_call(due) == 401
+
     @pytest.mark.parametrize(
         "failure",
         [httpx.Response(500, text="boom"), httpx.ConnectError("down"), httpx.Response(401)],
@@ -199,6 +221,18 @@ class TestOrgFallback:
     ) -> None:
         mock.get(f"{GRAFANA}/api/org/users/search").respond(
             json={"totalCount": 1, "orgUsers": [{"userId": 5, "login": "alice2", "role": "Admin"}]}
+        )
+        assert schema_call(due) == 401
+
+    def test_a_login_now_held_by_another_org_member_is_logged_out(
+        self, due: TestClient, mock: respx.MockRouter
+    ) -> None:
+        self.mock_org(mock)
+        mock.get(f"{GRAFANA}/api/org/users/search").respond(
+            json={
+                "totalCount": 1,
+                "orgUsers": [{"userId": 99, "login": USERNAME, "role": "Editor"}],
+            }
         )
         assert schema_call(due) == 401
 
