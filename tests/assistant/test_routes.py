@@ -1,4 +1,4 @@
-"""The assistant's HTTP routes: chat, context search, card events, and the card's shape.
+"""The assistant's HTTP routes: chat, context search, and the card's shape.
 
 The card's create itself runs Icecream's migrate, which needs SQL (its lock and the teams): those
 cases are in `integration/test_card_migrate_sql.py` (A1).
@@ -129,7 +129,6 @@ def mock_rule(mock: respx.MockRouter, rule: dict[str, Any] | None = None) -> Non
     [
         ("POST", "/api/assistant/chat"),
         ("GET", "/api/assistant/context-search?q=kafka"),
-        ("POST", "/api/assistant/events"),
         ("POST", "/api/assistant/migrations/o1"),
         ("GET", "/api/assistant/metrics"),
     ],
@@ -150,7 +149,6 @@ def test_every_route_is_404_when_off(
     [
         ("POST", "/api/assistant/chat"),
         ("GET", "/api/assistant/context-search?q=kafka"),
-        ("POST", "/api/assistant/events"),
         ("POST", "/api/assistant/migrations/o1"),
     ],
 )
@@ -565,28 +563,6 @@ def test_caps_each_list_at_ten(logged_in: TestClient, mock: respx.MockRouter) ->
 @pytest.mark.parametrize("q", ["", "   ", "x" * 101])
 def test_bad_queries_are_400(logged_in: TestClient, q: str) -> None:
     response = logged_in.get(PATH, params={"q": q})
-    assert (response.status_code, response.json()["error"]) == (400, "bad_request")
-
-
-# Card events
-
-
-def test_a_card_applied_event_is_204(logged_in: TestClient) -> None:
-    event = {"kind": "card_applied", "field": "component", "source": "v1_label"}
-    assert logged_in.post("/api/assistant/events", json=event).status_code == 204
-
-
-@pytest.mark.parametrize(
-    "event",
-    [
-        {"kind": "card_applied", "field": "not_a_field", "source": "none"},
-        {"kind": "card_applied", "field": "component", "source": "made-up"},
-        {"kind": "other", "field": "component", "source": "none"},
-        {"kind": "card_applied", "field": "", "source": "none"},
-    ],
-)
-def test_a_bad_event_is_400(logged_in: TestClient, event: dict[str, Any]) -> None:
-    response = logged_in.post("/api/assistant/events", json=event)
     assert (response.status_code, response.json()["error"]) == (400, "bad_request")
 
 

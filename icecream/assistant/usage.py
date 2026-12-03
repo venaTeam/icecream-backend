@@ -8,7 +8,7 @@ annotation in any metric (NF-5, NF-6).
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 
 from alerts_bi_shared.db.connection import WebDatabasePool
 from prometheus_client import CollectorRegistry, Counter, Histogram
@@ -16,7 +16,6 @@ from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily, Metri
 from prometheus_client.exposition import choose_encoder
 from prometheus_client.registry import Collector
 
-from icecream.assistant.evidence.checks import SOURCES
 from icecream.grafana.errors import failure
 
 log = logging.getLogger(__name__)
@@ -84,12 +83,6 @@ class Usage:
         self._shown = Counter(
             "assistant_cards_shown", "Suggestion cards shown.", registry=self.metrics
         )
-        self._applied = Counter(
-            "assistant_cards_applied",
-            "Suggestion cards applied to the form.",
-            ["field", "source"],
-            registry=self.metrics,
-        )
         self._seconds = Histogram(
             "assistant_turn_duration_seconds",
             "Time to answer one chat message.",
@@ -108,16 +101,6 @@ class Usage:
             **{who: t for who, t in self.last_turn.items() if now - t < WINDOWS["30d"] * DAY_S},
             login: now,
         }
-
-    def card_applied(self, field: str, source: str) -> None:
-        self._applied.labels(field, source).inc()
-
-    def start_applied_at_zero(self, fields: Iterable[str]) -> None:
-        """Every field/source pair exists at 0 before its first apply, so Prometheus's
-        increase() counts that first apply."""
-        for field in fields:
-            for source in sorted(SOURCES | {"none"}):
-                self._applied.labels(field, source)
 
     def expose(self, accept: str | None) -> tuple[bytes, str]:
         """The scrape body and its content type, in the format Prometheus asked for."""

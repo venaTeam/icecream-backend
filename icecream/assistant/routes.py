@@ -24,7 +24,6 @@ from icecream.actions.write import CHANGED
 from icecream.assistant.agent import TurnTimeoutError, run_turn
 from icecream.assistant.backend import BACKTEST_TIMEOUT_S, IcecreamBackend
 from icecream.assistant.config import AssistantSettings
-from icecream.assistant.evidence.checks import SOURCES
 from icecream.assistant.grafana import AssistantGrafana
 from icecream.assistant.llm import ChatModel, ModelError, build_client
 from icecream.assistant.prompt import OpenItem, build_system_prompt
@@ -76,7 +75,6 @@ LIMITS_MESSAGE = (
 BUSY_MESSAGE = "Assistant is busy, try again in a moment."
 FAILED_MESSAGE = "The assistant could not answer. Try again."
 TIMEOUT_MESSAGE = "That took too long. Try a narrower question."
-EVENT_MESSAGE = 'Send {kind: "card_applied", field, source} with a standard field and source.'
 # Icecream's own text for a body it can't take (errors.py, RequestValidationError).
 CARD_MESSAGE = "Some fields are not valid."
 MAX_CONTEXT_ITEMS = 8
@@ -113,12 +111,6 @@ class ChatContext(StrictBody):
 class ChatBody(StrictBody):
     messages: list[ChatMessage]
     context: ChatContext | None = None
-
-
-class EventBody(StrictBody):
-    kind: Literal["card_applied"]
-    field: str = Field(min_length=1, max_length=64)
-    source: str = Field(min_length=1, max_length=32)
 
 
 class CardIn(StrictBody):
@@ -318,19 +310,6 @@ async def context_search(caller: CallerDep, services: ServicesDep, q: str = "") 
     return JSONResponse({"rules": best, "folders": found_folders})
 
 
-@router.post("/events")
-async def record_event(request: Request, services: ServicesDep, runtime: RuntimeDep) -> Response:
-    """The page applied a suggestion card (usage metrics). Labels stay few: the field must
-    be a standard field and the source a known evidence source, or "none"."""
-    body = await parse_body(request, EventBody, EVENT_MESSAGE)
-    schema = await get_standard(services)
-    fields = {str(f.get("name")) for f in schema.get("fields") or []}
-    if body.field not in fields or body.source not in (SOURCES | {"none"}):
-        raise ApiError(400, "bad_request", EVENT_MESSAGE)
-    runtime.usage.card_applied(body.field, body.source)
-    return Response(status_code=204)
-
-
 @router.post("/migrations/{uid}")
 async def create_from_card(
     uid: str, request: Request, caller: CallerDep, services: ServicesDep
@@ -358,19 +337,13 @@ async def create_from_card(
 
 
 @metrics_router.get("/metrics")
-async def metrics(request: Request, services: ServicesDep, runtime: RuntimeDep) -> Response:
+async def metrics(request: Request, runtime: RuntimeDep) -> Response:
     """Assistant usage for Prometheus; off (404) unless ASSISTANT_METRICS_TOKEN is set."""
     token = runtime.settings.metrics_token
     if token is None:
         raise HTTPException(404)
     if not _bearer_token_matches(request, token.get_secret_value()):
         return error_response(401, "unauthorized", "Invalid service token.")
-    try:
-        schema = await services.standard_schema.get()
-        runtime.usage.start_applied_at_zero(str(f.get("name")) for f in schema.get("fields") or [])
-    except Exception as exc:
-        # Without the standard the applied counters still export, just not started at 0.
-        log.warning("[assistant] metrics without the standard: %s", failure(exc))
     # The migration totals read SQL.
     body, content_type = await run_in_threadpool(
         runtime.usage.expose, request.headers.get("accept")
