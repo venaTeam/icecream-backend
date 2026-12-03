@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date
 from functools import partial
 from typing import Any, Literal
@@ -74,12 +74,17 @@ class _Views:
         return {uid: self._answers[uid] for uid in uids}
 
 
-async def _answer(services: Services, views: _Views, record: TeamRecord) -> Team:
-    """The team, with a folder's title only for a caller who may View the folder (else its UID)."""
+async def _answer(
+    services: Services,
+    may_view_all: Callable[[Sequence[str]], Awaitable[Mapping[str, bool]]],
+    record: TeamRecord,
+) -> Team:
+    """The team, with a folder's title only for a caller who may View the folder (else its UID).
+    A read passes the cached `FolderAccess.can_view_all`, a write the request's `_Views.may_view`."""
     titles = await _folder_titles(services)
     listed = [uid for uid in record.folder_uids if uid in titles]
     try:
-        may = await views.may_view(listed)
+        may = await may_view_all(listed)
     except Exception as exc:
         # Fail closed: no titles, the team itself is still answered.
         log.warning("[teams] folder permission check failed: %s", failure(exc))
@@ -113,7 +118,8 @@ async def get_team(team_id: str, caller: CallerDep, services: ServicesDep) -> Te
     record = await run_in_threadpool(services.teams.get, team_id)
     if record is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
-    return await _answer(services, _Views(services, caller), record)
+    access = FolderAccess(services.admin, caller, services.view_cache)  # a title is no write
+    return await _answer(services, access.can_view_all, record)
 
 
 @router.post("/api/teams", response_model=Team, responses=errors(409))
@@ -125,7 +131,7 @@ async def create_team(
     if (refusal := await _refuse_unviewable(views, clean.folder_uids)) is not None:
         return refusal
     record = await run_in_threadpool(services.teams.create, body, caller.login)
-    return await _answer(services, views, record)
+    return await _answer(services, views.may_view, record)
 
 
 @router.put("/api/teams/{team_id}", response_model=Team, responses=errors(404, 409))
@@ -146,7 +152,7 @@ async def update_team(
     if (refusal := await _refuse_unviewable(views, added)) is not None:
         return refusal
     record = await run_in_threadpool(services.teams.update, team_id, body, caller.login)
-    return await _answer(services, views, record)
+    return await _answer(services, views.may_view, record)
 
 
 @router.get("/api/teams/{team_id}/rules", responses=errors(404))

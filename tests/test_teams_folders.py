@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from icecream.contract.models import FolderRef, TeamIn
 from icecream.grafana.client import GRAFANA_UNREACHABLE
 from icecream.teams import NO_FOLDER_ACCESS, VERSION_CHANGED, TeamRecord
-from tests.conftest import GRAFANA, RULES, login, mock_login, mock_permissions
+from tests.conftest import GRAFANA, RULES, FakeClock, login, mock_login, mock_permissions
 from tests.test_permissions import grant
 
 SEARCH = f"{GRAFANA}/api/search"
@@ -111,6 +111,30 @@ def test_a_title_only_for_a_folder_the_caller_may_view(
     assert "Checkout DB" not in response.text
     # Nothing is asked about a folder that has no title to show.
     assert [r.call_count for r in folders.values()] == [1, 1, 0]
+
+
+def test_reads_within_30_seconds_ask_each_folder_once_and_a_write_asks_fresh(
+    logged_in: TestClient,
+    clock: FakeClock,
+    teams: FakeTeams,
+    folders: dict[str, respx.Route],
+) -> None:
+    teams.current = record("a", "b", "c")
+
+    first = logged_in.get("/api/teams/checkout")
+    clock.advance(29)
+    second = logged_in.get("/api/teams/checkout")
+
+    assert titles(first) == titles(second) == {"a": "Checkout API", "b": "b", "c": "c"}
+    assert [r.call_count for r in folders.values()] == [1, 1, 0]
+    clock.advance(2)  # past 30 s: asked again
+    assert logged_in.get("/api/teams/checkout").status_code == 200
+    assert [r.call_count for r in folders.values()] == [2, 2, 0]
+
+    # The cache holds `a` as viewable; a save that adds it still asks Grafana.
+    teams.current = record(version=1)
+    assert logged_in.put("/api/teams/checkout", json=body("a", version=1)).status_code == 200
+    assert folders["a"].call_count == 3
 
 
 def test_an_org_admin_is_never_asked(
