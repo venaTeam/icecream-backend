@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 GRAFANA_TIMEOUT_SECONDS = 15.0
 ALERT_RULES_PATH = "/api/v1/provisioning/alert-rules"
 PAGE_SIZE = 1000
+FOLDER = "dash-folder"  # the `type` of a folder in a search hit
 GRAFANA_UNREACHABLE = "Grafana can't be reached. Try again."
 _JSON = "application/json"
 
@@ -142,8 +143,10 @@ class GrafanaClient:
 
     async def list_folders(self) -> list[dict[str, Any]]:
         """Every folder, nested ones too, as `{uid, title, ...}`. Grafana 12's `/api/folders`
-        lists only the root's children, so this pages through the search."""
+        lists only the root's children, so this pages through the search. Only hits of type
+        `dash-folder` count: a dashboard in the answer is not a folder."""
         folders: dict[str, dict[str, Any]] = {}
+        seen: set[str] = set()
         page = 1
         while True:
             batch = await self._get(
@@ -151,10 +154,11 @@ class GrafanaClient:
             )
             if not isinstance(batch, list):
                 raise TypeError("Grafana returned a non-list for the folders")
-            added = {folder["uid"]: folder for folder in batch if folder["uid"] not in folders}
-            folders.update(added)
+            fresh = {hit["uid"]: hit for hit in batch if hit["uid"] not in seen}
+            seen.update(fresh)
+            folders.update({uid: hit for uid, hit in fresh.items() if hit.get("type") == FOLDER})
             # A page with nothing new: the server ignores `page`, so there is no end to wait for.
-            if len(batch) < PAGE_SIZE or not added:
+            if len(batch) < PAGE_SIZE or not fresh:
                 return list(folders.values())
             page += 1
 

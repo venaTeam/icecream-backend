@@ -16,8 +16,12 @@ from icecream.grafana.rule_cache import GrafanaUnavailable, RuleCache
 from tests.conftest import ADMIN_TOKEN, GRAFANA, RULES, FakeClock, grafana_rule
 
 FOLDERS = f"{GRAFANA}/api/search"  # nested folders too; /api/folders lists the root only
-FOLDER_LIST = [{"uid": "f1", "title": "Ops"}]
+FOLDER_LIST = [{"uid": "f1", "title": "Ops", "type": "dash-folder"}]
 SECRET_BODY = "sk-SECRET rule payload"
+
+
+def folder_hit(uid: str) -> dict[str, Any]:
+    return {"uid": uid, "title": "t", "type": "dash-folder"}
 
 
 @pytest.fixture
@@ -248,8 +252,8 @@ def test_v2_by_routing(cache: RuleCache, rules: respx.Route) -> None:
 
 
 def test_list_folders_reads_pages_until_a_short_one(folders: respx.Route) -> None:
-    nested = {"uid": "sub", "title": "Sub", "folderUid": "f0"}
-    pages = {"1": [{"uid": f"f{i}", "title": "t"} for i in range(1000)], "2": [nested]}
+    nested = {"uid": "sub", "title": "Sub", "type": "dash-folder", "folderUid": "f0"}
+    pages = {"1": [folder_hit(f"f{i}") for i in range(1000)], "2": [nested]}
     route = folders.mock(
         side_effect=lambda request: httpx.Response(200, json=pages[request.url.params["page"]])
     )
@@ -267,11 +271,29 @@ def test_list_folders_reads_pages_until_a_short_one(folders: respx.Route) -> Non
 
 def test_list_folders_stops_when_a_page_adds_nothing(folders: respx.Route) -> None:
     """A server that ignores `page` answers the same full page again and again."""
-    page = [{"uid": f"f{i}", "title": "t"} for i in range(1000)]
+    page = [folder_hit(f"f{i}") for i in range(1000)]
     folders.respond(json=page)
 
     assert len(asyncio.run(list_folders())) == 1000
     assert folders.call_count == 2
+
+
+def test_list_folders_keeps_only_folders(folders: respx.Route) -> None:
+    """A dashboard in the answer is no folder, and a page of them is not the end of the list."""
+    dashboards = [{"uid": f"d{i}", "title": "t", "type": "dash-db"} for i in range(1000)]
+    pages = {"1": dashboards, "2": [folder_hit("f1"), {"uid": "d-last", "type": "dash-db"}]}
+    folders.mock(
+        side_effect=lambda request: httpx.Response(200, json=pages[request.url.params["page"]])
+    )
+
+    assert [hit["uid"] for hit in asyncio.run(list_folders())] == ["f1"]
+    assert folders.call_count == 2
+
+
+def test_list_folders_drops_a_hit_with_no_type(folders: respx.Route) -> None:
+    folders.respond(json=[folder_hit("f1"), {"uid": "x", "title": "no type"}])
+
+    assert [hit["uid"] for hit in asyncio.run(list_folders())] == ["f1"]
 
 
 def test_labels_and_annotations_stay_out_of_repr(cache: RuleCache, rules: respx.Route) -> None:
