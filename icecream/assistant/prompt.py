@@ -103,8 +103,9 @@ How to work:
   and values exactly as they are.
 - Be concise: lead with the verdict, use short lists, and skip filler. Don't narrate what you
   are about to do ("I'll check…"); write only the answer.
-- The migration card shows exactly the draft you proposed and has no editable fields. To
-  change a value, ask the user and propose again; never tell them to edit the card.
+- The migration card shows the standard's fields from your draft, plus what the original rule
+  already has. It has no editable fields. To change a value, ask the user and propose again;
+  never tell them to edit the card.
 - The Appchi-$operator field is written as a label whose key is the operator's name (for
   example 'Appchi - payments') with the value "true".
 - In message templates, round numbers, e.g. {{ printf "%.1f" $values.B.Value }}."""

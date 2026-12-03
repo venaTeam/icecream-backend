@@ -118,6 +118,16 @@ def test_prompt_keeps_earlier_answers_about_other_rules() -> None:
     assert "don't correct or retract them" in prompt
 
 
+def test_prompt_says_what_the_card_shows() -> None:
+    # Yarin 2026-12-03: approved.
+    prompt = " ".join(build_system_prompt(SCHEMA).split())
+    assert (
+        "The migration card shows the standard's fields from your draft, plus what the original "
+        "rule already has." in prompt
+    )
+    assert "The migration card shows exactly the draft you proposed" not in prompt
+
+
 def test_prompt_lets_the_checklist_list_the_rules() -> None:
     prompt = " ".join(build_system_prompt(SCHEMA).split())
     assert "the checklist card lists the rules; don't repeat them in a table" in prompt
