@@ -8,7 +8,64 @@ and a checkout of `migration-compliance` are all you need.
 | Grafana    | http://127.0.0.1:3400 | admin / admin |
 | Prometheus | http://127.0.0.1:9092 | none          |
 
-There is no SQL Server or Elasticsearch here. When you need them, start admin's:
+## One command
+
+The whole stack, with the mock's six teams, from the repository root:
+
+```bash
+export ALERTS_BI_ADMIN_DIR=../alerts-bi-admin   # the checkout whose branch has migrations to 026
+poetry run python local/stack.py up
+```
+
+`up` runs, in order, and prints step names and counts only:
+
+1. `docker compose -f local/docker-compose.yml up -d --wait` (Grafana, Prometheus);
+2. admin's SQL Server (`docker compose -f $ALERTS_BI_ADMIN_DIR/docker-compose.yml up -d sqlserver`),
+   then waits until it answers. A server that is already running is used as it is, whichever
+   checkout's compose project started it;
+3. creates the database `icecream_local` if it is missing;
+4. `poetry run alerts-bi-admin db setup` in the admin checkout, on `icecream_local`;
+5. the Grafana seed below;
+6. admin's `scripts/load_icecream_sample.py`, which writes the six teams, their published weeks and
+   their migrated rules into `icecream_local`;
+7. writes `SQL_DATABASE=icecream_local`, the SQL connection settings and `SESSION_COOKIE_SECURE=auto`
+   into `.env` (mode 600, your other lines kept). It also writes a `SESSION_SECRET` when `.env` has
+   none, and keeps the one it has.
+
+It never prints a setting from `.env` (not the SQL password, the token or the session secret), and
+holds back what its steps print. A step that fails is named with the command to run by hand.
+The SQL password comes from the environment (`SQL_PASSWORD`), then admin's `.env`, then the running
+`alerts-bi-sqlserver` container. If the `poetry` on your PATH is older than 2, which admin's
+`pyproject.toml` needs, name one: `POETRY=~/.venvs/poetry231/bin/poetry`.
+
+`stack.py down` stops Grafana, Prometheus and SQL Server (through admin's compose project: a server
+another project started keeps running). It deletes nothing, and `up` starts it all again.
+
+`stack.py reset` is the only command that deletes. It drops `icecream_local` (that name and no
+other) and removes this compose project's Grafana volume, so the older seed's `checkout` and `data`
+folders go too. Run `up` afterwards for a clean stack.
+
+### Cases the old fake Grafana was for
+
+```bash
+poetry run python local/grafana_ctl.py stop           # Grafana down (LM-3)
+poetry run python local/grafana_ctl.py start          # and back, once it is healthy
+poetry run python local/grafana_ctl.py touch ckt-lat-p99
+```
+
+`touch` rewrites that rule's `summary` annotation through the API, so its `updated` moves without
+Icecream having done it (GR-6). A slow Grafana is covered by the respx unit tests of the rule
+cache only: the real container has no delay switch.
+
+### Checking it
+
+`ICECREAM_STACK=1 poetry run pytest tests/local -q -rs` runs `up`, signs in as `admin` / `admin`
+and lists the six teams, and touches a rule. It builds the real stack (it reseeds Grafana on :3400
+and rebuilds `icecream_local`), so it is off unless you set `ICECREAM_STACK=1`.
+
+## By hand
+
+SQL Server and Elasticsearch are admin's. To start only them:
 
 ```bash
 docker compose -f ../alerts-bi-admin/docker-compose.yml up -d es sqlserver
@@ -78,6 +135,8 @@ poetry run python -m icecream
 Log in with `admin` / `admin`, and open a folder such as `ckt-api` or `dp-etl`.
 
 ## Reset
+
+`poetry run python local/stack.py reset` (above). By hand, Grafana's data only:
 
 ```bash
 docker compose -f local/docker-compose.yml down -v   # also drops Grafana's data

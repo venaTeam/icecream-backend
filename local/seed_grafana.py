@@ -162,7 +162,7 @@ def main(grafana_url: str = DEFAULT_GRAFANA_URL, env_path: Path = Path(".env")) 
         token = seed_token(http)
     update_env_file(env_path, {"GRAFANA_URL": grafana_url, "GRAFANA_ADMIN_TOKEN": token})
     print(
-        f"Seeded {grafana_url}: 1 data source, {len(FOLDERS)} folders, "
+        f"Seeded Grafana: 1 data source, {len(FOLDERS)} folders, "
         f"{len(POLICIES)} contact points, {len(rules)} rules, 1 service-account token."
     )
     print(f"Wrote GRAFANA_URL and GRAFANA_ADMIN_TOKEN to {env_path}.")

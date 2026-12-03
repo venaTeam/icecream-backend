@@ -273,6 +273,9 @@ def test_seed_never_prints_token(
 
     output = capsys.readouterr()
     assert TOKEN not in output.out + output.err
+    assert (
+        GRAFANA not in output.out + output.err
+    )  # a value of .env, which stack.py keeps off screen
     assert f"GRAFANA_ADMIN_TOKEN={TOKEN}" in env_path.read_text().splitlines()
     assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
 
