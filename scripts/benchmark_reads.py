@@ -1,0 +1,465 @@
+"""Times the weekly screens at full size (NF-1): p50, p95 and max for Overview, Action plan, Alerts
+and Rules, with the statement that took the longest.
+
+It runs on the data alerts-bi-admin's scripts/benchmark_reads.py loads into alerts_bi_test (100
+teams, 27 weeks, the heavy team's weeks of 50,000 alerts), and never writes it but for a `teams`
+row (with its folder) for each seeded team that has none. In the admin repository, with nothing
+else using alerts_bi_test:
+
+    poetry run python scripts/benchmark_reads.py --seed --icecream --seed-only \\
+        --heavy-teams 1 --heavy-identities 50000
+
+Then here:
+
+    poetry run python scripts/benchmark_reads.py --requests 400 --concurrency 8 \\
+        --output out/icecream-reads.json
+
+The app runs in this process behind httpx.ASGITransport, on a real session (login and the sessions
+table). Grafana is a respx mock that lists 5,000 rules (generic titles), and the clock stands
+still, so the rule list is read once and Grafana's own time stays out of the numbers, as NF-1 asks.
+SQL_HOST, SQL_USER, SQL_PASSWORD and SQL_TEST_DATABASE name the server, as for the integration tests.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import platform
+import random
+import subprocess
+import sys
+import time
+from collections import defaultdict
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from pathlib import Path
+from time import perf_counter
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import httpx
+import respx
+from alerts_bi_shared.config.sql import load_sql_config
+from alerts_bi_shared.db.connection import Database, connect
+
+from icecream import weekly
+from icecream.config import Settings
+from icecream.main import create_app
+
+GRAFANA = "http://grafana.bench"
+RULE_TOTAL = 5_000
+# NF-1: 95% of the answers within these.
+TARGET_MS = {"overview": 500, "plan": 500, "alerts": 750, "rules": 750}
+# Kafka, PostgreSQL and Redis titles, numbered: generic, and one per rule.
+TITLES = (
+    "Kafka consumer lag high",
+    "Kafka under-replicated partitions",
+    "PostgreSQL replication delay",
+    "PostgreSQL connections near the limit",
+    "Redis memory usage high",
+    "Redis evicted keys rising",
+)
+SHARED_FOLDER = "bench-f-shared"
+USER, PASSWORD = "bench", "bench-password"  # the mock Grafana's, not a real account
+STATEMENTS: ContextVar[list[tuple[str, float]] | None] = ContextVar("statements", default=None)
+# The statements of icecream/weekly.py by their names; any other is named by its first words.
+NAMED = {
+    value: name
+    for name, value in vars(weekly).items()
+    if name.endswith("_SQL") and isinstance(value, str)
+}
+
+
+@dataclass
+class Team:
+    team_id: str
+    name: str
+    weeks: list[date]  # newest first
+    latest_run: str
+    alerts: int = 0  # in the newest week
+    rules: list[tuple[str, str]] = field(default_factory=list)  # (uid, schema) it fired
+
+
+def percentile(values: list[float], share: float) -> float:
+    """Nearest rank."""
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(share * len(ordered)) - 1)]
+
+
+def summary(values: list[float]) -> dict[str, float]:
+    return {
+        "requests": len(values),
+        "p50_ms": round(percentile(values, 0.5), 1),
+        "p95_ms": round(percentile(values, 0.95), 1),
+        "max_ms": round(max(values), 1),
+    }
+
+
+def load_teams(db: Database) -> list[Team]:
+    """The seeded teams, from the views Icecream reads, each with its newest week's alerts and the
+    rules they name."""
+    teams: dict[str, Team] = {}
+    for row in db.query(
+        """SELECT w.team_id, w.run_id, w.window_end, r.team_display_name AS name
+           FROM icecream_weeks AS w JOIN runs AS r ON r.run_id = w.run_id
+           ORDER BY w.team_id, w.window_end DESC"""
+    ):
+        team = teams.setdefault(
+            row["team_id"], Team(row["team_id"], row["name"], [], row["run_id"])
+        )
+        team.weeks.append(row["window_end"].date())
+    if not teams:
+        raise SystemExit(
+            "No published week: load the data with alerts-bi-admin's --seed --icecream"
+        )
+    for team in teams.values():
+        counted = db.query_one(
+            "SELECT COUNT(*) AS n FROM run_icecream_alerts WHERE run_id = :run_id",
+            {"run_id": team.latest_run},
+        )
+        team.alerts = int(counted["n"]) if counted else 0
+        team.rules = [
+            (r["rule_uid"], r["alert_schema"])
+            for r in db.query(
+                """SELECT rule_uid, MIN(alert_schema) AS alert_schema FROM run_icecream_alerts
+                   WHERE run_id = :run_id AND rule_uid IS NOT NULL GROUP BY rule_uid""",
+                {"run_id": team.latest_run},
+            )
+        ]
+    return list(teams.values())
+
+
+def add_missing_teams(db: Database, teams: list[Team]) -> dict[str, str]:
+    """A `teams` row, with one folder, for each seeded team that has none; the folder of each."""
+    have = {row["team_id"] for row in db.query("SELECT team_id FROM teams")}
+    now = datetime.now(UTC).replace(tzinfo=None)
+    added = 0
+    for team in teams:
+        if team.team_id in have:
+            continue
+        db.execute(
+            """INSERT INTO teams (team_id, display_name, name_key, weekly_enabled, panels, version,
+                                  created_at, updated_at, updated_by)
+               VALUES (:team_id, :name, :key, 1, N'[]', 1, :now, :now, N'benchmark')""",
+            {"team_id": team.team_id, "name": team.name, "key": team.name.lower(), "now": now},
+        )
+        uid = f"bench-f-{team.team_id}"
+        db.execute(
+            """INSERT INTO team_folders (team_id, position, folder_uid, url)
+               VALUES (:team_id, 0, :uid, :url)""",
+            {"team_id": team.team_id, "uid": uid, "url": f"{GRAFANA}/dashboards/f/{uid}/x"},
+        )
+        added += 1
+    db.commit()
+    print(f"teams rows added: {added}", flush=True)
+    return {
+        row["team_id"]: row["folder_uid"]
+        for row in db.query("SELECT team_id, folder_uid FROM team_folders WHERE position = 0")
+    }
+
+
+def grafana_rule(uid: str, title: str, folder: str, schema: str) -> dict[str, Any]:
+    return {
+        "id": 1,
+        "uid": uid,
+        "title": title,
+        "folderUID": folder,
+        "ruleGroup": "g",
+        "condition": "A",
+        "data": [],
+        "labels": {"Appchi - bench": "true"} if schema == "v2" else {"team": "bench"},
+        "annotations": {},
+        "provenance": "",
+        "updated": "2026-01-01T00:00:00Z",
+    }
+
+
+def grafana_rules(teams: list[Team], folders: dict[str, str]) -> list[dict[str, Any]]:
+    """The rules the seeded alerts name, in their team's folder, and rules of no team up to
+    RULE_TOTAL."""
+    rules = [
+        grafana_rule(uid, f"{TITLES[k % len(TITLES)]} {k}", folders[team.team_id], schema)
+        for team in teams
+        for k, (uid, schema) in enumerate(team.rules)
+    ]
+    for k in range(max(0, RULE_TOTAL - len(rules))):
+        rules.append(
+            grafana_rule(
+                f"bench-filler-{k:04d}", f"{TITLES[k % len(TITLES)]} x{k}", SHARED_FOLDER, "v1"
+            )
+        )
+    return rules
+
+
+def mock_grafana(mock: respx.MockRouter, rules: list[dict[str, Any]], folders: list[str]) -> None:
+    mock.get(f"{GRAFANA}/api/org").respond(json={"id": 1, "name": "Main"})
+    mock.get(f"{GRAFANA}/api/user").respond(
+        json={"id": 42, "login": USER, "orgId": 1, "email": "bench@example.com"}
+    )
+    mock.get(f"{GRAFANA}/api/user/teams").respond(json=[])
+    mock.get(f"{GRAFANA}/api/user/orgs").respond(
+        json=[{"orgId": 1, "name": "Main", "role": "Admin"}]  # an org Admin may View every folder
+    )
+    mock.get(f"{GRAFANA}/api/v1/provisioning/alert-rules").respond(json=rules)
+    mock.get(f"{GRAFANA}/api/search").respond(
+        json=[{"uid": uid, "title": uid, "type": "dash-folder"} for uid in folders]
+    )
+
+
+def label(sql: str) -> str:
+    return NAMED.get(sql) or "other: " + " ".join(sql.split())[:60]
+
+
+def environment(db: Database, teams: list[Team]) -> dict[str, Any]:
+    if sys.platform == "darwin":
+        cpu = subprocess.run(
+            ["sysctl", "-n", "machdep.cpu.brand_string"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    else:
+        cpu = next(
+            (
+                line.split(":", 1)[1].strip()
+                for line in Path("/proc/cpuinfo").read_text().splitlines()
+                if line.startswith("model name")
+            ),
+            platform.processor(),
+        )
+    info = (
+        db.query_one(
+            """SELECT cpu_count, physical_memory_kb / 1024 AS memory_mib,
+                  committed_target_kb / 1024 AS target_mib FROM sys.dm_os_sys_info"""
+        )
+        or {}
+    )
+    counts = {
+        row["name"]: row["rows"]
+        for row in db.query(
+            """SELECT OBJECT_NAME(object_id) AS name, SUM(row_count) AS rows
+               FROM sys.dm_db_partition_stats WHERE index_id IN (0, 1)
+                 AND OBJECT_NAME(object_id) IN (N'runs', N'review_publications',
+                     N'run_icecream_alerts', N'teams', N'rule_migrations')
+               GROUP BY object_id"""
+        )
+    }
+    heavy = max(teams, key=lambda team: team.alerts)
+    return {
+        "host": {
+            "platform": platform.platform(),
+            "cpu": cpu,
+            "logical_cpus": os.cpu_count(),
+            "memory_mib": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**20,
+            "python": platform.python_version(),
+        },
+        "sql_server": {
+            "version": (db.query_one("SELECT @@VERSION AS v") or {})["v"].splitlines()[0],
+            "product_version": (
+                db.query_one("SELECT CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(64)) AS v")
+                or {}
+            )["v"],
+            "sees_cpus": info.get("cpu_count"),
+            "sees_memory_mib": info.get("memory_mib"),
+            "memory_target_mib": info.get("target_mib"),
+            "read_committed_snapshot": bool(
+                (
+                    db.query_one(
+                        "SELECT is_read_committed_snapshot_on AS v FROM sys.databases WHERE name = DB_NAME()"
+                    )
+                    or {}
+                )["v"]
+            ),
+        },
+        "rows": counts,
+        "teams": len(teams),
+        "weeks_per_team": len(teams[0].weeks),
+        "heavy_team": {"team_id": heavy.team_id, "alerts_in_newest_week": heavy.alerts},
+        "alerts_in_newest_weeks": sum(team.alerts for team in teams),
+        "grafana_rules": RULE_TOTAL,
+    }
+
+
+async def run(
+    args: argparse.Namespace, teams: list[Team], rules: list[dict[str, Any]]
+) -> dict[str, Any]:
+    config = load_sql_config()
+    settings = Settings(
+        grafana_url=GRAFANA,
+        compliance_service_url="http://compliance.bench",
+        session_secret="bench-session-secret-0123456789",
+        session_cookie_secure="auto",  # the client speaks http
+        log_level="error",
+        grafana_admin_token="glsa_bench",  # the mock's
+        sql_database=config.test_database,
+    )
+    frozen = time.time()
+    app = create_app(settings, clock=lambda: frozen)
+    heavy = max(teams, key=lambda team: team.alerts)
+    rng = random.Random(20261203)
+    plan = []
+    for i in range(args.requests):
+        team = heavy if rng.random() < args.heavy_share else rng.choice(teams)
+        route = list(TARGET_MS)[i % len(TARGET_MS)]
+        plan.append((route, team, rng.choice(team.weeks)))
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://bench") as client:
+            login = await client.post(
+                "/api/auth/login", json={"username": USER, "password": PASSWORD}
+            )
+            if login.status_code != 200:
+                raise SystemExit(f"Sign-in failed: {login.status_code}")
+
+            async def get(route: str, team: Team, week: date) -> dict[str, Any]:
+                statements: list[tuple[str, float]] = []
+                STATEMENTS.set(statements)
+                start = perf_counter()
+                response = await client.get(f"/api/teams/{team.team_id}/{route}?week={week}")
+                took = (perf_counter() - start) * 1000
+                return {
+                    "route": route,
+                    "heavy": team is heavy,
+                    "ms": took,
+                    "status": response.status_code,
+                    "bytes": len(response.content),
+                    "statements": statements,
+                }
+
+            # The sign-in, the rule list and the connections, once, and a check that the data is
+            # there: a page of an empty week would be fast for the wrong reason.
+            for route in TARGET_MS:
+                warm = await get(route, heavy, heavy.weeks[0])
+                if warm["status"] != 200:
+                    raise SystemExit(f"{route} answered {warm['status']} for the heavy team")
+            sample = (await client.get(f"/api/teams/{heavy.team_id}/alerts")).json()
+            if len(sample["rows"]) != weekly.PAGE_ALERTS or sample["found"]["alerts"] < 1000:
+                raise SystemExit("The heavy team's newest week has too few alerts: reload the data")
+
+            gate = asyncio.Semaphore(args.concurrency)
+
+            async def timed(item: tuple[str, Team, date]) -> dict[str, Any]:
+                async with gate:
+                    return await get(*item)
+
+            started = perf_counter()
+            results = await asyncio.gather(*(timed(item) for item in plan))
+            elapsed = perf_counter() - started
+    return {"results": results, "elapsed_seconds": round(elapsed, 1)}
+
+
+def report(results: list[dict[str, Any]]) -> dict[str, Any]:
+    routes: dict[str, Any] = {}
+    for route, target in TARGET_MS.items():
+        mine = [r for r in results if r["route"] == route]
+        times = [r["ms"] for r in mine]
+        heavy = [r["ms"] for r in mine if r["heavy"]]
+        stats = summary(times)
+        by_statement: dict[str, list[float]] = defaultdict(list)
+        for r in mine:
+            for name, ms in r["statements"]:
+                by_statement[name].append(ms)
+        slowest = max(by_statement.items(), key=lambda kv: percentile(kv[1], 0.95), default=None)
+        routes[route] = {
+            **stats,
+            "target_p95_ms": target,
+            "met": stats["p95_ms"] <= target,
+            "failures": sum(r["status"] != 200 for r in mine),
+            "heavy_team": summary(heavy) if heavy else None,
+            "slowest_statement": slowest and {"name": slowest[0], **summary(slowest[1])},
+        }
+    every: dict[str, list[float]] = defaultdict(list)
+    for r in results:
+        for name, ms in r["statements"]:
+            every[name].append(ms)
+    statements = {
+        name: {"calls": len(ms), **{k: v for k, v in summary(ms).items() if k != "requests"}}
+        for name, ms in sorted(every.items(), key=lambda kv: -percentile(kv[1], 0.95))
+    }
+    return {"routes": routes, "statements": statements}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument("--requests", type=int, default=400)
+    parser.add_argument("--concurrency", type=int, default=8)
+    parser.add_argument(
+        "--heavy-share", type=float, default=0.2, help="the share of requests for the heaviest team"
+    )
+    parser.add_argument("--output", type=Path, default=Path("out/icecream-reads.json"))
+    args = parser.parse_args()
+    if args.requests < 4 or args.concurrency < 1 or not 0 <= args.heavy_share <= 1:
+        parser.error("Positive request and concurrency counts, and a share from 0 to 1")
+    config = load_sql_config()
+    if config.host not in ("localhost", "127.0.0.1") or config.test_database != "alerts_bi_test":
+        raise SystemExit("Only local alerts_bi_test is allowed")
+
+    with connect(config, config.test_database) as db:
+        teams = load_teams(db)
+        folders = add_missing_teams(db, teams)
+        env = environment(db, teams)
+    rules = grafana_rules(teams, folders)
+
+    original = Database.query
+
+    def measured(
+        self: Database, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        start = perf_counter()
+        try:
+            return original(self, sql, params)
+        finally:
+            seen = STATEMENTS.get()
+            if seen is not None:
+                seen.append((label(sql), (perf_counter() - start) * 1000))
+
+    Database.query = measured  # type: ignore[method-assign]
+    try:
+        with respx.mock(assert_all_called=False) as mock:
+            mock_grafana(mock, rules, [*folders.values(), SHARED_FOLDER])
+            outcome = asyncio.run(run(args, teams, rules))
+    finally:
+        Database.query = original  # type: ignore[method-assign]
+
+    answer = {
+        "environment": env,
+        "run": {
+            "requests": args.requests,
+            "concurrency": args.concurrency,
+            "heavy_share": args.heavy_share,
+            "elapsed_seconds": outcome["elapsed_seconds"],
+            "timing": "a request through httpx.ASGITransport, to the whole body, after warm-up",
+        },
+        **report(outcome["results"]),
+    }
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(answer, indent=2, default=str) + "\n", encoding="utf-8")
+
+    print(json.dumps(env, indent=2, default=str))
+    print(
+        f"\n{'route':10} {'n':>4} {'p50 ms':>8} {'p95 ms':>8} {'max ms':>8} {'target':>7}  slowest statement (p95)"
+    )
+    for route, stats in answer["routes"].items():
+        slow = stats["slowest_statement"]
+        print(
+            f"{route:10} {stats['requests']:>4} {stats['p50_ms']:>8} {stats['p95_ms']:>8} "
+            f"{stats['max_ms']:>8} {stats['target_p95_ms']:>7}  "
+            f"{'MET' if stats['met'] else 'MISSED'}  {slow['name']} {slow['p95_ms']} ms"
+        )
+    print(f"Evidence: {args.output}")
+    if any(stats["failures"] for stats in answer["routes"].values()):
+        raise SystemExit("Some requests failed; see the evidence")
+    if not all(stats["met"] for stats in answer["routes"].values()):
+        raise SystemExit("A target of NF-1 was missed")
+
+
+if __name__ == "__main__":
+    main()

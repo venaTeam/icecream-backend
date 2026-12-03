@@ -3,7 +3,8 @@
 Pure: `build_overview` takes what the routes read. The alerts are the chosen week's, the rules'
 states and counts are today's (RS-6), so a group of an old week lands in the lane its rule is in
 now. Nothing here hides an alert from the totals: the caller's View only decides the loudest alert
-(GR-2), which the route reads through `rules.viewable_uids`.
+(GR-2), which the route reads through `rules.visible_uids`: the alerts of the rules the caller
+may View, of Deleted rules and of no rule (WK-10).
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ from icecream.contract.models import (
     Side,
     State,
     Totals,
-    WeekRef,
 )
 from icecream.rules import TeamRules, listed, state_counts
 from icecream.states import (
@@ -132,14 +132,7 @@ def build_overview(
         if volumes[schema].alerts
     ]
     return Overview(
-        week=None
-        if week is None
-        else WeekRef(
-            key=week.key,
-            window_start=week.window_start,
-            window_end=week.window_end,
-            latest=latest,
-        ),
+        week=week.ref(latest) if week else None,
         applications=list(applications),
         alerts=sum(panel.totals.alerts for panel in panels),
         panels=panels,

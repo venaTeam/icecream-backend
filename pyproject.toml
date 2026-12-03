@@ -27,7 +27,10 @@ pyyaml = "6.0.4"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["integration: needs a SQL Server (SQL_HOST, SQL_PORT, SQL_USER, SQL_PASSWORD); read-only"]
+markers = [
+    "integration: needs a SQL Server (SQL_HOST, SQL_PORT, SQL_USER, SQL_PASSWORD); read-only",
+    "plan_check: runs the weekly reads under SET SHOWPLAN_XML (a SQL Server; run by .github/workflows/plan-check.yml)",
+]
 # Starlette's TestClient now prefers the httpx2 package; httpx still works.
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`:UserWarning"]
 # The local-stack scripts run as `python local/seed_grafana.py`, so they import each other by name.

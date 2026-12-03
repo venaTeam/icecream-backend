@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import threading
 import time
@@ -37,11 +38,11 @@ from icecream.grafana.access import FolderAccess, FolderViews
 from icecream.grafana.rule_cache import LiveRule, Snapshot
 from icecream.overview import build_overview
 from icecream.registry.store import SqlRegistry
-from icecream.rules import load_team_rules, viewable_uids
+from icecream.rules import TeamRules, load_team_rules, viewable_uids
 from icecream.sql import open_pool
 from icecream.states import Bit
-from icecream.teams import TeamStore
-from icecream.weekly import WeeklyReader
+from icecream.teams import TeamRecord, TeamStore
+from icecream.weekly import LOUDEST_SQL, RuleGroup, Week, WeeklyReader
 from tests.conftest import GRAFANA, FakeClock, mock_permissions
 from tests.integration.test_rules_route import (
     PREFIX,
@@ -181,7 +182,15 @@ def test_the_overview_of_the_latest_week(
     migrate(pool, "orig", "orig-v2", team_id)
     rows = [
         *alert(rule("lat"), Bit.GENERIC_MESSAGE, n=2, cycles=3, events=10),
-        *alert(rule("disk"), Bit.HEARTBEAT, cycles=2, events=50, app="db", component="postgres"),
+        *alert(
+            rule("disk"),
+            Bit.HEARTBEAT,
+            cycles=2,
+            events=50,
+            app="db",
+            component="postgres",
+            message="Disk at 98%",
+        ),
         *alert(rule("orig"), 0, cycles=2),
         *alert(rule("cpu"), 0, schema="v2", checked=True, events=7),
         *alert(rule("cpu"), 0, schema="v2", checked=False, events=7),
@@ -226,6 +235,7 @@ def test_the_overview_of_the_latest_week(
         "application": "db",
         "component": "postgres",
         "events": 50,
+        "message": "Disk at 98%",
     }
 
 
@@ -469,8 +479,8 @@ def hidden_loudest(pool: WebDatabasePool, grafana: Grafana) -> str:
         "loud-w",
         WEEK_2,
         [
-            *alert(rule("disk"), 0, events=99, component="postgres"),
-            *alert(rule("lat"), 0, events=10, component="api"),
+            *alert(rule("disk"), 0, events=99, component="postgres", message="disk detail"),
+            *alert(rule("lat"), 0, events=10, component="api", message="api detail"),
             *alert(None, 0, events=5, component="mystery"),
         ],
     )
@@ -492,8 +502,9 @@ def test_the_loudest_alert_leaves_out_a_rule_the_caller_cannot_view(
     viewer = read(sign_in("Viewer"), team_id).json()
 
     assert viewer["side"]["loudest"]["component"] == "api"  # not disk's 99 events
+    assert viewer["side"]["loudest"]["message"] == "api detail"
     assert viewer["alerts"] == 3 and panels(viewer)["v1"]["totals"]["events"] == 114
-    assert "postgres" not in str(viewer)
+    assert "postgres" not in str(viewer) and "disk detail" not in str(viewer)
 
 
 def test_an_alert_with_no_rule_can_be_the_loudest_of_a_viewer_who_sees_no_folder(
@@ -509,6 +520,7 @@ def test_an_alert_with_no_rule_can_be_the_loudest_of_a_viewer_who_sees_no_folder
     viewer = read(sign_in("Viewer"), team_id).json()
 
     assert viewer["side"]["loudest"]["component"] == "mystery"
+    assert viewer["side"]["loudest"]["message"] == ""  # an alert with no message: the empty string
     assert viewer["alerts"] == 3
 
 
@@ -517,7 +529,92 @@ def test_an_org_admin_sees_the_loudest_of_every_folder(
 ) -> None:
     team_id = hidden_loudest(pool, grafana)
 
-    assert read(client, team_id).json()["side"]["loudest"]["component"] == "postgres"
+    loudest = read(client, team_id).json()["side"]["loudest"]
+    assert (loudest["component"], loudest["message"]) == ("postgres", "disk detail")
+
+
+def test_a_deleted_rules_alert_is_the_loudest_of_a_viewer_as_of_an_admin(
+    sign_in: Callable[[str], TestClient],
+    mock: respx.MockRouter,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+) -> None:
+    """WK-10, GR-2: a Deleted rule's alert is open to the team like one with no rule, so when it is
+    the week's loudest a Viewer is told it as an Admin is, and what is hidden stays hidden."""
+    team_id = team(pool, "Gone Loud", API, DB)
+    grafana.serve([v1_rule("lat"), v1_rule("secret", DB)])  # `gone` is in no Grafana: Deleted
+    publish(
+        pool,
+        team_id,
+        "gone-w",
+        WEEK_2,
+        [
+            *alert(rule("gone"), 0, events=99, component="disk", message="disk detail"),
+            *alert(rule("secret"), 0, events=50, component="postgres", message="secret detail"),
+            *alert(rule("lat"), 0, events=10, component="api", message="api detail"),
+        ],
+    )
+    mock_permissions(mock, VIEWABLE, API)
+    mock_permissions(mock, [], DB)
+
+    # The Viewer is first: the app keeps what a login may View for 30 s, and an Admin's answers,
+    # all yes, would be the Viewer's after them.
+    viewer = read(sign_in("Viewer"), team_id).json()["side"]["loudest"]
+    admin = read(sign_in("Admin"), team_id).json()["side"]["loudest"]
+
+    assert (admin["component"], admin["message"], admin["events"]) == ("disk", "disk detail", 99)
+    assert viewer == admin
+
+
+# `LOUDEST_SQL` before it joined the visible rules by HASH: the same rows, but SQL Server parsed the
+# JSON again for each alert (36 s for 50,000 alerts and 2,500 rules).
+LOUDEST_IN_FORM = """SELECT TOP 1 alert_id, application, component, events, message
+FROM icecream_alerts
+WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
+  AND (rule_uid IS NULL OR rule_uid IN
+       (SELECT uid COLLATE Latin1_General_100_BIN2
+        FROM OPENJSON(:visible) WITH (uid NVARCHAR(256) '$')))
+ORDER BY events DESC, first_seen, alert_id"""
+
+
+def test_the_loudest_statement_answers_as_before_its_hash_join(pool: WebDatabasePool) -> None:
+    """Every filter of OV-5 gives the same row (or none) with the HASH join as with the IN: the
+    ties of events (the earliest seen, then the lowest id), an alert with no rule, a rule that is
+    not visible, a uid that differs by case only, the empty list and an application with none."""
+    team_id = team(pool, "Hash Join", API)
+    rows = [
+        *alert(rule("a"), 0, n=3, events=40, app="shop", message="a"),
+        *alert(rule("b"), 0, n=2, events=40, app="cart", message="b"),  # ties with `a`
+        *alert(rule("c"), 0, events=90, app="cart", message="c"),
+        *alert(None, 0, n=2, events=30, app="shop"),
+        *alert(rule("Case"), 0, events=80, app="shop", message="Case"),
+        *alert(rule("d"), 0, events=95, app="shop", message="d"),
+    ]
+    run_id = publish(pool, team_id, "hash", WEEK_2, rows)
+    uids = {name: f"{PREFIX}{rule(name)}" for name in ("a", "b", "c", "d", "Case")}
+    visible_sets = [
+        [],
+        [uids["a"]],
+        [uids["a"], uids["b"]],
+        [uids["c"], uids["d"]],
+        [*uids.values()],
+        [uids["Case"].lower()],  # the binary collation: not `Case`
+        [uids["Case"]],
+        [uids["a"], uids["a"], "icecream-it-ov-unknown"],  # a rule twice, one that is nowhere
+    ]
+    seen = set()
+    for visible in visible_sets:
+        for app in (None, "shop", "cart", "nobody"):
+            params = {"run_id": run_id, "app": app, "visible": json.dumps(visible)}
+            with pool.connect() as db:
+                now, before = (
+                    db.query_one(LOUDEST_SQL, params),
+                    db.query_one(LOUDEST_IN_FORM, params),
+                )
+            assert now == before, (visible, app)
+            seen.add(None if now is None else bytes(now["alert_id"]).hex())
+    # The cases were not all one answer: some alert of each kind, and no alert at all.
+    assert len(seen) >= 5 and None in seen
 
 
 def local_pool() -> WebDatabasePool:
@@ -528,10 +625,13 @@ async def _snapshot(snapshot: Snapshot) -> Snapshot:
     return snapshot
 
 
-def stack_overview(local: WebDatabasePool, team_id: str, fixed: Snapshot | None) -> Overview:
-    """The Overview of one sample team, built from the local stack's reads and the code the route
-    runs. The stack has no Grafana that matches the sample, so the rules come from `fixed`; with
-    None they are the rules the sample's alerts and migrations name, each live."""
+def stack_rules(
+    local: WebDatabasePool, team_id: str, fixed: Snapshot | None
+) -> tuple[TeamRecord, WeeklyReader, TeamRules, list[RuleGroup], Week]:
+    """One sample team of the local stack, as the routes load it: its record, the reader, its rules
+    with today's states, the latest week's groups and that week. The stack has no Grafana that
+    matches the sample, so the rules come from `fixed`; with None they are the rules the sample's
+    alerts and migrations name, each live."""
     weekly, registry = WeeklyReader(local), SqlRegistry(local, time.time)
     record = TeamStore(local, GRAFANA).get(team_id)
     assert record is not None, f"icecream_local has no team {team_id!r}: run `local/stack.py up`"
@@ -563,6 +663,13 @@ def stack_overview(local: WebDatabasePool, team_id: str, fixed: Snapshot | None)
     )
     rules, _, groups, week = asyncio.run(load_team_rules(cast(Services, services), record, None))
     assert week is not None
+    return record, weekly, rules, groups, week
+
+
+def stack_overview(local: WebDatabasePool, team_id: str, fixed: Snapshot | None) -> Overview:
+    """The Overview of one sample team, built from the local stack's reads and the code the route
+    runs."""
+    record, weekly, rules, groups, week = stack_rules(local, team_id, fixed)
     everyone = viewable_uids(rules, FolderViews({}, admin=True))
     return build_overview(
         record,

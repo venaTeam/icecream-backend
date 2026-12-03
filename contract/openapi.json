@@ -1099,6 +1099,7 @@
     "/api/teams/{team_id}/plan": {
       "get": {
         "summary": "Plan",
+        "description": "What to do first, every v1 rule that fired in its lane, the v2 rules that need work (AP-1\nto AP-5): the chosen week's alerts, the rules' states of today. The cards leave out the rules\nthe caller may not View (GR-2); the totals count them. No week and no key is the empty form\n(`week` None); an unknown key is 404 `week_not_found`.",
         "operationId": "plan_api_teams__team_id__plan_get",
         "parameters": [
           {
@@ -1195,16 +1196,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "502": {
             "content": {
               "application/json": {
@@ -1231,6 +1222,7 @@
     "/api/teams/{team_id}/alerts": {
       "get": {
         "summary": "Alerts",
+        "description": "The week's alerts, 25 a page, filtered and searched in SQL (AL-1 to AL-4). The rows leave\nout the rules the caller may not View; `found` counts them (GR-2). No week and no key is the\nempty form (`week` None); an unknown key is 404 `week_not_found`.",
         "operationId": "alerts_api_teams__team_id__alerts_get",
         "parameters": [
           {
@@ -1372,6 +1364,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 100000,
               "minimum": 1,
               "default": 1,
               "title": "Page"
@@ -1429,16 +1422,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "502": {
             "content": {
               "application/json": {
@@ -1465,6 +1448,7 @@
     "/api/teams/{team_id}/alerts/{alert_id}": {
       "get": {
         "summary": "Alert",
+        "description": "One alert of the week with its rule, the others of that rule and its fields against the\nstandard (PG-1 to PG-4). An alert the week doesn't have, or an id that is not 64 lowercase hex,\nis 404 `not_found`; one whose rule's folder the caller may not View is 403 `folder_access`\n(GR-2); an unknown key is 404 `week_not_found`.",
         "operationId": "alert_api_teams__team_id__alerts__alert_id__get",
         "parameters": [
           {
@@ -1554,16 +1538,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "502": {
             "content": {
               "application/json": {
@@ -1590,6 +1564,7 @@
     "/api/teams/{team_id}/tabs": {
       "get": {
         "summary": "Tabs",
+        "description": "The numbers of the Alerts and Rules tabs (FR-5): the week's alerts in To fix, every\napplication, and the listed rules but the copies. Both count what the caller may not View\n(GR-2), so no folder check is made. A team with no week has nothing in To fix and still its\nrules; an unknown key is 404 `week_not_found`.",
         "operationId": "tabs_api_teams__team_id__tabs_get",
         "parameters": [
           {
@@ -1669,16 +1644,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {
@@ -3138,6 +3103,18 @@
           "migratable": {
             "type": "boolean",
             "title": "Migratable"
+          },
+          "rule_alerts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Alerts",
+            "description": "The named rule's alerts in the whole week, every application and filter. None when the row has no letter: no rule, a Deleted rule, a rule the caller may not View, or a rule with one alert."
           }
         },
         "type": "object",
@@ -3158,7 +3135,8 @@
           "rule_migrated",
           "rule_deleted",
           "letter",
-          "migratable"
+          "migratable",
+          "rule_alerts"
         ],
         "title": "AlertRow"
       },
@@ -3206,10 +3184,15 @@
           },
           "rules": {
             "items": {
-              "$ref": "#/components/schemas/RuleRef"
+              "$ref": "#/components/schemas/RuleChoice"
             },
             "type": "array",
             "title": "Rules"
+          },
+          "week_alerts": {
+            "type": "integer",
+            "title": "Week Alerts",
+            "description": "The week's alerts the caller may see with only the application filter, whatever the other filters, the search and the page: 0 is a week with none to show."
           }
         },
         "type": "object",
@@ -3221,7 +3204,8 @@
           "visible",
           "found",
           "omitted_folders",
-          "rules"
+          "rules",
+          "week_alerts"
         ],
         "title": "AlertsPage"
       },
@@ -3697,6 +3681,11 @@
           "events": {
             "type": "integer",
             "title": "Events"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "The alert's own message, the text of the Overview's link."
           }
         },
         "type": "object",
@@ -3704,7 +3693,8 @@
           "alert_id",
           "application",
           "component",
-          "events"
+          "events",
+          "message"
         ],
         "title": "Loudest"
       },
@@ -4048,6 +4038,16 @@
           "v2_meeting": {
             "type": "integer",
             "title": "V2 Meeting"
+          },
+          "lane_rules": {
+            "type": "integer",
+            "title": "Lane Rules",
+            "description": "The rules that fired this week and are in the four v1 lanes today: the sum of the lanes' totals, whatever the caller may View."
+          },
+          "lane_alerts": {
+            "type": "integer",
+            "title": "Lane Alerts",
+            "description": "The week's v1 alerts of those rules, in all the lanes (a v2 alert of such a rule is in the Alerts bucket of its category). With the week's alerts with no rule it is what the Alerts route finds in the four lane buckets, every other filter off."
           }
         },
         "type": "object",
@@ -4059,7 +4059,9 @@
           "lanes",
           "v2",
           "v2_alerts",
-          "v2_meeting"
+          "v2_meeting",
+          "lane_rules",
+          "lane_alerts"
         ],
         "title": "Plan"
       },
@@ -4274,6 +4276,29 @@
           "events"
         ],
         "title": "RuleAlert"
+      },
+      "RuleChoice": {
+        "properties": {
+          "uid": {
+            "type": "string",
+            "title": "Uid"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/SchemaVersion"
+          }
+        },
+        "type": "object",
+        "required": [
+          "uid",
+          "title",
+          "schema"
+        ],
+        "title": "RuleChoice",
+        "description": "A choice of the Rule filter: the title is shown with the schema, `<title> (v1)`."
       },
       "RuleForm": {
         "properties": {

@@ -1,0 +1,351 @@
+"""The weekly reads' query plans on a real SQL Server (`SQL_TEST_DATABASE`, default `alerts_bi_test`).
+
+NF-1 and NF-3 hold because every read of the weekly screens (Overview, Action plan, Alerts and
+History) seeks `run_icecream_alerts` on `run_id`. A plan that scans the table instead reads every
+week of every team: fast with a few thousand rows, a failure at the full size. Each statement the
+screens run is taken from `icecream.weekly` and asked for its plan with `SET SHOWPLAN_XML ON`, which
+compiles it and runs nothing. A Table Scan, Clustered Index Scan or Index Scan of the table, or a
+seek of it with no seek predicate on `run_id`, fails the case.
+
+The plan depends on how much data there is, so the module writes its own: one team with 27 weeks,
+the newest of 50,000 alerts, the others of 2,000, under `icecream-it-plan-` (deleted before and
+after, and nothing else is). Run with `pytest -m plan_check -rs tests/integration/test_query_plans.py`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from alerts_bi_shared.config.sql import load_sql_config
+from alerts_bi_shared.db.connection import Database, WebDatabasePool, connect
+
+from icecream.weekly import (
+    ALERTS_SQL,
+    APPLICATIONS_SQL,
+    FIND_WEEK_SQL,
+    HISTORY_MIGRATED_SQL,
+    HISTORY_V1_SQL,
+    HISTORY_V2_SQL,
+    HISTORY_WEEKS_SQL,
+    LETTERS_SQL,
+    LOUDEST_SQL,
+    PHASE_SQL,
+    RULE_GROUPS_SQL,
+    TO_FIX_COUNT_SQL,
+    WEEK_ALERTS_SQL,
+)
+from tests.integration.test_rules_route import PREFIX, WEEK_2, make_team, publish
+
+pytestmark = [pytest.mark.integration, pytest.mark.plan_check]
+
+PLAN = f"{PREFIX}plan-"
+FOLDER = f"{PLAN}f"
+WEEKS, BIG_WEEK, SMALL_WEEK, RULES = 27, 50_000, 2_000, 50
+SHOWPLAN = "{http://schemas.microsoft.com/sqlserver/2004/07/showplan}"
+TABLE = "[run_icecream_alerts]"
+
+# The week's alerts: `i` runs from 0 to :alerts, a cross join of digits in one set-based INSERT.
+WEEK_SQL = """WITH d AS (SELECT n FROM (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9))
+                   AS d (n)),
+     s AS (SELECT TOP (:alerts)
+                  a.n + 10 * b.n + 100 * c.n + 1000 * e.n + 10000 * g.n AS i
+           FROM d AS a CROSS JOIN d AS b CROSS JOIN d AS c CROSS JOIN d AS e CROSS JOIN d AS g
+           ORDER BY i)
+INSERT INTO run_icecream_alerts (run_id, alert_id, alert_schema, application, key_field, component,
+                                 message, rule_uid, problem_mask, checked, cycles, events,
+                                 first_seen, last_seen)
+SELECT :run_id, HASHBYTES('SHA2_256', CONCAT(:run_id, N'/', i)),
+       CASE WHEN i % 5 = 0 THEN N'v2' ELSE N'v1' END, CONCAT(N'app-', i % 7), CONCAT(N'k', i),
+       N'node', CONCAT(N'alert ', i),
+       CASE WHEN i % 23 = 0 THEN NULL ELSE CONCAT(:rule, i % :rules) END,
+       i % 64, i % 3, i % 9, i % 101 + 1, :now, :now
+FROM s"""
+
+
+@dataclass(frozen=True)
+class World:
+    team_id: str
+    run_id: str  # the newest week, of 50,000 alerts
+    older_run_id: str
+    rule_uids: list[str]
+
+
+def _clean(pool: WebDatabasePool) -> None:
+    with pool.connect() as db, db.transaction():
+        like = {"p": f"{PLAN}%"}
+        db.execute("DELETE FROM review_publications WHERE run_id LIKE :p", like)
+        db.execute("DELETE FROM runs WHERE run_id LIKE :p", like)  # and its alerts
+        for table in ("team_operators", "team_folders", "team_changes", "teams"):
+            # The team's id is its name's slug, `icecream-it-plan`: no dash after, unlike the runs.
+            db.execute(f"DELETE FROM {table} WHERE team_id = :team", {"team": PLAN.rstrip("-")})
+        db.execute(
+            "DELETE FROM rule_migrations WHERE original_uid LIKE :p OR source_id LIKE :p", like
+        )
+
+
+@pytest.fixture(scope="module")
+def world() -> Iterator[World]:
+    """Seeded once for the module. The conftest's skip is a function fixture, so it is made here."""
+    config = load_sql_config()
+    try:
+        with connect(config, "master") as db:
+            db.query("SELECT 1 AS one")
+    except Exception as exc:
+        reason = f"SQL Server is not reachable: {type(exc).__name__}"
+        if os.environ.get("ICECREAM_STACK") == "1":  # the CI job: a check that did not run fails
+            pytest.fail(reason)
+        pytest.skip(reason)
+    pool = WebDatabasePool(config, config.test_database)
+    _clean(pool)  # what a crashed run left
+    try:
+        team_id = make_team(pool, "Icecream IT Plan", FOLDER)
+        runs = [f"{PLAN}w{n}" for n in range(WEEKS)]
+        for n, run_id in enumerate(runs):
+            end = WEEK_2 - timedelta(days=7 * n)
+            publish(pool, team_id, f"plan-w{n}", end, [])
+            with pool.connect() as db, db.transaction():
+                db.execute(
+                    WEEK_SQL,
+                    {
+                        "run_id": run_id,
+                        "alerts": BIG_WEEK if n == 0 else SMALL_WEEK,
+                        "rule": f"{PLAN}r",
+                        "rules": RULES,
+                        "now": end - timedelta(days=1),
+                    },
+                )
+        rule_uids = [f"{PLAN}r{k}" for k in range(RULES)]
+        with pool.connect() as db, db.transaction():
+            # The old tool's rows have no team: History finds theirs through the alerts and folders.
+            for k in range(60):
+                db.execute(
+                    """INSERT INTO rule_migrations (original_uid, original_title, created_uid,
+                                                    created_title, folder_uid, deleted_original,
+                                                    created_via, migrated_by, migrated_at, team_id,
+                                                    source, source_id)
+                       VALUES (:original, N'Rule', :created, N'Rule v2', :folder, :deleted,
+                               N'clone', N'alice', :at, NULL, N'old tool', :source_id)""",
+                    {
+                        "original": rule_uids[k % RULES],
+                        "created": f"{PLAN}c{k}",
+                        "folder": FOLDER,
+                        "deleted": k % 2,
+                        "at": WEEK_2 - timedelta(days=3 * k),
+                        "source_id": f"{PLAN}m{k}",
+                    },
+                )
+            # The statistics a plan is made from, the same on any server.
+            db.execute("UPDATE STATISTICS run_icecream_alerts WITH FULLSCAN")
+        yield World(team_id, runs[0], runs[1], rule_uids)
+    finally:
+        _clean(pool)
+        pool.dispose()
+
+
+def plan_of(db: Database, sql: str, params: dict[str, Any]) -> str:
+    """The estimated plan as XML: SQL Server compiles the statement and runs none of it."""
+    db.execute("SET SHOWPLAN_XML ON")
+    try:
+        rows = db.query(sql, params)
+    finally:
+        db.execute("SET SHOWPLAN_XML OFF")
+    assert len(rows) == 1, "a statement under SHOWPLAN_XML answers with its plan only"
+    return str(next(iter(rows[0].values())))
+
+
+def unbounded_reads(plan: str, table: str = TABLE) -> list[str]:
+    """Each read of `run_icecream_alerts` in the plan with no seek predicate on `run_id`, as
+    `<operator> of <index>`: a scan, or a seek on some other column. The XML is SQL Server's own
+    plan of a statement of this repository. `table` is for the control of a table of the test's."""
+    found = []
+    for op in ET.fromstring(plan).iter(f"{SHOWPLAN}RelOp"):
+        for access in (*op.findall(f"{SHOWPLAN}IndexScan"), *op.findall(f"{SHOWPLAN}TableScan")):
+            target = access.find(f"{SHOWPLAN}Object")
+            if target is None or target.get("Table") != table:
+                continue
+            seeks = access.find(f"{SHOWPLAN}SeekPredicates")
+            on_run = seeks is not None and any(
+                column.get("Column") == "run_id"
+                for column in seeks.iter(f"{SHOWPLAN}ColumnReference")
+            )
+            if not on_run:
+                found.append(f"{op.get('PhysicalOp')} of {target.get('Index') or 'the heap'}")
+    return found
+
+
+@pytest.fixture
+def db(world: World) -> Iterator[Database]:
+    config = load_sql_config()
+    with connect(config, config.test_database) as database:
+        yield database
+
+
+def _facts(world: World) -> str:
+    """Some rules Migrated, Deleted or Ready, as `facts_json` gives them: the JOIN has rows."""
+    rows = [
+        {"uid": uid, "migrated": k % 5 == 0, "deleted": k % 7 == 0, "ready": k % 3 == 0}
+        | {"fixed_mask": 2 if k % 4 == 0 else 0}
+        for k, uid in enumerate(world.rule_uids)
+    ]
+    return json.dumps(rows, separators=(",", ":"))
+
+
+def _alerts(world: World) -> dict[str, Any]:
+    """What `WeeklyReader.alerts_page` binds, for the defaults of the Alerts route (To fix)."""
+    return {
+        "run_id": world.run_id,
+        "facts": _facts(world),
+        "visible": json.dumps(world.rule_uids),
+        "title_uids": "[]",
+        "problem_bits": 0,
+        "pattern": None,
+        "app": None,
+        "schema": None,
+        "fix": 1,
+        "problem": 0,
+        "rule": None,
+        "bucket": None,
+        "offset": 0,
+    }
+
+
+def _team(world: World) -> dict[str, Any]:
+    return {"team_id": world.team_id}
+
+
+def _week(world: World) -> dict[str, Any]:
+    return {"team_id": world.team_id, "key": None}  # the latest week, as every screen first asks
+
+
+def _groups(world: World) -> dict[str, Any]:
+    return {"run_id": world.run_id, "app": None}
+
+
+def _run(world: World) -> dict[str, Any]:
+    return {"run_id": world.run_id}
+
+
+def _phase(world: World) -> dict[str, Any]:
+    return {"team_id": world.team_id, "run_id": world.run_id}
+
+
+def _loudest(world: World) -> dict[str, Any]:
+    return {"run_id": world.run_id, "app": None, "visible": json.dumps(world.rule_uids)}
+
+
+def _week_alerts(world: World) -> dict[str, Any]:
+    return {"run_id": world.run_id, "visible": json.dumps(world.rule_uids), "app": None}
+
+
+def _to_fix(world: World) -> dict[str, Any]:
+    return {"run_id": world.run_id, "facts": _facts(world)}
+
+
+Case = tuple[str, Callable[[World], dict[str, Any]]]
+# The statements of each screen, in the order the route runs them, with the parameters it binds.
+SCREENS: dict[str, list[Case]] = {
+    "overview": [
+        (FIND_WEEK_SQL, _week),
+        (RULE_GROUPS_SQL, _groups),
+        (APPLICATIONS_SQL, _run),
+        (PHASE_SQL, _phase),
+        (LOUDEST_SQL, _loudest),
+    ],
+    "plan": [(FIND_WEEK_SQL, _week), (RULE_GROUPS_SQL, _groups), (APPLICATIONS_SQL, _run)],
+    "alerts": [
+        (FIND_WEEK_SQL, _week),
+        (APPLICATIONS_SQL, _run),
+        (ALERTS_SQL, _alerts),
+        (LETTERS_SQL, _run),
+        (WEEK_ALERTS_SQL, _week_alerts),
+        (TO_FIX_COUNT_SQL, _to_fix),
+    ],
+    "history": [
+        (HISTORY_WEEKS_SQL, _team),
+        (HISTORY_V1_SQL, _team),
+        (HISTORY_V2_SQL, _team),
+        (HISTORY_MIGRATED_SQL, _team),
+    ],
+}
+NAMES = {
+    FIND_WEEK_SQL: "week",
+    RULE_GROUPS_SQL: "groups",
+    APPLICATIONS_SQL: "applications",
+    PHASE_SQL: "phase",
+    LOUDEST_SQL: "loudest",
+    ALERTS_SQL: "page",
+    LETTERS_SQL: "letters",
+    WEEK_ALERTS_SQL: "week_alerts",
+    TO_FIX_COUNT_SQL: "to_fix",
+    HISTORY_WEEKS_SQL: "weeks",
+    HISTORY_V1_SQL: "v1",
+    HISTORY_V2_SQL: "v2",
+    HISTORY_MIGRATED_SQL: "migrated",
+}
+# A case admin's indexes do not yet let seek: `screen:name` -> why. Strict, so the day an index
+# makes the plan seek, the case fails until this is dropped (docs/performance/icecream-reads.md).
+KNOWN_SCANS: dict[str, str] = {}
+CASES = [
+    pytest.param(
+        screen,
+        sql,
+        params,
+        id=f"{screen}:{NAMES[sql]}",
+        marks=[pytest.mark.xfail(strict=True, reason=KNOWN_SCANS[f"{screen}:{NAMES[sql]}"])]
+        if f"{screen}:{NAMES[sql]}" in KNOWN_SCANS
+        else [],
+    )
+    for screen, cases in SCREENS.items()
+    for sql, params in cases
+]
+
+
+@pytest.mark.parametrize(("screen", "sql", "params"), CASES)
+def test_every_read_seeks_on_run_id(
+    world: World, db: Database, screen: str, sql: str, params: Callable[[World], dict[str, Any]]
+) -> None:
+    plan = plan_of(db, sql, params(world))
+
+    assert unbounded_reads(plan) == [], f"{screen}:{NAMES[sql]} reads run_icecream_alerts whole"
+
+
+def test_the_check_sees_a_scan(world: World, db: Database) -> None:
+    """A control: no index starts with `application`, so this must scan, and be found."""
+    plan = plan_of(
+        db, "SELECT COUNT(*) AS n FROM run_icecream_alerts WHERE application = :app", {"app": "x"}
+    )
+
+    assert unbounded_reads(plan) != []
+
+
+def test_a_seek_on_run_id_passes(world: World, db: Database) -> None:
+    """The other control: the primary key's first column is `run_id`."""
+    plan = plan_of(db, LETTERS_SQL, {"run_id": world.run_id})
+
+    assert TABLE in plan and unbounded_reads(plan) == []
+
+
+def test_a_seek_on_another_column_is_found(world: World, db: Database) -> None:
+    """The third control: a seek that is not on `run_id` reads every week, as a scan does. No index
+    of `run_icecream_alerts` starts with another column, so a temporary table has one on
+    `application`, and its plan seeks it."""
+    db.execute(
+        """CREATE TABLE #probe (run_id NVARCHAR(64) NOT NULL, application NVARCHAR(64) NOT NULL,
+                                INDEX ix_application (application) INCLUDE (run_id))"""
+    )
+    db.execute("INSERT INTO #probe VALUES (N'r', N'a')")
+    plan = plan_of(
+        db,
+        "SELECT run_id FROM #probe WITH (INDEX (ix_application)) WHERE application = :a",
+        {"a": "a"},
+    )
+
+    assert 'PhysicalOp="Index Seek"' in plan  # a seek, not a scan
+    assert unbounded_reads(plan, "[#probe]") == ["Index Seek of [ix_application]"]

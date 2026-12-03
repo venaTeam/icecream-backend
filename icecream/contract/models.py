@@ -286,6 +286,7 @@ class Loudest(BaseModel):
     application: str
     component: str
     events: int
+    message: str = Field(description="The alert's own message, the text of the Overview's link.")
 
 
 class Side(BaseModel):
@@ -329,6 +330,15 @@ class Plan(BaseModel):
     v2: list[PlanRow]
     v2_alerts: int
     v2_meeting: int
+    lane_rules: int = Field(
+        description="The rules that fired this week and are in the four v1 lanes today: the sum of "
+        "the lanes' totals, whatever the caller may View."
+    )
+    lane_alerts: int = Field(
+        description="The week's v1 alerts of those rules, in all the lanes (a v2 alert of such a "
+        "rule is in the Alerts bucket of its category). With the week's alerts with no rule it is "
+        "what the Alerts route finds in the four lane buckets, every other filter off."
+    )
 
 
 class AlertRow(BaseModel):
@@ -351,6 +361,19 @@ class AlertRow(BaseModel):
     rule_deleted: bool
     letter: str | None
     migratable: bool
+    rule_alerts: int | None = Field(
+        description="The named rule's alerts in the whole week, every application and filter. "
+        "None when the row has no letter: no rule, a Deleted rule, a rule the caller may not "
+        "View, or a rule with one alert."
+    )
+
+
+class RuleChoice(RuleRef):
+    """A choice of the Rule filter: the title is shown with the schema, `<title> (v1)`."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    schema_: SchemaVersion = Field(alias="schema")
 
 
 class AlertsPage(BaseModel):
@@ -361,7 +384,11 @@ class AlertsPage(BaseModel):
     visible: int
     found: Totals
     omitted_folders: int
-    rules: list[RuleRef]
+    rules: list[RuleChoice]
+    week_alerts: int = Field(
+        description="The week's alerts the caller may see with only the application filter, "
+        "whatever the other filters, the search and the page: 0 is a week with none to show."
+    )
 
 
 class FieldValue(BaseModel):

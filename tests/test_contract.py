@@ -191,7 +191,7 @@ STAGE3_PROPERTIES = {
     "Box": {"key", "alerts", "rules_now"},
     "Panel": {"schema", "rules", "totals", "meeting", "boxes"},
     "ProblemRow": {"problem", "alerts", "rules"},
-    "Loudest": {"alert_id", "application", "component", "events"},
+    "Loudest": {"alert_id", "application", "component", "events", "message"},
     "Side": {
         "phase",
         "v1_left",
@@ -212,6 +212,8 @@ STAGE3_PROPERTIES = {
         "v2",
         "v2_alerts",
         "v2_meeting",
+        "lane_rules",
+        "lane_alerts",
     },
     "AlertRow": {
         "alert_id",
@@ -231,7 +233,9 @@ STAGE3_PROPERTIES = {
         "rule_deleted",
         "letter",
         "migratable",
+        "rule_alerts",
     },
+    "RuleChoice": {"uid", "title", "schema"},
     "AlertsPage": {
         "week",
         "applications",
@@ -241,6 +245,7 @@ STAGE3_PROPERTIES = {
         "found",
         "omitted_folders",
         "rules",
+        "week_alerts",
     },
     "FieldValue": {"name", "value"},
     "AlertRef": {"alert_id", "message"},
@@ -285,6 +290,14 @@ def test_stage3_models(schema: dict[str, Any]) -> None:
     for name in ("Overview", "Plan", "AlertsPage"):
         assert {"type": "null"} in schemas[name]["properties"]["week"]["anyOf"], name
     assert {"type": "null"} in schemas["Box"]["properties"]["rules_now"]["anyOf"]
+    # The Rule filter's choices say their schema (`<title> (v1)`); a row's rule_alerts may be None.
+    assert schemas["AlertsPage"]["properties"]["rules"]["items"] == {
+        "$ref": "#/components/schemas/RuleChoice"
+    }
+    assert schemas["RuleChoice"]["properties"]["schema"] == {
+        "$ref": "#/components/schemas/SchemaVersion"
+    }
+    assert {"type": "null"} in schemas["AlertRow"]["properties"]["rule_alerts"]["anyOf"]
 
 
 def test_weekly_route_parameters(schema: dict[str, Any]) -> None:
@@ -447,16 +460,21 @@ def test_folder_rules_counts_the_lanes(schema: dict[str, Any]) -> None:
 @pytest.mark.parametrize(
     ("query", "status"),
     [
-        ("problem=stuck&schema=v1&page=1", 501),
+        ("problem=stuck&schema=v1&page=1&bucket=v2_delete&fix=false", None),
         ("problem=bogus", 422),
         ("schema=v3", 422),
         ("page=0", 422),
+        ("page=100001", 422),
         ("q=" + "x" * 201, 422),
         ("week=not-a-date", 422),
     ],
 )
-def test_alerts_parameters_are_checked(logged_in: TestClient, query: str, status: int) -> None:
-    assert logged_in.get(f"/api/teams/t1/alerts?{query}").status_code == status
+def test_alerts_parameters_are_checked(
+    logged_in: TestClient, query: str, status: int | None
+) -> None:
+    """None: valid parameters, past the check (this app has no database to answer from)."""
+    answered = logged_in.get(f"/api/teams/t1/alerts?{query}").status_code
+    assert answered != 422 if status is None else answered == status
 
 
 def test_rules_state_is_checked(logged_in: TestClient) -> None:

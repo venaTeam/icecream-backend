@@ -227,6 +227,12 @@ class TeamRules:
         rule = self._snapshot.rules.get(uid)
         return (rule.title if rule else None) or registry_title or uid
 
+    def title(self, uid: str) -> str:
+        """The rule's shown title: the live one, else the registry's for a migrated original gone
+        from Grafana, else the uid. Only for a rule the caller may View."""
+        record = self._live.migrated.get(uid)
+        return self._title(uid, record.original_title if record else None)
+
     def _original(self, uid: str) -> tuple[str, str, str | None] | None:
         """For a copy: its original's uid, title and folder."""
         record = self._live.copy_of.get(uid)
@@ -298,9 +304,7 @@ class TeamRules:
 
         return RuleRow(
             uid=uid,
-            title=self._title(uid, record.original_title if record else None)
-            if viewable(may_view, view.folder_uid)
-            else uid,
+            title=self.title(uid) if viewable(may_view, view.folder_uid) else uid,
             schema=facts.schema,
             state=view.state,
             problems=[PROBLEM_OF[bit] for bit in PROBLEM_ORDER if open_bits & bit],
@@ -340,6 +344,32 @@ def viewable_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> list[str]:
     """The team's rules the caller may View: an allow-list (GR-2), the one a screen leaves the
     other rules' alerts out by."""
     return [view.uid for view in rules.views() if viewable(may_view, view.folder_uid)]
+
+
+def named_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> set[str]:
+    """The rules a row, a letter, a filter choice or a title search may name: viewable, not Deleted."""
+    return {uid for uid in viewable_uids(rules, may_view) if shown_rule(rules.facts(uid))}
+
+
+def visible_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> list[str]:
+    """The rules whose alerts the caller sees (GR-2), an allow-list with the alerts with no rule
+    added in SQL: the rules named, and the Deleted ones, whose alerts are open to the team like an
+    alert's with no rule (WK-10). Every screen that shows an alert leaves the others out by this."""
+    return sorted(
+        named_uids(rules, may_view) | {v.uid for v in rules.views() if not shown_rule(v.facts)}
+    )
+
+
+def omitted_folders(team: TeamRecord, rules: TeamRules, may_view: Mapping[str, bool]) -> int:
+    """The folders the caller may not View among the team's and its listed rules' (the unknown
+    one once): a page's access note says details were left out when this is not 0."""
+    return len(
+        {
+            folder_uid
+            for folder_uid in (*team.folder_uids, *(view.folder_uid for view in listed(rules)))
+            if not viewable(may_view, folder_uid)
+        }
+    )
 
 
 def rules_page(
@@ -398,13 +428,7 @@ def rules_page(
         as_of=snapshot.as_of,
         stale=snapshot.stale,
         counts=state_counts(rules),
-        omitted_folders=len(
-            {
-                folder_uid
-                for folder_uid in (*team.folder_uids, *(view.folder_uid for view in shown))
-                if not viewable(may_view, folder_uid)
-            }
-        ),
+        omitted_folders=omitted_folders(team, rules, may_view),
         sections=sections,
         rule_count=rule_count(rules),
     )
