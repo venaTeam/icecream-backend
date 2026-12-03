@@ -614,10 +614,16 @@ def test_a_gone_v2_rule_whose_copy_lives_is_not_listed() -> None:
     rows = [*CHECKOUT_ROWS, record(50, middle, last)]
     fired = [*groups(), RuleGroup(middle, "v2", 0, True, 1, 1, 1)]
 
-    result = page(snap=snap, rules=build(snap, latest=fired, rows=rows))
+    rules = build(snap, latest=fired, rows=rows)
+    result = page(snap=snap, rules=rules)
 
     assert middle not in {r.uid for s in result.sections for r in s.rules}
     assert "deleted" not in result.counts
+    # `shown_rule` says the same as the screen, as `rule_state` does: gone, so deleted, copy or not.
+    facts = rules.facts(middle)
+    assert facts is not None and (facts.schema, facts.migrated) == ("v2", True)
+    assert rules.state(middle) == "deleted" and not shown_rule(facts)
+    assert all(shown_rule(v.facts) == (v.state != "deleted") for v in rules.views())
 
 
 def test_an_org_admin_may_view_an_unknown_folder_and_nobody_else_may() -> None:

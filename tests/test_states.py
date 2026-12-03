@@ -151,6 +151,9 @@ def test_deleted_rule_is_deleted_and_hidden() -> None:
     assert rule_state(gone_v1, [v1(Bit.HEARTBEAT)]) == "deleted"
     assert rule_state(gone_v2, [v2(Bit.HEARTBEAT)]) == "deleted"
     assert not shown_rule(gone_v1)
+    gone_v2_with_copy = RuleFacts("v2", migrated=True, deleted=True)  # its copy lives
+    assert rule_state(gone_v2_with_copy, [v2(Bit.HEARTBEAT)]) == "deleted"
+    assert not shown_rule(gone_v2_with_copy)
     assert shown_rule(QUIET_V1)
     # The mock hides a rule it does not have, too.
     assert not shown_rule(None)

@@ -53,6 +53,7 @@ from icecream.states import (
     alert_lane,
     elsewhere,
     rule_state,
+    shown_rule,
     v2_category,
 )
 from icecream.teams import TeamRecord
@@ -334,8 +335,8 @@ def rules_page(
     whose folder is unknown (None) or has no answer is as good as hidden. `omitted_folders` counts
     each such folder (the unknown one once), and every hidden folder of the team even with no
     rule, so the page's access note explains a section that shows a UID."""
-    # A deleted rule is not listed (WK-10); its state says so, for a v2 rule too.
-    listed = [view for view in rules.views() if view.state != "deleted"]
+    # A deleted rule is not listed (WK-10), for a v2 rule whose copy lives too.
+    listed = [view for view in rules.views() if shown_rule(view.facts)]
 
     by_rule: defaultdict[str, list[RuleGroup]] = defaultdict(list)  # one pass, not one a row
     for group in groups:
