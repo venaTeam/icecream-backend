@@ -34,7 +34,7 @@ _JS_WHITESPACE = "\t\n\v\f\r " + "".join(
 )
 
 
-def _js_trim(value: str) -> str:
+def js_trim(value: str) -> str:
     return value.strip(_JS_WHITESPACE)
 
 
@@ -167,11 +167,11 @@ def validate_clone_payload(
             operator_key = _operator_label(labels)
             if operator_key is None:
                 missing.append(name)
-            elif _js_trim(labels[operator_key]) != "true":
+            elif js_trim(labels[operator_key]) != "true":
                 missing.append(f"{name} (label '{operator_key}' must have the value 'true')")
             continue
         raw = labels.get(name) if field.get("location") == "label" else annotations.get(name)
-        if raw is None or _js_trim(raw) == "":
+        if raw is None or js_trim(raw) == "":
             missing.append(name)
     return missing
 
@@ -184,7 +184,7 @@ def v2_operator(labels: Mapping[str, str]) -> str | None:
         (
             key
             for key, value in labels.items()
-            if key.startswith(OPERATOR_LABEL_PREFIX) and _js_trim(value).lower() == "true"
+            if key.startswith(OPERATOR_LABEL_PREFIX) and js_trim(value).lower() == "true"
         ),
         None,
     )

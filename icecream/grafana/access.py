@@ -97,18 +97,23 @@ class FolderAccess:
         self._caller = caller
         self._cache = cache
 
-    async def can_view(self, folder_uid: str) -> bool:
+    async def check_view(self, folder_uid: str) -> bool:
+        """As `can_view`, but a check that can't be made raises (and is not kept): for the caller
+        that answers "Grafana is down" rather than "no access"."""
         login = self._caller.login
         kept = self._cache.get(login, folder_uid)
         if kept is not None:
             return kept
+        viewable = await may_view(self._admin, folder_uid, self._caller)
+        self._cache.put(login, folder_uid, viewable)
+        return viewable
+
+    async def can_view(self, folder_uid: str) -> bool:
         try:
-            viewable = await may_view(self._admin, folder_uid, self._caller)
+            return await self.check_view(folder_uid)
         except Exception as exc:
             log.warning("[folders] View check failed: %s", failure(exc))
             return False
-        self._cache.put(login, folder_uid, viewable)
-        return viewable
 
     async def can_view_all(self, folder_uids: Iterable[str]) -> FolderViews:
         """Each folder once, at most 8 Grafana calls at a time."""

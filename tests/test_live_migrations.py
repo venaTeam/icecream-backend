@@ -6,11 +6,16 @@ integration run (`SqlRegistry`, tests/integration/test_live_migrations_sql.py) a
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
+from icecream.actions.reads import live_copy
+from icecream.deps import Services
 from icecream.registry.live import LiveMigrations, live_migrations, migration_ref
 from icecream.registry.store import MigrationRow, RegistryStore
 from tests.conftest import FakeClock
@@ -183,3 +188,21 @@ def test_a_migration_ref_has_the_copy_and_the_date_in_utc() -> None:
         "migrated_at": datetime(2001, 1, 1, 12, 30, tzinfo=UTC),
     }
     assert ref.model_dump_json().endswith('"migrated_at":"2001-01-01T12:30:00Z"}')
+
+
+def test_live_copy_asks_no_one_about_a_row_with_no_copy_uid() -> None:
+    """A row of the old tool may hold an empty copy uid as well as NULL: no copy to look for, so
+    no read of `/alert-rules/` (which may answer with the whole list)."""
+    asked: list[str] = []
+
+    async def get_rule(uid: str) -> None:
+        asked.append(uid)
+
+    rows = [row(1, "a", ""), row(2, "a", None)]
+    services = SimpleNamespace(
+        registry=SimpleNamespace(migrations_for=lambda uids: rows),
+        admin=SimpleNamespace(get_rule=get_rule),
+    )
+
+    assert asyncio.run(live_copy(cast(Services, services), "a")) is None
+    assert asked == []

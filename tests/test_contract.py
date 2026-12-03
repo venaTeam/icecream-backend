@@ -304,6 +304,104 @@ def test_weekly_route_parameters(schema: dict[str, Any]) -> None:
     assert {"$ref": "#/components/schemas/State"} in parameters["bucket"]["schema"]["anyOf"]
 
 
+# Stage 4: what the rule actions take and answer. An input's optional fields have a default.
+STAGE4_PROPERTIES = {
+    "RuleForm": {"rule", "folder", "values", "carried", "updated", "alerts", "policy"},
+    "MigrateIn": {"team", "values", "policy", "folder_url", "delete_original", "updated"},
+    "Migrated": {"copy", "copy_url", "folder", "original_deleted", "warning"},
+    "CreateIn": {"team", "folder_url", "title", "values", "policy"},
+    "Created": {"rule", "url", "folder"},
+    "EditIn": {"team", "values", "policy", "updated"},
+    "Saved": {"rule", "state", "previous", "updated"},
+    "Deleted": {"deleted", "folder", "alerts", "reopened_original"},
+}
+STAGE4_OPTIONAL = {
+    "MigrateIn": {"folder_url", "delete_original"},
+    "CreateIn": {"folder_url", "title", "policy"},
+    "EditIn": {"policy"},
+}
+# Each action's route: the body it takes, and the schema it answers.
+STAGE4_ROUTES = {
+    ("get", "/api/rules/{uid}/form"): (None, "RuleForm"),
+    ("post", "/api/rules/{uid}/migrate"): ("MigrateIn", "Migrated"),
+    ("post", "/api/rules"): ("CreateIn", "Created"),
+    ("put", "/api/rules/{uid}"): ("EditIn", "Saved"),
+    ("delete", "/api/rules/{uid}"): (None, "Deleted"),
+}
+
+
+def test_stage4_models(schema: dict[str, Any]) -> None:
+    schemas = schema["components"]["schemas"]
+    for name, properties in STAGE4_PROPERTIES.items():
+        assert set(schemas[name]["properties"]) == properties, name
+        optional = STAGE4_OPTIONAL.get(name, set())
+        assert set(schemas[name]["required"]) == properties - optional, name
+    # A nullable answer is `T | null`, never missing.
+    for name, field in (
+        ("RuleForm", "policy"),
+        ("Migrated", "warning"),
+        ("Saved", "updated"),
+        ("Deleted", "reopened_original"),
+    ):
+        assert {"type": "null"} in schemas[name]["properties"][field]["anyOf"], (name, field)
+    assert schemas["RuleForm"]["properties"]["alerts"]["items"] == {
+        "$ref": "#/components/schemas/AlertRef"
+    }
+
+
+# The codes the frontend tells apart (GR-6), named in the description of the status they come with.
+STAGE4_CODES = {
+    ("post", "/api/rules/{uid}/migrate"): {
+        "409": ["changed", "already_migrated", "unavailable", "title_exists", "migration_running"],
+        "400": ["missing_fields", "invalid_values", "policy", "folder_url"],
+        "502": ["create_failed", "create_and_undo_failed"],
+        "503": ["record_failed", "record_and_undo_failed"],
+    },
+    ("post", "/api/rules"): {
+        "409": ["title_exists"],
+        "400": ["folder_url", "title", "policy", "invalid_values"],
+        "503": ["record_failed", "record_and_undo_failed"],
+    },
+    ("put", "/api/rules/{uid}"): {
+        "409": ["changed"],
+        "400": ["unknown_field", "would_be_v2", "message", "policy"],
+        "404": ["rule_deleted"],
+        "502": ["save_failed"],
+        "503": ["saved_not_shown"],
+    },
+    ("delete", "/api/rules/{uid}"): {
+        "409": ["migration_running"],
+        "404": ["rule_deleted"],
+        "502": ["delete_failed"],
+    },
+}
+
+
+@pytest.mark.parametrize(("route", "codes"), STAGE4_CODES.items(), ids=str)
+def test_stage4_routes_list_their_error_codes(
+    schema: dict[str, Any], route: tuple[str, str], codes: dict[str, list[str]]
+) -> None:
+    method, path = route
+    for status, names in codes.items():
+        description = schema["paths"][path][method]["responses"][status]["description"]
+        for name in names:
+            assert f"`{name}`" in description, (route, status, name)
+
+
+@pytest.mark.parametrize(("route", "models"), STAGE4_ROUTES.items(), ids=str)
+def test_stage4_routes_name_their_models(
+    schema: dict[str, Any], route: tuple[str, str], models: tuple[str | None, str]
+) -> None:
+    method, path = route
+    body, answer = models
+    operation = schema["paths"][path][method]
+    ok = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert ok == {"$ref": f"#/components/schemas/{answer}"}
+    if body is not None:
+        sent = operation["requestBody"]["content"]["application/json"]["schema"]
+        assert sent == {"$ref": f"#/components/schemas/{body}"}
+
+
 @pytest.mark.parametrize(
     ("method", "path"), [route for route in PLANNED if route not in OPEN], ids=str
 )
@@ -318,23 +416,32 @@ def test_stub_answers_501(logged_in: TestClient) -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "built"), [("/api/rules/{uid}", True), ("/api/folders/{uid}/rules", False)]
+    "path", ["/api/rules/{uid}", "/api/folders/{uid}/rules", "/api/rules/{uid}/form"]
 )
-def test_rules_read_names_team(
-    schema: dict[str, Any], logged_in: TestClient, path: str, built: bool
-) -> None:
+def test_rules_read_names_team(schema: dict[str, Any], logged_in: TestClient, path: str) -> None:
+    # The answers are tested in tests/integration/test_rule_page.py and test_action_reads.py.
     parameters = schema["paths"][path]["get"]["parameters"]
     team = next(p for p in parameters if p["name"] == "team")
     assert (team["in"], team["required"]) == ("query", True)
 
-    url = path.replace("{uid}", "r1")
-    response = logged_in.get(url)
+    response = logged_in.get(path.replace("{uid}", "r1"))
     assert (response.status_code, response.json()["fields"]) == (
         422,
         {"query.team": "Field required"},
     )
-    if not built:  # the rule page's answers are tested in tests/integration/test_rule_page.py
-        assert logged_in.get(url, params={"team": "t1"}).status_code == 501
+
+
+def test_folder_rules_counts_the_lanes(schema: dict[str, Any]) -> None:
+    folder_rules = schema["components"]["schemas"]["FolderRules"]
+    assert set(folder_rules["properties"]) == set(folder_rules["required"])
+    assert set(folder_rules["properties"]) == {
+        "folder",
+        "v1",
+        "v2",
+        "as_of",
+        "v1_left",
+        "v1_migrated",
+    }
 
 
 @pytest.mark.parametrize(

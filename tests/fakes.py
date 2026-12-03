@@ -9,9 +9,10 @@ import copy
 import dataclasses
 import secrets
 from collections.abc import Callable, Collection, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from icecream.config import Settings
+from icecream.errors import RegistryUnavailableError
 from icecream.registry.store import SOURCE, MigrationRow
 from icecream.session.store import (
     SESSION_ID_BYTES,
@@ -20,6 +21,9 @@ from icecream.session.store import (
     hash_session_id,
 )
 from icecream.sql import utc_naive
+
+# The width of the uid columns of `rule_migrations` (admin's migration 026).
+UID_WIDTH = 64
 
 
 class MemorySessionStore(SessionLifetime):
@@ -105,6 +109,10 @@ class MemoryRegistry:
         migrated_by: str | None,
         team_id: str | None = None,
     ) -> int:
+        # As SQL Server refuses a uid that doesn't fit its column, so a test of a failed insert
+        # runs the same on the fake.
+        if any(len(uid) > UID_WIDTH for uid in (original_uid, created_uid, folder_uid) if uid):
+            raise RegistryUnavailableError
         row = MigrationRow(
             id=self._next_id,
             original_uid=original_uid,
@@ -136,31 +144,36 @@ class MemoryRegistry:
         migrated_by: str | None,
         team_id: str | None = None,
     ) -> int | None:
-        return self.insert_migration(
-            original_uid=original_uid,
-            original_title=original_title,
-            created_uid=created_uid,
-            created_title=created_title,
-            folder_uid=folder_uid,
-            deleted_original=deleted_original,
-            created_via=created_via,
-            migrated_by=migrated_by,
-            team_id=team_id,
-        )
+        # As SqlRegistry: a write outside a transaction that fails is None, never an error.
+        try:
+            return self.insert_migration(
+                original_uid=original_uid,
+                original_title=original_title,
+                created_uid=created_uid,
+                created_title=created_title,
+                folder_uid=folder_uid,
+                deleted_original=deleted_original,
+                created_via=created_via,
+                migrated_by=migrated_by,
+                team_id=team_id,
+            )
+        except RegistryUnavailableError:
+            return None
 
     def record_view_delete(
         self, uid: str, title: str, folder_uid: str | None, deleted_by: str | None
     ) -> None:
-        self.insert_migration(
-            original_uid=None,
-            original_title=None,
-            created_uid=uid,
-            created_title=title,
-            folder_uid=folder_uid,
-            deleted_original=True,
-            created_via="view-delete",
-            migrated_by=deleted_by,
-        )
+        with suppress(RegistryUnavailableError):
+            self.insert_migration(
+                original_uid=None,
+                original_title=None,
+                created_uid=uid,
+                created_title=title,
+                folder_uid=folder_uid,
+                deleted_original=True,
+                created_via="view-delete",
+                migrated_by=deleted_by,
+            )
 
     def mark_original_deleted(self, row_id: int) -> None:
         self._rows = [

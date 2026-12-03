@@ -43,7 +43,7 @@ type Phase = Literal["no_data", "phase_0", "phase_1", "phase_2", "done"]
 
 
 class ErrorBody(BaseModel):
-    """The one error body of every route. `fields` names the invalid fields of a 422.
+    """The one error body of every route. `fields` names the invalid fields of a 400 or 422.
 
     Codes: `bad_request` (400: a body or value the route refuses), `unauthorized` (401),
     `forbidden` (403: another origin, or no permission), `not_found` (404),
@@ -208,9 +208,13 @@ class RulePage(BaseModel):
 
 class FolderRules(BaseModel):
     folder: FolderRef
-    v1: list[RuleRow]
-    v2: list[RuleRow]
+    v1: list[RuleRow] = Field(
+        description="Not migrated first (Ready to migrate, Review, Fix the noise, Delete), then the migrated."
+    )
+    v2: list[RuleRow] = Field(description="By state, then title.")
     as_of: datetime
+    v1_left: int = Field(description="The v1 rules not migrated.")
+    v1_migrated: int
 
 
 class ResolveIn(BaseModel):
@@ -388,3 +392,85 @@ class AlertPage(BaseModel):
 class TabCounts(BaseModel):
     to_fix: int
     rules: int
+
+
+class RuleForm(BaseModel):
+    rule: RuleRow
+    folder: FolderRef
+    values: dict[str, str | None] = Field(
+        description="Each field of the standard: the rule's value, or None when it has none."
+    )
+    carried: list[str] = Field(description="The names of the fields that keep the rule's value.")
+    updated: str = Field(description="The rule's `updated` in Grafana: sent back with the action.")
+    alerts: list[AlertRef] = Field(description="The rule's alerts of the week.")
+    policy: str | None = Field(
+        description="A v2 rule's own policy; for a v1 rule the team's first, preselected for "
+        "Migrate."
+    )
+
+
+class MigrateIn(BaseModel):
+    team: str
+    values: dict[str, str]
+    policy: str
+    folder_url: str | None = Field(
+        default=None, description="The copy's folder. None is the original's folder."
+    )
+    delete_original: bool = False
+    updated: str = Field(description="The `updated` of the form the values came from.")
+
+
+class Migrated(BaseModel):
+    # `copy` would shadow a BaseModel method; it is the name on the wire.
+    model_config = ConfigDict(populate_by_name=True)
+
+    copy_: RuleRef = Field(alias="copy")
+    copy_url: str
+    folder: FolderRef
+    original_deleted: bool
+    warning: str | None = Field(
+        description="What went wrong after the copy was made, for example that the original "
+        "was not deleted."
+    )
+
+
+class CreateIn(BaseModel):
+    team: str
+    folder_url: str | None = None
+    title: str | None = None
+    values: dict[str, str]
+    policy: str | None = None
+
+
+class Created(BaseModel):
+    rule: RuleRef
+    url: str
+    folder: FolderRef
+
+
+class EditIn(BaseModel):
+    team: str
+    values: dict[str, str]
+    policy: str | None = Field(default=None, description="v2 only; ignored for a v1 rule.")
+    updated: str = Field(description="The `updated` of the form the values came from.")
+
+
+class Saved(BaseModel):
+    rule: RuleRow
+    state: State
+    previous: State
+    updated: str | None = Field(
+        description="The rule's `updated` in Grafana now: send it with the next save of the open "
+        "form. None when Grafana's answer did not say; load the form again."
+    )
+
+
+class Deleted(BaseModel):
+    deleted: RuleRef
+    folder: FolderRef
+    alerts: int = Field(description="The rule's alerts of the latest week; they now say deleted.")
+    reopened_original: RuleRef | None = Field(
+        description="The original that is migratable again, when a copy was deleted. None for a "
+        "rule that is no live copy, and for a copy whose original is already deleted (it reopens "
+        "nothing)."
+    )

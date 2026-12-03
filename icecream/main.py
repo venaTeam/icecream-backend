@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 
 from icecream import health
+from icecream.audit import RuleChanges
 from icecream.compliance.client import COMPLIANCE_TIMEOUT, ComplianceClient
 from icecream.config import ADMIN_TOKEN_REQUIRED, Settings
 from icecream.cors import CorsMiddleware, OriginCheckMiddleware
@@ -112,6 +113,7 @@ def create_app(
         settings=settings,
         pool=sql_pool,
         registry=registry,
+        rule_changes=RuleChanges(sql_pool, clock),
         teams=TeamStore(sql_pool, settings.grafana_url, clock),
         weekly=WeeklyReader(sql_pool),
         sessions=sessions,

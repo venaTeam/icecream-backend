@@ -17,6 +17,8 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from icecream.actions.payloads import build_cloned_rule, build_skeleton_rule
+from icecream.actions.reads import copy_exists
 from icecream.aio import gather_limited
 from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
 from icecream.errors import (
@@ -26,7 +28,6 @@ from icecream.errors import (
     error_response,
     grafana_error,
 )
-from icecream.grafana.client import GrafanaClient
 from icecream.grafana.errors import FolderNotFoundError, RuleNotFoundError, failure
 from icecream.permissions import FolderPermission, check_folder_permission
 from icecream.registry.flags import RegistryRule, compute_migrated_flags, seed_folder
@@ -107,15 +108,6 @@ async def _allowed(
     return await check_folder_permission(services.admin, folder_uid, caller, level)
 
 
-async def _copy_exists(admin: GrafanaClient, uid: str) -> bool:
-    """Only a 404 means the copy is gone; other failures propagate."""
-    try:
-        await admin.get_rule(uid)
-    except RuleNotFoundError:
-        return False
-    return True
-
-
 @router.post("/load")
 async def load_rule(request: Request, caller: CallerDep, services: ServicesDep) -> JSONResponse:
     body = await parse_body(request, LoadBody, "rule_url is required.")
@@ -145,7 +137,7 @@ async def load_rule(request: Request, caller: CallerDep, services: ServicesDep) 
             )
             if previous is not None and previous.created_uid:
                 try:
-                    if await _copy_exists(services.admin, previous.created_uid):
+                    if await copy_exists(services.admin, previous.created_uid):
                         data["migrated"] = True
                 except Exception as exc:
                     log.warning(
@@ -231,7 +223,7 @@ async def _list_entry(
     previous = await run_in_threadpool(services.registry.latest_migration_for_original, uid)
     if previous is not None and previous.created_uid:
         try:
-            copy_exists = await _copy_exists(services.admin, previous.created_uid)
+            migrated = await copy_exists(services.admin, previous.created_uid)
         except Exception as exc:
             # As in /load: list the rule; the clone's own check still blocks a duplicate.
             log.warning(
@@ -239,8 +231,8 @@ async def _list_entry(
                 previous.created_uid,
                 failure(exc),
             )
-            copy_exists = False
-        if copy_exists:
+            migrated = False
+        if migrated:
             return skipped("migrated", "Already migrated by this tool.")
     return True, {
         "uid": uid,
@@ -436,52 +428,6 @@ async def update_rule_view(
         return _rule_error(exc, "view-update")
 
 
-def build_cloned_rule(
-    original: dict[str, Any],
-    labels: dict[str, str],
-    annotations: dict[str, str],
-    folder_uid: str | None,
-) -> dict[str, Any]:
-    new_title = f"{original.get('title') or 'Alert rule'}-v2"
-    # Labels come only from the form (the standard fields); annotations are merged
-    # so an existing message or summary is kept unless overridden.
-    merged_annotations = {**(original.get("annotations") or {}), **annotations}
-    # Without its identifiers Grafana treats the rule as new.
-    rule = {
-        key: value
-        for key, value in original.items()
-        if key not in ("uid", "id", "updated", "updatedBy", "provenance")
-    }
-    if folder_uid:
-        rule["folderUID"] = folder_uid
-    return {**rule, "title": new_title, "labels": labels, "annotations": merged_annotations}
-
-
-def build_skeleton_rule(
-    folder_uid: str, title: str, labels: dict[str, str], annotations: dict[str, str]
-) -> dict[str, Any]:
-    return {
-        "title": title,
-        "folderUID": folder_uid,
-        "ruleGroup": "default",
-        "condition": "A",
-        "data": [
-            {
-                "refId": "A",
-                "queryType": "",
-                "relativeTimeRange": {"from": 300, "to": 0},
-                "datasourceUid": "__expr__",
-                "model": {"type": "math", "expression": "vector(0) == 1", "refId": "A"},
-            }
-        ],
-        "noDataState": "NoData",
-        "execErrState": "Alerting",
-        "for": "0",
-        "labels": labels,
-        "annotations": annotations,
-    }
-
-
 async def _perform_clone(
     services: Services, caller: Caller, uid: str, body: CloneBody, *, delete_original: bool
 ) -> tuple[dict[str, Any], int | None]:
@@ -501,7 +447,7 @@ async def _perform_clone(
     previous = await run_in_threadpool(services.registry.latest_migration_for_original, uid)
     if previous is not None and previous.created_uid:
         try:
-            exists = await _copy_exists(admin, previous.created_uid)
+            exists = await copy_exists(admin, previous.created_uid)
         except Exception as exc:
             log.warning(
                 "[clone] copy-exists check for %s failed — blocking re-clone to stay safe: %s",

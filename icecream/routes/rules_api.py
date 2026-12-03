@@ -11,8 +11,26 @@ from datetime import date
 from fastapi import APIRouter, Depends
 from starlette.concurrency import run_in_threadpool
 
-from icecream.contract import errors, not_built
-from icecream.contract.models import FolderRules, Resolved, ResolveIn, RulePage
+from icecream.actions import reads
+from icecream.actions.create import create_rule as create_new_rule
+from icecream.actions.delete import delete_rule as remove_rule
+from icecream.actions.edit import edit_rule as save_rule
+from icecream.actions.migrate import migrate as migrate_rule
+from icecream.contract import errors
+from icecream.contract.models import (
+    Created,
+    CreateIn,
+    Deleted,
+    EditIn,
+    FolderRules,
+    Migrated,
+    MigrateIn,
+    Resolved,
+    ResolveIn,
+    RuleForm,
+    RulePage,
+    Saved,
+)
 from icecream.deps import CallerDep, ServicesDep, require_session
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
@@ -22,6 +40,51 @@ from icecream.teams import TEAM_NOT_FOUND
 from icecream.weekly import AlertRecord, Week, WeeklyReader
 
 router = APIRouter(dependencies=[Depends(require_session)])
+
+# The `error` codes of each action's answers (ErrorBody.error), by status, for the frontend.
+_DB = "`database_unavailable`, `schema_missing`"
+_GRAFANA = "`grafana_unavailable`, `grafana_admin_error`, `compliance_error`"
+_TEAM = "`not_found` (an unknown team)"
+MIGRATE_CODES = {
+    400: "`missing_fields`, `invalid_values`, `policy`, `folder_url`; all but the first come with "
+    "`fields`.",
+    403: "`folder_access`: no View on the rule's folder (Edit when the original is deleted), or no "
+    "Edit on the destination.",
+    404: f"{_TEAM}, or a destination folder Grafana no longer has.",
+    409: "`changed` (the rule changed since the form was loaded: offer to load it again), "
+    "`already_migrated`, `unavailable` (the rule is gone or is not v1), `title_exists` (the "
+    "destination has a rule of that title), `migration_running` (the rule is being migrated).",
+    502: f"{_GRAFANA}, `create_failed` (nothing was made), `create_and_undo_failed` (the copy "
+    "may exist in Grafana).",
+    503: f"{_DB}, `record_failed` (the copy was removed again), `record_and_undo_failed` (the copy "
+    "exists in Grafana, unrecorded).",
+}
+CREATE_CODES = {
+    400: "`folder_url`, `title`, `policy`, `invalid_values` (each with `fields`), `missing_fields`.",
+    403: "`folder_access`: no Edit on the folder.",
+    404: f"{_TEAM}, or a folder Grafana no longer has.",
+    409: "`title_exists`: the folder has a rule of that title.",
+    502: f"{_GRAFANA}, `create_failed` (nothing was made), `create_and_undo_failed` (the rule may "
+    "exist in Grafana).",
+    503: f"{_DB}, `record_failed` (the rule was removed again), `record_and_undo_failed` (the rule "
+    "exists in Grafana, unrecorded).",
+}
+EDIT_CODES = {
+    400: "`unknown_field`, `message`, `policy`, `invalid_values` (each with `fields`), "
+    "`missing_fields`, `would_be_v2`.",
+    403: "`folder_access`: no Edit on the rule's folder.",
+    404: f"{_TEAM}, `rule_deleted`.",
+    409: "`changed`: the rule changed in Grafana since the form was loaded; offer to load it again.",
+    502: f"{_GRAFANA}, `save_failed` (the save was not confirmed: load the rule again).",
+    503: f"{_DB}, `saved_not_shown` (saved in Grafana: load the rule again).",
+}
+DELETE_CODES = {
+    403: "`folder_access`: no Edit on the rule's folder.",
+    404: f"{_TEAM}, `rule_deleted`.",
+    409: "`migration_running`: the rule is being migrated.",
+    502: "`grafana_unavailable`, `grafana_admin_error`, `delete_failed` (nothing changed).",
+    503: _DB + ".",
+}
 
 
 async def _alerts_of(weekly: WeeklyReader, chosen: Week | None, uid: str) -> list[AlertRecord]:
@@ -47,36 +110,45 @@ async def rule_page(
     return build_page(rules, uid, chosen, alerts, snapshot, viewable)
 
 
-@router.post("/api/rules/resolve", responses=errors(400, 404, 501))
-async def resolve(body: ResolveIn) -> Resolved:
-    not_built()
+@router.post("/api/rules/resolve", responses=errors(400, 404, 409))
+async def resolve(body: ResolveIn, caller: CallerDep, services: ServicesDep) -> Resolved:
+    """What a pasted rule URL, UID or folder URL names (MG-2, ED-1)."""
+    return await reads.resolve(services, caller, body.url)
 
 
-@router.get("/api/folders/{uid}/rules", responses=errors(404, 501))
-async def folder_rules(uid: str, team: str) -> FolderRules:
-    not_built()
+@router.get("/api/folders/{uid}/rules", responses=errors(404))
+async def folder_rules(
+    uid: str, team: str, caller: CallerDep, services: ServicesDep
+) -> FolderRules:
+    """One folder's v1 and v2 rules with the team's states (MG-9)."""
+    return await reads.folder_rules(services, caller, team, uid)
 
 
-@router.get("/api/rules/{uid}/form", responses=errors(404, 501))
-async def rule_form(uid: str, team: str) -> None:
-    not_built()
+@router.get("/api/rules/{uid}/form", responses=errors(404))
+async def rule_form(uid: str, team: str, caller: CallerDep, services: ServicesDep) -> RuleForm:
+    """The values a rule's form starts from, and the alerts of its week (MG-4 to MG-6, ED-2)."""
+    return await reads.rule_form(services, caller, team, uid)
 
 
-@router.post("/api/rules/{uid}/migrate", responses=errors(400, 404, 409, 501))
-async def migrate(uid: str) -> None:
-    not_built()
+@router.post("/api/rules/{uid}/migrate", responses=errors(400, 404, 409, codes=MIGRATE_CODES))
+async def migrate(uid: str, body: MigrateIn, caller: CallerDep, services: ServicesDep) -> Migrated:
+    """Copy a v1 rule as its v2 rule, once, after every check (GR-1 to GR-6)."""
+    return await migrate_rule(services, caller, uid, body)
 
 
-@router.post("/api/rules", responses=errors(400, 409, 501))
-async def create_rule() -> None:
-    not_built()
+@router.post("/api/rules", responses=errors(400, 404, 409, codes=CREATE_CODES))
+async def create_rule(body: CreateIn, caller: CallerDep, services: ServicesDep) -> Created:
+    """Make a new v2 rule in a folder the caller may Edit, after every check (NW-1)."""
+    return await create_new_rule(services, caller, body)
 
 
-@router.put("/api/rules/{uid}", responses=errors(400, 404, 409, 501))
-async def edit_rule(uid: str) -> None:
-    not_built()
+@router.put("/api/rules/{uid}", responses=errors(400, 404, 409, codes=EDIT_CODES))
+async def edit_rule(uid: str, body: EditIn, caller: CallerDep, services: ServicesDep) -> Saved:
+    """Save a rule's edit, v1 or v2, after every check (ED-2, ED-3, GR-6)."""
+    return await save_rule(services, caller, uid, body)
 
 
-@router.delete("/api/rules/{uid}", responses=errors(404, 409, 501))
-async def delete_rule(uid: str, team: str) -> None:
-    not_built()
+@router.delete("/api/rules/{uid}", responses=errors(404, 409, codes=DELETE_CODES))
+async def delete_rule(uid: str, team: str, caller: CallerDep, services: ServicesDep) -> Deleted:
+    """Delete a rule in Grafana after the confirmation the screen asked, with its audit (ED-7)."""
+    return await remove_rule(services, caller, uid, team)

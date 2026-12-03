@@ -1820,6 +1820,7 @@
       },
       "put": {
         "summary": "Edit Rule",
+        "description": "Save a rule's edit, v1 or v2, after every check (ED-2, ED-3, GR-6).",
         "operationId": "edit_rule_api_rules__uid__put",
         "parameters": [
           {
@@ -1832,24 +1833,36 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditIn"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Saved"
+                }
               }
             }
           },
           "400": {
+            "description": "`unknown_field`, `message`, `policy`, `invalid_values` (each with `fields`), `missing_fields`, `would_be_v2`.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Bad Request"
+            }
           },
           "401": {
             "content": {
@@ -1862,34 +1875,34 @@
             "description": "Unauthorized"
           },
           "403": {
+            "description": "`folder_access`: no Edit on the rule's folder.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Forbidden"
+            }
           },
           "404": {
+            "description": "`not_found` (an unknown team), `rule_deleted`.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Not Found"
+            }
           },
           "409": {
+            "description": "`changed`: the rule changed in Grafana since the form was loaded; offer to load it again.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Conflict"
+            }
           },
           "422": {
             "description": "Unprocessable Entity",
@@ -1901,40 +1914,31 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "502": {
+            "description": "`grafana_unavailable`, `grafana_admin_error`, `compliance_error`, `save_failed` (the save was not confirmed: load the rule again).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Bad Gateway"
+            }
           },
           "503": {
+            "description": "`database_unavailable`, `schema_missing`, `saved_not_shown` (saved in Grafana: load the rule again).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Service Unavailable"
+            }
           }
         }
       },
       "delete": {
         "summary": "Delete Rule",
+        "description": "Delete a rule in Grafana after the confirmation the screen asked, with its audit (ED-7).",
         "operationId": "delete_rule_api_rules__uid__delete",
         "parameters": [
           {
@@ -1961,7 +1965,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
               }
             }
           },
@@ -1976,34 +1982,34 @@
             "description": "Unauthorized"
           },
           "403": {
+            "description": "`folder_access`: no Edit on the rule's folder.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Forbidden"
+            }
           },
           "404": {
+            "description": "`not_found` (an unknown team), `rule_deleted`.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Not Found"
+            }
           },
           "409": {
+            "description": "`migration_running`: the rule is being migrated.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Conflict"
+            }
           },
           "422": {
             "description": "Unprocessable Entity",
@@ -2015,35 +2021,25 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "502": {
+            "description": "`grafana_unavailable`, `grafana_admin_error`, `delete_failed` (nothing changed).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Bad Gateway"
+            }
           },
           "503": {
+            "description": "`database_unavailable`, `schema_missing`.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Service Unavailable"
+            }
           }
         }
       }
@@ -2051,6 +2047,7 @@
     "/api/rules/resolve": {
       "post": {
         "summary": "Resolve",
+        "description": "What a pasted rule URL, UID or folder URL names (MG-2, ED-1).",
         "operationId": "resolve_api_rules_resolve_post",
         "requestBody": {
           "content": {
@@ -2113,8 +2110,8 @@
               }
             }
           },
-          "422": {
-            "description": "Unprocessable Entity",
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -2123,8 +2120,8 @@
               }
             }
           },
-          "501": {
-            "description": "Not Implemented",
+          "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
@@ -2159,6 +2156,7 @@
     "/api/folders/{uid}/rules": {
       "get": {
         "summary": "Folder Rules",
+        "description": "One folder's v1 and v2 rules with the team's states (MG-9).",
         "operationId": "folder_rules_api_folders__uid__rules_get",
         "parameters": [
           {
@@ -2231,16 +2229,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "502": {
             "content": {
               "application/json": {
@@ -2267,6 +2255,7 @@
     "/api/rules/{uid}/form": {
       "get": {
         "summary": "Rule Form",
+        "description": "The values a rule's form starts from, and the alerts of its week (MG-4 to MG-6, ED-2).",
         "operationId": "rule_form_api_rules__uid__form_get",
         "parameters": [
           {
@@ -2293,7 +2282,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/RuleForm"
+                }
               }
             }
           },
@@ -2336,16 +2327,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {
@@ -2373,6 +2354,7 @@
     "/api/rules/{uid}/migrate": {
       "post": {
         "summary": "Migrate",
+        "description": "Copy a v1 rule as its v2 rule, once, after every check (GR-1 to GR-6).",
         "operationId": "migrate_api_rules__uid__migrate_post",
         "parameters": [
           {
@@ -2385,24 +2367,36 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrateIn"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Migrated"
+                }
               }
             }
           },
           "400": {
+            "description": "`missing_fields`, `invalid_values`, `policy`, `folder_url`; all but the first come with `fields`.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Bad Request"
+            }
           },
           "401": {
             "content": {
@@ -2415,34 +2409,34 @@
             "description": "Unauthorized"
           },
           "403": {
+            "description": "`folder_access`: no View on the rule's folder (Edit when the original is deleted), or no Edit on the destination.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Forbidden"
+            }
           },
           "404": {
+            "description": "`not_found` (an unknown team), or a destination folder Grafana no longer has.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Not Found"
+            }
           },
           "409": {
+            "description": "`changed` (the rule changed since the form was loaded: offer to load it again), `already_migrated`, `unavailable` (the rule is gone or is not v1), `title_exists` (the destination has a rule of that title), `migration_running` (the rule is being migrated).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Conflict"
+            }
           },
           "422": {
             "description": "Unprocessable Entity",
@@ -2454,35 +2448,25 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "502": {
+            "description": "`grafana_unavailable`, `grafana_admin_error`, `compliance_error`, `create_failed` (nothing was made), `create_and_undo_failed` (the copy may exist in Grafana).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Bad Gateway"
+            }
           },
           "503": {
+            "description": "`database_unavailable`, `schema_missing`, `record_failed` (the copy was removed again), `record_and_undo_failed` (the copy exists in Grafana, unrecorded).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Service Unavailable"
+            }
           }
         }
       }
@@ -2490,18 +2474,31 @@
     "/api/rules": {
       "post": {
         "summary": "Create Rule",
+        "description": "Make a new v2 rule in a folder the caller may Edit, after every check (NW-1).",
         "operationId": "create_rule_api_rules_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateIn"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
               }
             }
           },
           "400": {
-            "description": "Bad Request",
+            "description": "`folder_url`, `title`, `policy`, `invalid_values` (each with `fields`), `missing_fields`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2521,7 +2518,17 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "`folder_access`: no Edit on the folder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` (an unknown team), or a folder Grafana no longer has.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2531,7 +2538,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "`title_exists`: the folder has a rule of that title.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2550,18 +2557,8 @@
               }
             }
           },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "502": {
-            "description": "Bad Gateway",
+            "description": "`grafana_unavailable`, `grafana_admin_error`, `compliance_error`, `create_failed` (nothing was made), `create_and_undo_failed` (the rule may exist in Grafana).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2571,7 +2568,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "`database_unavailable`, `schema_missing`, `record_failed` (the rule was removed again), `record_and_undo_failed` (the rule exists in Grafana, unrecorded).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3267,6 +3264,154 @@
           "not_checked"
         ]
       },
+      "CreateIn": {
+        "properties": {
+          "team": {
+            "type": "string",
+            "title": "Team"
+          },
+          "folder_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Url"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "team",
+          "values"
+        ],
+        "title": "CreateIn"
+      },
+      "Created": {
+        "properties": {
+          "rule": {
+            "$ref": "#/components/schemas/RuleRef"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "folder": {
+            "$ref": "#/components/schemas/FolderRef"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "url",
+          "folder"
+        ],
+        "title": "Created"
+      },
+      "Deleted": {
+        "properties": {
+          "deleted": {
+            "$ref": "#/components/schemas/RuleRef"
+          },
+          "folder": {
+            "$ref": "#/components/schemas/FolderRef"
+          },
+          "alerts": {
+            "type": "integer",
+            "title": "Alerts",
+            "description": "The rule's alerts of the latest week; they now say deleted."
+          },
+          "reopened_original": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The original that is migratable again, when a copy was deleted. None for a rule that is no live copy, and for a copy whose original is already deleted (it reopens nothing)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted",
+          "folder",
+          "alerts",
+          "reopened_original"
+        ],
+        "title": "Deleted"
+      },
+      "EditIn": {
+        "properties": {
+          "team": {
+            "type": "string",
+            "title": "Team"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy",
+            "description": "v2 only; ignored for a v1 rule."
+          },
+          "updated": {
+            "type": "string",
+            "title": "Updated",
+            "description": "The `updated` of the form the values came from."
+          }
+        },
+        "type": "object",
+        "required": [
+          "team",
+          "values",
+          "updated"
+        ],
+        "title": "EditIn"
+      },
       "ErrorBody": {
         "properties": {
           "error": {
@@ -3298,7 +3443,7 @@
           "message"
         ],
         "title": "ErrorBody",
-        "description": "The one error body of every route. `fields` names the invalid fields of a 422.\n\nCodes: `bad_request` (400: a body or value the route refuses), `unauthorized` (401),\n`forbidden` (403: another origin, or no permission), `not_found` (404),\n`method_not_allowed` (405), `already_migrated` (409), `too_large` (413),\n`invalid_request` (422, with `fields`), `internal` (500), `session_error` (500),\n`not_implemented` (501: the route is not built yet), `grafana_error` (Grafana refused or\nfailed: 400, 403 or 502), `grafana_admin_error` (502: Grafana refused the service account),\n`compliance_error` (the compliance service refused or failed: its 4xx, or 502),\n`request_failed` (502: an action failed for another reason), `schema_missing` (503: the\ndatabase is not ready), `database_unavailable` (503: the database can't be reached),\n`grafana_unavailable` (502: Grafana can't be reached and no earlier list is kept),\n`http_error` (any other status). A route adds its own codes."
+        "description": "The one error body of every route. `fields` names the invalid fields of a 400 or 422.\n\nCodes: `bad_request` (400: a body or value the route refuses), `unauthorized` (401),\n`forbidden` (403: another origin, or no permission), `not_found` (404),\n`method_not_allowed` (405), `already_migrated` (409), `too_large` (413),\n`invalid_request` (422, with `fields`), `internal` (500), `session_error` (500),\n`not_implemented` (501: the route is not built yet), `grafana_error` (Grafana refused or\nfailed: 400, 403 or 502), `grafana_admin_error` (502: Grafana refused the service account),\n`compliance_error` (the compliance service refused or failed: its 4xx, or 502),\n`request_failed` (502: an action failed for another reason), `schema_missing` (503: the\ndatabase is not ready), `database_unavailable` (503: the database can't be reached),\n`grafana_unavailable` (502: Grafana can't be reached and no earlier list is kept),\n`http_error` (any other status). A route adds its own codes."
       },
       "FieldValue": {
         "properties": {
@@ -3358,19 +3503,30 @@
               "$ref": "#/components/schemas/RuleRow"
             },
             "type": "array",
-            "title": "V1"
+            "title": "V1",
+            "description": "Not migrated first (Ready to migrate, Review, Fix the noise, Delete), then the migrated."
           },
           "v2": {
             "items": {
               "$ref": "#/components/schemas/RuleRow"
             },
             "type": "array",
-            "title": "V2"
+            "title": "V2",
+            "description": "By state, then title."
           },
           "as_of": {
             "type": "string",
             "format": "date-time",
             "title": "As Of"
+          },
+          "v1_left": {
+            "type": "integer",
+            "title": "V1 Left",
+            "description": "The v1 rules not migrated."
+          },
+          "v1_migrated": {
+            "type": "integer",
+            "title": "V1 Migrated"
           }
         },
         "type": "object",
@@ -3378,7 +3534,9 @@
           "folder",
           "v1",
           "v2",
-          "as_of"
+          "as_of",
+          "v1_left",
+          "v1_migrated"
         ],
         "title": "FolderRules"
       },
@@ -3562,6 +3720,94 @@
           "login"
         ],
         "title": "Me"
+      },
+      "MigrateIn": {
+        "properties": {
+          "team": {
+            "type": "string",
+            "title": "Team"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "policy": {
+            "type": "string",
+            "title": "Policy"
+          },
+          "folder_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Url",
+            "description": "The copy's folder. None is the original's folder."
+          },
+          "delete_original": {
+            "type": "boolean",
+            "title": "Delete Original",
+            "default": false
+          },
+          "updated": {
+            "type": "string",
+            "title": "Updated",
+            "description": "The `updated` of the form the values came from."
+          }
+        },
+        "type": "object",
+        "required": [
+          "team",
+          "values",
+          "policy",
+          "updated"
+        ],
+        "title": "MigrateIn"
+      },
+      "Migrated": {
+        "properties": {
+          "copy": {
+            "$ref": "#/components/schemas/RuleRef"
+          },
+          "copy_url": {
+            "type": "string",
+            "title": "Copy Url"
+          },
+          "folder": {
+            "$ref": "#/components/schemas/FolderRef"
+          },
+          "original_deleted": {
+            "type": "boolean",
+            "title": "Original Deleted"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning",
+            "description": "What went wrong after the copy was made, for example that the original was not deleted."
+          }
+        },
+        "type": "object",
+        "required": [
+          "copy",
+          "copy_url",
+          "folder",
+          "original_deleted",
+          "warning"
+        ],
+        "title": "Migrated"
       },
       "MigrationInfo": {
         "properties": {
@@ -4029,6 +4275,75 @@
         ],
         "title": "RuleAlert"
       },
+      "RuleForm": {
+        "properties": {
+          "rule": {
+            "$ref": "#/components/schemas/RuleRow"
+          },
+          "folder": {
+            "$ref": "#/components/schemas/FolderRef"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Values",
+            "description": "Each field of the standard: the rule's value, or None when it has none."
+          },
+          "carried": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Carried",
+            "description": "The names of the fields that keep the rule's value."
+          },
+          "updated": {
+            "type": "string",
+            "title": "Updated",
+            "description": "The rule's `updated` in Grafana: sent back with the action."
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AlertRef"
+            },
+            "type": "array",
+            "title": "Alerts",
+            "description": "The rule's alerts of the week."
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy",
+            "description": "A v2 rule's own policy; for a v1 rule the team's first, preselected for Migrate."
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "folder",
+          "values",
+          "carried",
+          "updated",
+          "alerts",
+          "policy"
+        ],
+        "title": "RuleForm"
+      },
       "RulePage": {
         "properties": {
           "rule": {
@@ -4246,6 +4561,39 @@
           "rule_count"
         ],
         "title": "RulesPage"
+      },
+      "Saved": {
+        "properties": {
+          "rule": {
+            "$ref": "#/components/schemas/RuleRow"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/State"
+          },
+          "updated": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated",
+            "description": "The rule's `updated` in Grafana now: send it with the next save of the open form. None when Grafana's answer did not say; load the form again."
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "state",
+          "previous",
+          "updated"
+        ],
+        "title": "Saved"
       },
       "SchemaVersion": {
         "type": "string",

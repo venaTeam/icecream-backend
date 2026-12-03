@@ -320,6 +320,52 @@ class RegistryContract:
         assert pairs(registry.migrations_for_folder(uid("f1"))) == [(uid("a"), uid("a1"))]
         assert registry.is_folder_seeded(uid("f1"))
 
+    def test_a_write_outside_a_transaction_that_fails_is_none(
+        self, registry: RegistryStore
+    ) -> None:
+        # The contract plan's rule, which the legacy routes keep: the old write never raises.
+        assert (
+            registry.record_migration(
+                original_uid=uid("a"),
+                original_title=None,
+                created_uid="c" * 70,  # does not fit the column
+                created_title="c1 title",
+                folder_uid=uid("f1"),
+                deleted_original=False,
+                created_via="clone",
+                migrated_by=None,
+            )
+            is None
+        )
+        assert registry.migrations_for_folder(uid("f1")) == []
+
+    def test_a_failed_insert_raises_and_leaves_nothing(self, registry: RegistryStore) -> None:
+        # What an action relies on (GR-5): through a transaction a failed insert is an error, not
+        # a None, and takes the rows written before it in the same transaction along.
+        record(registry, "a", "a1")
+        with pytest.raises(RegistryUnavailableError), registry.transaction() as tx:
+            tx.insert_migration(
+                original_uid=uid("b"),
+                original_title=None,
+                created_uid=uid("b1"),
+                created_title="b1 title",
+                folder_uid=uid("f1"),
+                deleted_original=False,
+                created_via="clone",
+                migrated_by=None,
+            )
+            tx.insert_migration(
+                original_uid=uid("c"),
+                original_title=None,
+                created_uid="c" * 70,  # does not fit the column
+                created_title="c1 title",
+                folder_uid=uid("f1"),
+                deleted_original=False,
+                created_via="clone",
+                migrated_by=None,
+            )
+        assert pairs(registry.migrations_for_folder(uid("f1"))) == [(uid("a"), uid("a1"))]
+
     def test_a_transaction_that_fails_leaves_nothing(self, registry: RegistryStore) -> None:
         with pytest.raises(RegistryUnavailableError), registry.transaction() as tx:
             tx.insert_migration(

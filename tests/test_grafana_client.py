@@ -167,3 +167,32 @@ class TestAdminToken:
         )
         for route in (permissions, rules):
             assert route.calls.last.request.headers["Authorization"] == f"Bearer {ADMIN_TOKEN}"
+
+
+@pytest.mark.parametrize(
+    ("answer", "title"),
+    [
+        (httpx.Response(200, json={"uid": "f", "title": "Checkout"}), "Checkout"),
+        (httpx.Response(404), None),
+    ],
+)
+def test_get_folder_is_its_title_or_none(answer: httpx.Response, title: str | None) -> None:
+    async def run() -> str | None:
+        async with httpx.AsyncClient() as http:
+            return await GrafanaClient(http, GRAFANA, token=ADMIN_TOKEN, admin=True).get_folder("f")
+
+    with respx.mock() as mock:
+        mock.get(f"{GRAFANA}/api/folders/f").mock(return_value=answer)
+        assert asyncio.run(run()) == title
+
+
+def test_get_folder_fails_on_anything_else() -> None:
+    async def run() -> None:
+        async with httpx.AsyncClient() as http:
+            await GrafanaClient(http, GRAFANA, token=ADMIN_TOKEN, admin=True).get_folder("f")
+
+    with respx.mock() as mock:
+        mock.get(f"{GRAFANA}/api/folders/f").respond(500, text=SECRET_BODY)
+        with pytest.raises(GrafanaAPIError) as raised:
+            asyncio.run(run())
+    assert SECRET_BODY not in str(raised.value)
