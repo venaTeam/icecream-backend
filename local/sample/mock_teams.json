@@ -1,0 +1,5610 @@
+{
+  "grafana": "https://grafana.example.com",
+  "folders": {
+    "ckt-api": "Checkout / API",
+    "ckt-db": "Checkout / Databases",
+    "ckt-workers": "Checkout / Workers",
+    "pay-core": "Payments / Core",
+    "batch": "Batch / Nightly",
+    "shared-infra": "Shared / Infrastructure",
+    "dp-ingest": "Data / Ingestion",
+    "dp-etl": "Data / ETL jobs",
+    "dp-wh": "Data / Warehouse",
+    "dp-stream": "Data / Streaming"
+  },
+  "policies": [
+    "Appchi - checkout",
+    "Appchi - cart",
+    "Appchi - payments",
+    "Appchi - batch",
+    "Appchi - search",
+    "Appchi - data",
+    "Appchi - identity",
+    "Appchi - notifications"
+  ],
+  "weeks": [
+    "Nov 16 to 22",
+    "Nov 9 to 15",
+    "Nov 2 to 8",
+    "Oct 26 to Nov 1",
+    "Oct 19 to 25",
+    "Oct 12 to 18"
+  ],
+  "teams": [
+    {
+      "id": "checkout",
+      "name": "Checkout Platform",
+      "phaseIdx": 1,
+      "v1ops": [
+        "checkout-team",
+        "CHECKOUT",
+        "cart_svc"
+      ],
+      "v2ops": [
+        "Appchi - checkout",
+        "Appchi - cart"
+      ],
+      "folders": [
+        "https://grafana.example.com/dashboards/f/ckt-api/checkout-api",
+        "https://grafana.example.com/dashboards/f/ckt-db/checkout-databases",
+        "https://grafana.example.com/dashboards/f/ckt-workers/checkout-workers"
+      ],
+      "history": [
+        {
+          "phase": 1,
+          "v1a": 13,
+          "v1c": 104,
+          "v1e": 1280,
+          "v2a": 1,
+          "v2c": 9,
+          "v2e": 9,
+          "rl": 6,
+          "v2ok": 1,
+          "mig": 1
+        },
+        {
+          "phase": 1,
+          "v1a": 13,
+          "v1c": 112,
+          "v1e": 1480,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 6,
+          "v2ok": 0,
+          "mig": 2
+        },
+        {
+          "phase": 0,
+          "v1a": 14,
+          "v1c": 121,
+          "v1e": 1610,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 6,
+          "v2ok": 0,
+          "mig": 1
+        },
+        {
+          "phase": 0,
+          "v1a": 15,
+          "v1c": 130,
+          "v1e": 2010,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 7,
+          "v2ok": 0,
+          "mig": 0
+        },
+        {
+          "phase": 0,
+          "v1a": 16,
+          "v1c": 141,
+          "v1e": 2240,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 7,
+          "v2ok": 0,
+          "mig": 0
+        }
+      ],
+      "rules": {
+        "lat": {
+          "id": "lat",
+          "uid": "ckt-lat-p99",
+          "title": "Checkout latency p99",
+          "folder": "ckt-api",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.service }}",
+            "severity": "warn",
+            "message": "High latency on {{ $labels.service }}",
+            "object": "api"
+          },
+          "fanout": "service"
+        },
+        "disk": {
+          "id": "disk",
+          "uid": "pg-disk-usage",
+          "title": "Postgres disk usage > 90%",
+          "folder": "ckt-db",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "payments-db",
+            "node_name": "{{ $labels.instance }}",
+            "severity": "critical",
+            "message": "Disk full on {{ $labels.instance }}",
+            "object": "postgres"
+          },
+          "fanout": "instance"
+        },
+        "queue": {
+          "id": "queue",
+          "uid": "settle-queue",
+          "title": "Settlement queue backlog",
+          "folder": "ckt-workers",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.queue }}",
+            "severity": "warning",
+            "message": "Queue backlog",
+            "environment": "production",
+            "object": "worker"
+          },
+          "fanout": "queue"
+        },
+        "nodemem": {
+          "id": "nodemem",
+          "uid": "node-mem-pressure",
+          "title": "Node memory pressure",
+          "folder": "shared-infra",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "warning",
+            "message": "Memory above 90% on {{ $labels.instance }}",
+            "object": "node"
+          },
+          "fanout": "instance"
+        },
+        "restarts": {
+          "id": "restarts",
+          "uid": "cart-restarts",
+          "title": "Cart service restarts",
+          "folder": "ckt-workers",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "cart",
+            "severity": "warning",
+            "message": "Cart service restarting",
+            "object": "k8s"
+          },
+          "fixedDemo": "passed"
+        },
+        "err": {
+          "id": "err",
+          "uid": "pay-err-rate",
+          "title": "Payment error rate",
+          "folder": "ckt-api",
+          "schema": "v1",
+          "migrated": true,
+          "obs": {
+            "application": "payments",
+            "severity": "critical",
+            "message": "Payment error rate above 2%",
+            "object": "api"
+          },
+          "migratedBy": "noa.cohen",
+          "migratedAt": "12 Nov 2026",
+          "migratedWeek": 1
+        },
+        "err-v2": {
+          "id": "err-v2",
+          "uid": "pay-err-rate-v2",
+          "title": "Payment error rate-v2",
+          "folder": "ckt-api",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "payments",
+            "severity": "critical",
+            "message": "Payment error rate above 2%",
+            "site": "tlv-1",
+            "environment": "production",
+            "operator": "Appchi - checkout"
+          },
+          "copyOf": "err"
+        },
+        "cpu": {
+          "id": "cpu",
+          "uid": "apigw-cpu",
+          "title": "API gateway CPU",
+          "folder": "ckt-api",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "gateway",
+            "application": "api-gw",
+            "severity": "critical",
+            "message": "CPU high on api-gw",
+            "site": "tlv-1",
+            "environment": "production",
+            "operator": "Appchi - checkout"
+          }
+        },
+        "q1": {
+          "id": "q1",
+          "uid": "checkout-5xx-ratio",
+          "title": "Checkout 5xx ratio",
+          "folder": "ckt-api",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "checkout",
+            "severity": "high",
+            "message": "Checkout 5xx ratio",
+            "object": "api"
+          }
+        },
+        "q2": {
+          "id": "q2",
+          "uid": "coupon-service-errors",
+          "title": "Coupon service errors",
+          "folder": "ckt-api",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "checkout",
+            "severity": "high",
+            "message": "Coupon service errors",
+            "object": "api"
+          }
+        },
+        "q3": {
+          "id": "q3",
+          "uid": "cart-abandon-spike",
+          "title": "Cart abandon spike",
+          "folder": "ckt-api",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "checkout",
+            "severity": "high",
+            "message": "Cart abandon spike",
+            "object": "api"
+          }
+        },
+        "q4": {
+          "id": "q4",
+          "uid": "checkout-p50-latency",
+          "title": "Checkout p50 latency",
+          "folder": "ckt-api",
+          "schema": "v1",
+          "migrated": true,
+          "obs": {
+            "application": "checkout",
+            "severity": "high",
+            "message": "Checkout p50 latency",
+            "object": "api"
+          },
+          "migratedBy": "noa.cohen",
+          "migratedAt": "4 Nov 2026",
+          "migratedWeek": 2
+        },
+        "q4-v2": {
+          "id": "q4-v2",
+          "uid": "checkout-p50-latency-v2",
+          "title": "Checkout p50 latency-v2",
+          "folder": "ckt-api",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "checkout",
+            "severity": "high",
+            "message": "Checkout p50 latency",
+            "site": "tlv-1",
+            "operator": "Appchi - checkout"
+          },
+          "copyOf": "q4"
+        },
+        "q5": {
+          "id": "q5",
+          "uid": "refund-failures",
+          "title": "Refund failures",
+          "folder": "ckt-api",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "checkout",
+            "severity": "high",
+            "message": "Refund failures",
+            "site": "tlv-1",
+            "operator": "Appchi - checkout"
+          }
+        },
+        "q6": {
+          "id": "q6",
+          "uid": "api-saturation",
+          "title": "API saturation",
+          "folder": "ckt-api",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "checkout",
+            "severity": "high",
+            "message": "API saturation",
+            "site": "tlv-1",
+            "operator": "Appchi - checkout"
+          }
+        },
+        "q7": {
+          "id": "q7",
+          "uid": "postgres-replication-lag",
+          "title": "Postgres replication lag",
+          "folder": "ckt-db",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "checkout",
+            "severity": "high",
+            "message": "Postgres replication lag",
+            "object": "api"
+          }
+        },
+        "q8": {
+          "id": "q8",
+          "uid": "postgres-connections",
+          "title": "Postgres connections",
+          "folder": "ckt-db",
+          "schema": "v1",
+          "migrated": true,
+          "obs": {
+            "application": "checkout",
+            "severity": "high",
+            "message": "Postgres connections",
+            "object": "api"
+          },
+          "migratedBy": "dana.levi",
+          "migratedAt": "4 Nov 2026",
+          "migratedWeek": 2
+        },
+        "q8-v2": {
+          "id": "q8-v2",
+          "uid": "postgres-connections-v2",
+          "title": "Postgres connections-v2",
+          "folder": "ckt-db",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "checkout",
+            "severity": "high",
+            "message": "Postgres connections",
+            "site": "tlv-1",
+            "operator": "Appchi - checkout"
+          },
+          "copyOf": "q8"
+        },
+        "q9": {
+          "id": "q9",
+          "uid": "redis-memory",
+          "title": "Redis memory",
+          "folder": "ckt-db",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "checkout",
+            "severity": "high",
+            "message": "Redis memory",
+            "site": "tlv-1",
+            "operator": "Appchi - checkout"
+          }
+        },
+        "q10": {
+          "id": "q10",
+          "uid": "redis-evictions",
+          "title": "Redis evictions",
+          "folder": "ckt-db",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "checkout",
+            "severity": "high",
+            "message": "Redis evictions",
+            "object": "api"
+          }
+        },
+        "q11": {
+          "id": "q11",
+          "uid": "worker-crash-loop",
+          "title": "Worker crash loop",
+          "folder": "ckt-workers",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "checkout",
+            "severity": "high",
+            "message": "Worker crash loop",
+            "object": "api"
+          }
+        },
+        "q12": {
+          "id": "q12",
+          "uid": "job-retries",
+          "title": "Job retries",
+          "folder": "ckt-workers",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "checkout",
+            "severity": "high",
+            "message": "Job retries",
+            "site": "tlv-1",
+            "operator": "Appchi - checkout"
+          }
+        },
+        "q13": {
+          "id": "q13",
+          "uid": "dead-letter-queue",
+          "title": "Dead letter queue",
+          "folder": "ckt-workers",
+          "schema": "v1",
+          "migrated": true,
+          "obs": {
+            "application": "checkout",
+            "severity": "high",
+            "message": "Dead letter queue",
+            "object": "api"
+          },
+          "migratedBy": "noa.cohen",
+          "migratedAt": "28 Oct 2026",
+          "migratedWeek": 3
+        },
+        "q13-v2": {
+          "id": "q13-v2",
+          "uid": "dead-letter-queue-v2",
+          "title": "Dead letter queue-v2",
+          "folder": "ckt-workers",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "checkout",
+            "severity": "high",
+            "message": "Dead letter queue",
+            "site": "tlv-1",
+            "operator": "Appchi - checkout"
+          },
+          "copyOf": "q13"
+        },
+        "q14": {
+          "id": "q14",
+          "uid": "payout-delay",
+          "title": "Payout delay",
+          "folder": "ckt-workers",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "checkout",
+            "severity": "high",
+            "message": "Payout delay",
+            "object": "api"
+          }
+        }
+      },
+      "alerts": [
+        {
+          "id": "c1",
+          "msg": "Disk full on db-01",
+          "app": "payments-db",
+          "comp": "postgres",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat",
+            "Hidden in panel"
+          ],
+          "events": 342,
+          "rule": "disk",
+          "active": "6 d 20 h",
+          "pattern": "Stuck",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "node": "db-01",
+          "cycles": 1,
+          "checked": false
+        },
+        {
+          "id": "c2",
+          "msg": "Disk full on db-02",
+          "app": "payments-db",
+          "comp": "postgres",
+          "schema": "v1",
+          "problems": [
+            "Hidden in panel"
+          ],
+          "events": 201,
+          "rule": "disk",
+          "active": "2 d 4 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "node": "db-02",
+          "cycles": 2,
+          "checked": false
+        },
+        {
+          "id": "c3",
+          "msg": "High latency on checkout",
+          "app": "checkout",
+          "comp": "api",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 118,
+          "rule": "lat",
+          "active": "9 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 11
+        },
+        {
+          "id": "c4",
+          "msg": "High latency on refunds",
+          "app": "refunds",
+          "comp": "api",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 64,
+          "rule": "lat",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 9
+        },
+        {
+          "id": "c5",
+          "msg": "Queue backlog on settlements",
+          "app": "settlements",
+          "comp": "worker",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 57,
+          "rule": "queue",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6
+        },
+        {
+          "id": "c11",
+          "msg": "Queue backlog on refunds",
+          "app": "refunds",
+          "comp": "worker",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 31,
+          "rule": "queue",
+          "active": "2 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4
+        },
+        {
+          "id": "c6",
+          "msg": "Cart service restarting",
+          "app": "cart",
+          "comp": "k8s",
+          "schema": "v1",
+          "problems": [],
+          "events": 140,
+          "rule": "restarts",
+          "active": "4 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 28
+        },
+        {
+          "id": "c14",
+          "msg": "Worker crash loop on settle-worker",
+          "app": "settlements",
+          "comp": "worker",
+          "schema": "v1",
+          "problems": [],
+          "events": 96,
+          "rule": "q11",
+          "active": "5 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 19
+        },
+        {
+          "id": "c12",
+          "msg": "Memory above 90% on ckt-node-4",
+          "app": "checkout",
+          "comp": "node",
+          "schema": "v1",
+          "problems": [],
+          "events": 48,
+          "rule": "nodemem",
+          "active": "6 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "node": "ckt-node-4",
+          "cycles": 5
+        },
+        {
+          "id": "c13",
+          "msg": "Memory above 90% on ckt-node-7",
+          "app": "checkout",
+          "comp": "node",
+          "schema": "v1",
+          "problems": [],
+          "events": 22,
+          "rule": "nodemem",
+          "active": "2 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "node": "ckt-node-7",
+          "cycles": 3
+        },
+        {
+          "id": "c7",
+          "msg": "Payment error rate above 2%",
+          "app": "payments",
+          "comp": "api",
+          "schema": "v1",
+          "problems": [],
+          "events": 21,
+          "rule": "err",
+          "active": "25 min",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3
+        },
+        {
+          "id": "c8",
+          "msg": "Disk full on db-03",
+          "app": "payments-db",
+          "comp": "postgres",
+          "schema": "v1",
+          "problems": [],
+          "events": 12,
+          "rule": "disk",
+          "active": "50 min",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "node": "db-03",
+          "cycles": 2,
+          "checked": false
+        },
+        {
+          "id": "c9",
+          "msg": "CPU high on api-gw",
+          "app": "api-gw",
+          "comp": "gateway",
+          "schema": "v2",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 12,
+          "rule": "cpu",
+          "active": "3 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "node": "gw-2",
+          "cycles": 14
+        }
+      ]
+    },
+    {
+      "id": "payments",
+      "name": "Payments Core",
+      "phaseIdx": 2,
+      "v1ops": [
+        "payments_legacy"
+      ],
+      "v2ops": [
+        "Appchi - payments"
+      ],
+      "folders": [
+        "https://grafana.example.com/dashboards/f/pay-core/payments-core"
+      ],
+      "history": [
+        {
+          "phase": 2,
+          "v1a": 2,
+          "v1c": 6,
+          "v1e": 30,
+          "v2a": 2,
+          "v2c": 9,
+          "v2e": 51,
+          "rl": 2,
+          "v2ok": 1,
+          "mig": 1
+        },
+        {
+          "phase": 1,
+          "v1a": 4,
+          "v1c": 11,
+          "v1e": 88,
+          "v2a": 2,
+          "v2c": 7,
+          "v2e": 40,
+          "rl": 3,
+          "v2ok": 1,
+          "mig": 1
+        },
+        {
+          "phase": 1,
+          "v1a": 6,
+          "v1c": 18,
+          "v1e": 140,
+          "v2a": 1,
+          "v2c": 4,
+          "v2e": 22,
+          "rl": 4,
+          "v2ok": 0,
+          "mig": 0
+        },
+        {
+          "phase": 1,
+          "v1a": 7,
+          "v1c": 22,
+          "v1e": 190,
+          "v2a": 1,
+          "v2c": 2,
+          "v2e": 10,
+          "rl": 5,
+          "v2ok": 0,
+          "mig": 1
+        },
+        {
+          "phase": 0,
+          "v1a": 9,
+          "v1c": 30,
+          "v1e": 260,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 6,
+          "v2ok": 0,
+          "mig": 0
+        }
+      ],
+      "rules": {
+        "ledger": {
+          "id": "ledger",
+          "uid": "ledger-sync",
+          "title": "Ledger sync lag",
+          "folder": "pay-core",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "ledger-sync-service-payments-core-reconciliation-backend",
+            "severity": "warning",
+            "message": "Ledger sync lag",
+            "site": "tlv-1",
+            "object": "sync"
+          }
+        },
+        "settle": {
+          "id": "settle",
+          "uid": "settle-mismatch",
+          "title": "Settlement mismatch",
+          "folder": "pay-core",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "reconcile",
+            "application": "settlement",
+            "severity": "critical",
+            "message": "Settlement mismatch detected",
+            "site": "tlv-1",
+            "environment": "production",
+            "operator": "Appchi - payments"
+          }
+        },
+        "auth": {
+          "id": "auth",
+          "uid": "card-auth-lat",
+          "title": "Card auth latency",
+          "folder": "pay-core",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "card-auth",
+            "severity": "high",
+            "message": "Card auth latency above 800ms",
+            "site": "tlv-1",
+            "impact": "Card payments are slow",
+            "Runbook_url": "https://wiki/payments/card-auth",
+            "operator": "Appchi - payments"
+          }
+        }
+      },
+      "alerts": [
+        {
+          "id": "p1",
+          "msg": "Settlement mismatch detected",
+          "app": "settlement",
+          "comp": "reconcile",
+          "schema": "v2",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 44,
+          "rule": "settle",
+          "active": "1 d 2 h",
+          "pattern": "Stuck",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1
+        },
+        {
+          "id": "p2",
+          "msg": "Card auth latency above 800ms",
+          "app": "card-auth",
+          "comp": "api",
+          "schema": "v2",
+          "problems": [],
+          "events": 19,
+          "rule": "auth",
+          "active": "2 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "checked": false
+        },
+        {
+          "id": "p3",
+          "msg": "Ledger sync lag",
+          "app": "ledger",
+          "comp": "sync",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 9,
+          "rule": "ledger",
+          "active": "30 min",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4
+        }
+      ]
+    },
+    {
+      "id": "batch",
+      "name": "Legacy Batch Jobs",
+      "phaseIdx": 0,
+      "v1ops": [
+        "batch-team",
+        "BATCH_JOBS",
+        "batch_svc"
+      ],
+      "v2ops": [],
+      "folders": [],
+      "history": [
+        {
+          "phase": 0,
+          "v1a": 5,
+          "v1c": 25,
+          "v1e": 80,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 2,
+          "v2ok": 0,
+          "mig": 0
+        },
+        {
+          "phase": 0,
+          "v1a": 5,
+          "v1c": 31,
+          "v1e": 95,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 2,
+          "v2ok": 0,
+          "mig": 0
+        },
+        {
+          "phase": 0,
+          "v1a": 6,
+          "v1c": 38,
+          "v1e": 120,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 3,
+          "v2ok": 0,
+          "mig": 0
+        },
+        {
+          "phase": 0,
+          "v1a": 6,
+          "v1c": 35,
+          "v1e": 110,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 3,
+          "v2ok": 0,
+          "mig": 0
+        },
+        {
+          "phase": 0,
+          "v1a": 7,
+          "v1c": 44,
+          "v1e": 150,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 3,
+          "v2ok": 0,
+          "mig": 0
+        }
+      ],
+      "rules": {
+        "export": {
+          "id": "export",
+          "uid": "nightly-export",
+          "title": "Nightly export failed",
+          "folder": "batch",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "exporter",
+            "severity": "critical",
+            "message": "Nightly export failed: {{ $labels.job }}",
+            "object": "{{ $labels.job }}"
+          },
+          "fanout": "job"
+        },
+        "dur": {
+          "id": "dur",
+          "uid": "batch-duration",
+          "title": "Batch runtime too long",
+          "folder": "batch",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "batch",
+            "severity": "warn",
+            "message": "Batch took too long",
+            "object": "runner"
+          }
+        }
+      },
+      "alerts": [
+        {
+          "id": "b1",
+          "msg": "Nightly export failed: orders",
+          "app": "exporter",
+          "comp": "orders",
+          "schema": "v1",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 28,
+          "rule": "export",
+          "active": "7 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3
+        },
+        {
+          "id": "b2",
+          "msg": "Nightly export failed: invoices",
+          "app": "exporter",
+          "comp": "invoices",
+          "schema": "v1",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 17,
+          "rule": "export",
+          "active": "6 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2
+        },
+        {
+          "id": "b3",
+          "msg": "Batch took too long",
+          "app": "batch",
+          "comp": "runner",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 15,
+          "rule": "dur",
+          "active": "2 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 22
+        }
+      ]
+    },
+    {
+      "id": "data",
+      "name": "Data Pipelines",
+      "phaseIdx": 1,
+      "v1ops": [
+        "data-eng",
+        "DATA_PIPE",
+        "etl_svc"
+      ],
+      "v2ops": [
+        "Appchi - data"
+      ],
+      "folders": [
+        "https://grafana.example.com/dashboards/f/dp-ingest/data-ingestion",
+        "https://grafana.example.com/dashboards/f/dp-etl/data-etl-jobs",
+        "https://grafana.example.com/dashboards/f/dp-wh/data-warehouse",
+        "https://grafana.example.com/dashboards/f/dp-stream/data-streaming"
+      ],
+      "history": [
+        {
+          "phase": 1,
+          "v1a": 236,
+          "v1c": 7140,
+          "v1e": 62300,
+          "v2a": 15,
+          "v2c": 251,
+          "v2e": 470,
+          "rl": 24,
+          "v2ok": 6,
+          "mig": 2
+        },
+        {
+          "phase": 1,
+          "v1a": 251,
+          "v1c": 7620,
+          "v1e": 66900,
+          "v2a": 9,
+          "v2c": 148,
+          "v2e": 280,
+          "rl": 25,
+          "v2ok": 4,
+          "mig": 3
+        },
+        {
+          "phase": 0,
+          "v1a": 268,
+          "v1c": 8050,
+          "v1e": 70200,
+          "v2a": 4,
+          "v2c": 60,
+          "v2e": 110,
+          "rl": 26,
+          "v2ok": 2,
+          "mig": 1
+        },
+        {
+          "phase": 0,
+          "v1a": 279,
+          "v1c": 8310,
+          "v1e": 72800,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 26,
+          "v2ok": 0,
+          "mig": 0
+        },
+        {
+          "phase": 0,
+          "v1a": 284,
+          "v1c": 8440,
+          "v1e": 73900,
+          "v2a": 0,
+          "v2c": 0,
+          "v2e": 0,
+          "rl": 26,
+          "v2ok": 0,
+          "mig": 0
+        }
+      ],
+      "rules": {
+        "svc-heartbeat": {
+          "id": "svc-heartbeat",
+          "uid": "svc-heartbeat",
+          "title": "Service heartbeat",
+          "folder": "dp-ingest",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Service {{ $labels.instance }} is alive",
+            "object": "heartbeat"
+          },
+          "fanout": "instance"
+        },
+        "pipeline-finished": {
+          "id": "pipeline-finished",
+          "uid": "pipeline-finished",
+          "title": "Pipeline finished",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Pipeline {{ $labels.instance }} finished",
+            "object": "scheduler"
+          },
+          "fanout": "instance"
+        },
+        "loader-started": {
+          "id": "loader-started",
+          "uid": "loader-started",
+          "title": "Loader started",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Loader {{ $labels.instance }} started",
+            "object": "loader"
+          },
+          "fanout": "instance"
+        },
+        "wh-refresh-done": {
+          "id": "wh-refresh-done",
+          "uid": "wh-refresh-done",
+          "title": "Warehouse refresh done",
+          "folder": "dp-wh",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Refresh of {{ $labels.instance }} done",
+            "object": "warehouse"
+          },
+          "fanout": "instance"
+        },
+        "kafka-consumer-lag": {
+          "id": "kafka-consumer-lag",
+          "uid": "kafka-consumer-lag",
+          "title": "Kafka consumer lag",
+          "folder": "dp-stream",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Consumer lag on {{ $labels.instance }} above 10k",
+            "object": "kafka"
+          },
+          "fanout": "instance"
+        },
+        "wh-disk-pressure": {
+          "id": "wh-disk-pressure",
+          "uid": "wh-disk-pressure",
+          "title": "Warehouse disk pressure",
+          "folder": "dp-wh",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Disk above 85% on {{ $labels.instance }}",
+            "object": "warehouse"
+          },
+          "fanout": "instance"
+        },
+        "replica-delay": {
+          "id": "replica-delay",
+          "uid": "replica-delay",
+          "title": "Replica delay",
+          "folder": "dp-wh",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Replica {{ $labels.instance }} behind by 5 min",
+            "object": "postgres"
+          },
+          "fanout": "instance"
+        },
+        "job-failed-generic": {
+          "id": "job-failed-generic",
+          "uid": "job-failed-generic",
+          "title": "Job failed",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Error occurred",
+            "object": "spark"
+          },
+          "fanout": "instance"
+        },
+        "loader-error": {
+          "id": "loader-error",
+          "uid": "loader-error",
+          "title": "Loader error",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Something went wrong",
+            "object": "loader"
+          },
+          "fanout": "instance"
+        },
+        "export-check": {
+          "id": "export-check",
+          "uid": "export-check",
+          "title": "Export check",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Unable to get data",
+            "object": "export"
+          },
+          "fanout": "instance"
+        },
+        "stream-backpressure": {
+          "id": "stream-backpressure",
+          "uid": "stream-backpressure",
+          "title": "Stream backpressure",
+          "folder": "dp-stream",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Backpressure",
+            "object": "flink"
+          },
+          "fanout": "instance"
+        },
+        "sla-breach": {
+          "id": "sla-breach",
+          "uid": "sla-breach",
+          "title": "Load SLA breach",
+          "folder": "dp-wh",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "critical",
+            "message": "Load SLA breached for {{ $labels.instance }}",
+            "object": "warehouse"
+          },
+          "fanout": "instance"
+        },
+        "ingest-latency": {
+          "id": "ingest-latency",
+          "uid": "ingest-latency",
+          "title": "Ingest latency p95",
+          "folder": "dp-ingest",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Ingest latency above 2s on {{ $labels.instance }}",
+            "object": "gateway"
+          },
+          "fanout": "instance"
+        },
+        "etl-duration": {
+          "id": "etl-duration",
+          "uid": "etl-duration",
+          "title": "ETL duration",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Job {{ $labels.instance }} ran longer than 2h",
+            "object": "spark"
+          },
+          "fanout": "instance"
+        },
+        "wh-query-errors": {
+          "id": "wh-query-errors",
+          "uid": "wh-query-errors",
+          "title": "Warehouse query errors",
+          "folder": "dp-wh",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Query errors above 1% on {{ $labels.instance }}",
+            "object": "warehouse"
+          },
+          "fanout": "instance"
+        },
+        "stream-throughput": {
+          "id": "stream-throughput",
+          "uid": "stream-throughput",
+          "title": "Stream throughput drop",
+          "folder": "dp-stream",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Throughput on {{ $labels.instance }} below 1k/s",
+            "object": "flink"
+          },
+          "fanout": "instance"
+        },
+        "schema-drift": {
+          "id": "schema-drift",
+          "uid": "schema-drift",
+          "title": "Schema drift",
+          "folder": "dp-ingest",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Schema changed on {{ $labels.instance }}",
+            "object": "registry"
+          },
+          "fanout": "instance"
+        },
+        "dq-null-rate": {
+          "id": "dq-null-rate",
+          "uid": "dq-null-rate",
+          "title": "Null rate in column",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Null rate above 5% in {{ $labels.instance }}",
+            "object": "dq"
+          },
+          "fanout": "instance"
+        },
+        "backfill-stalled": {
+          "id": "backfill-stalled",
+          "uid": "backfill-stalled",
+          "title": "Backfill stalled",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Backfill {{ $labels.instance }} made no progress for 1 h",
+            "object": "spark"
+          },
+          "fanout": "instance"
+        },
+        "orders-load-time": {
+          "id": "orders-load-time",
+          "uid": "orders-load-time",
+          "title": "Orders load time",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": true,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Orders load on {{ $labels.instance }} slower than 20 min",
+            "object": "spark"
+          },
+          "migratedBy": "maya.r",
+          "migratedAt": "10 Nov 2026",
+          "migratedWeek": 2
+        },
+        "orders-load-time-v2": {
+          "id": "orders-load-time-v2",
+          "uid": "orders-load-time-v2",
+          "title": "Orders load time-v2",
+          "folder": "dp-etl",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "spark",
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Orders load on {{ $labels.instance }} slower than 20 min",
+            "site": "tlv-1",
+            "operator": "Appchi - data"
+          },
+          "copyOf": "orders-load-time"
+        },
+        "billing-export-lag": {
+          "id": "billing-export-lag",
+          "uid": "billing-export-lag",
+          "title": "Billing export lag",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": true,
+          "obs": {
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Billing export on {{ $labels.instance }} late by 1 h",
+            "object": "export"
+          },
+          "migratedBy": "omer.k",
+          "migratedAt": "17 Nov 2026",
+          "migratedWeek": 1
+        },
+        "billing-export-lag-v2": {
+          "id": "billing-export-lag-v2",
+          "uid": "billing-export-lag-v2",
+          "title": "Billing export lag-v2",
+          "folder": "dp-etl",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "export",
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Billing export on {{ $labels.instance }} late by 1 h",
+            "site": "tlv-1",
+            "operator": "Appchi - data"
+          },
+          "copyOf": "billing-export-lag"
+        },
+        "wh-load-lag": {
+          "id": "wh-load-lag",
+          "uid": "wh-load-lag",
+          "title": "Warehouse load lag",
+          "folder": "dp-wh",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "warehouse",
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Warehouse load lag above 30m on {{ $labels.instance }}",
+            "site": "tlv-1",
+            "environment": "production",
+            "operator": "Appchi - data"
+          }
+        },
+        "consumer-stalled": {
+          "id": "consumer-stalled",
+          "uid": "consumer-stalled",
+          "title": "Stream consumer stalled",
+          "folder": "dp-stream",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "kafka",
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Consumer stalled",
+            "site": "tlv-1",
+            "environment": "production",
+            "operator": "Appchi - data"
+          }
+        },
+        "ingest-node-alive": {
+          "id": "ingest-node-alive",
+          "uid": "ingest-node-alive",
+          "title": "Ingest node alive",
+          "folder": "dp-ingest",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "gateway",
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "Node {{ $labels.instance }} alive",
+            "site": "tlv-1",
+            "environment": "production",
+            "operator": "Appchi - data"
+          }
+        },
+        "etl-job-sla": {
+          "id": "etl-job-sla",
+          "uid": "etl-job-sla",
+          "title": "ETL job SLA",
+          "folder": "dp-etl",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "spark",
+            "application": "{{ $labels.app }}",
+            "severity": "high",
+            "message": "ETL job {{ $labels.instance }} missed its SLA by 30 min",
+            "site": "tlv-1",
+            "environment": "production",
+            "operator": "Appchi - data"
+          }
+        },
+        "dq1": {
+          "id": "dq1",
+          "uid": "late-partitions",
+          "title": "Late partitions",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Late partitions",
+            "object": "api"
+          }
+        },
+        "dq2": {
+          "id": "dq2",
+          "uid": "snapshot-size-jump",
+          "title": "Snapshot size jump",
+          "folder": "dp-wh",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Snapshot size jump",
+            "object": "api"
+          }
+        },
+        "dq3": {
+          "id": "dq3",
+          "uid": "topic-retention-low",
+          "title": "Topic retention low",
+          "folder": "dp-stream",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Topic retention low",
+            "object": "api"
+          }
+        },
+        "dq4": {
+          "id": "dq4",
+          "uid": "connector-restarts",
+          "title": "Connector restarts",
+          "folder": "dp-ingest",
+          "schema": "v1",
+          "migrated": false,
+          "obs": {
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Connector restarts",
+            "object": "api"
+          }
+        },
+        "dq5": {
+          "id": "dq5",
+          "uid": "dedup-ratio",
+          "title": "Dedup ratio",
+          "folder": "dp-etl",
+          "schema": "v1",
+          "migrated": true,
+          "obs": {
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Dedup ratio",
+            "object": "api"
+          },
+          "migratedBy": "maya.r",
+          "migratedAt": "4 Nov 2026",
+          "migratedWeek": 2
+        },
+        "dq5-v2": {
+          "id": "dq5-v2",
+          "uid": "dedup-ratio-v2",
+          "title": "Dedup ratio-v2",
+          "folder": "dp-etl",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Dedup ratio",
+            "site": "tlv-1",
+            "operator": "Appchi - data"
+          },
+          "copyOf": "dq5"
+        },
+        "dq6": {
+          "id": "dq6",
+          "uid": "vacuum-overdue",
+          "title": "Vacuum overdue",
+          "folder": "dp-wh",
+          "schema": "v1",
+          "migrated": true,
+          "obs": {
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Vacuum overdue",
+            "object": "api"
+          },
+          "migratedBy": "omer.k",
+          "migratedAt": "28 Oct 2026",
+          "migratedWeek": 3
+        },
+        "dq6-v2": {
+          "id": "dq6-v2",
+          "uid": "vacuum-overdue-v2",
+          "title": "Vacuum overdue-v2",
+          "folder": "dp-wh",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Vacuum overdue",
+            "site": "tlv-1",
+            "operator": "Appchi - data"
+          },
+          "copyOf": "dq6"
+        },
+        "dq7": {
+          "id": "dq7",
+          "uid": "watermark-delay",
+          "title": "Watermark delay",
+          "folder": "dp-stream",
+          "schema": "v1",
+          "migrated": true,
+          "obs": {
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Watermark delay",
+            "object": "api"
+          },
+          "migratedBy": "maya.r",
+          "migratedAt": "28 Oct 2026",
+          "migratedWeek": 3
+        },
+        "dq7-v2": {
+          "id": "dq7-v2",
+          "uid": "watermark-delay-v2",
+          "title": "Watermark delay-v2",
+          "folder": "dp-stream",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Watermark delay",
+            "site": "tlv-1",
+            "operator": "Appchi - data"
+          },
+          "copyOf": "dq7"
+        },
+        "dq8": {
+          "id": "dq8",
+          "uid": "cluster-cpu",
+          "title": "Cluster CPU",
+          "folder": "dp-wh",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Cluster CPU",
+            "site": "tlv-1",
+            "operator": "Appchi - data"
+          }
+        },
+        "dq9": {
+          "id": "dq9",
+          "uid": "ingest-5xx",
+          "title": "Ingest 5xx",
+          "folder": "dp-ingest",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Ingest 5xx",
+            "site": "tlv-1",
+            "operator": "Appchi - data"
+          }
+        },
+        "dq10": {
+          "id": "dq10",
+          "uid": "cost-per-query",
+          "title": "Cost per query",
+          "folder": "dp-wh",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Cost per query",
+            "site": "tlv-1",
+            "operator": "Appchi - data"
+          }
+        },
+        "dq11": {
+          "id": "dq11",
+          "uid": "checkpoint-failures",
+          "title": "Checkpoint failures",
+          "folder": "dp-stream",
+          "schema": "v2",
+          "migrated": false,
+          "obs": {
+            "component": "api",
+            "application": "warehouse",
+            "severity": "high",
+            "message": "Checkpoint failures",
+            "site": "tlv-1",
+            "operator": "Appchi - data"
+          }
+        }
+      },
+      "alerts": [
+        {
+          "id": "d1",
+          "msg": "Service heartbeat-01 is alive",
+          "app": "reporting",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 868,
+          "rule": "svc-heartbeat",
+          "active": "15 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 62,
+          "node": "heartbeat-01"
+        },
+        {
+          "id": "d2",
+          "msg": "Service heartbeat-02 is alive",
+          "app": "orders-etl",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1800,
+          "rule": "svc-heartbeat",
+          "active": "17 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 150,
+          "node": "heartbeat-02"
+        },
+        {
+          "id": "d3",
+          "msg": "Service heartbeat-03 is alive",
+          "app": "billing-etl",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 680,
+          "rule": "svc-heartbeat",
+          "active": "12 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 68,
+          "node": "heartbeat-03"
+        },
+        {
+          "id": "d4",
+          "msg": "Service heartbeat-04 is alive",
+          "app": "events-stream",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 270,
+          "rule": "svc-heartbeat",
+          "active": "21 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 135,
+          "node": "heartbeat-04"
+        },
+        {
+          "id": "d5",
+          "msg": "Service heartbeat-05 is alive",
+          "app": "warehouse",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 693,
+          "rule": "svc-heartbeat",
+          "active": "21 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 77,
+          "node": "heartbeat-05"
+        },
+        {
+          "id": "d6",
+          "msg": "Service heartbeat-06 is alive",
+          "app": "ingest-gw",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1365,
+          "rule": "svc-heartbeat",
+          "active": "12 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 105,
+          "node": "heartbeat-06"
+        },
+        {
+          "id": "d7",
+          "msg": "Service heartbeat-07 is alive",
+          "app": "reporting",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 700,
+          "rule": "svc-heartbeat",
+          "active": "7 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 100,
+          "node": "heartbeat-07"
+        },
+        {
+          "id": "d8",
+          "msg": "Service heartbeat-08 is alive",
+          "app": "orders-etl",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 258,
+          "rule": "svc-heartbeat",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 43,
+          "node": "heartbeat-08"
+        },
+        {
+          "id": "d9",
+          "msg": "Service heartbeat-09 is alive",
+          "app": "billing-etl",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1090,
+          "rule": "svc-heartbeat",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 109,
+          "node": "heartbeat-09"
+        },
+        {
+          "id": "d10",
+          "msg": "Service heartbeat-10 is alive",
+          "app": "events-stream",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 438,
+          "rule": "svc-heartbeat",
+          "active": "4 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 146,
+          "node": "heartbeat-10"
+        },
+        {
+          "id": "d11",
+          "msg": "Service heartbeat-11 is alive",
+          "app": "warehouse",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 525,
+          "rule": "svc-heartbeat",
+          "active": "15 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 105,
+          "node": "heartbeat-11"
+        },
+        {
+          "id": "d12",
+          "msg": "Service heartbeat-12 is alive",
+          "app": "ingest-gw",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 672,
+          "rule": "svc-heartbeat",
+          "active": "22 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 84,
+          "node": "heartbeat-12"
+        },
+        {
+          "id": "d13",
+          "msg": "Service heartbeat-13 is alive",
+          "app": "reporting",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1820,
+          "rule": "svc-heartbeat",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 130,
+          "node": "heartbeat-13"
+        },
+        {
+          "id": "d14",
+          "msg": "Service heartbeat-14 is alive",
+          "app": "orders-etl",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 680,
+          "rule": "svc-heartbeat",
+          "active": "17 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 85,
+          "node": "heartbeat-14"
+        },
+        {
+          "id": "d15",
+          "msg": "Service heartbeat-15 is alive",
+          "app": "billing-etl",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 984,
+          "rule": "svc-heartbeat",
+          "active": "23 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 123,
+          "node": "heartbeat-15"
+        },
+        {
+          "id": "d16",
+          "msg": "Service heartbeat-16 is alive",
+          "app": "events-stream",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 343,
+          "rule": "svc-heartbeat",
+          "active": "14 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 49,
+          "node": "heartbeat-16"
+        },
+        {
+          "id": "d17",
+          "msg": "Service heartbeat-17 is alive",
+          "app": "warehouse",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 480,
+          "rule": "svc-heartbeat",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 40,
+          "node": "heartbeat-17"
+        },
+        {
+          "id": "d18",
+          "msg": "Service heartbeat-18 is alive",
+          "app": "ingest-gw",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 300,
+          "rule": "svc-heartbeat",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 150,
+          "node": "heartbeat-18"
+        },
+        {
+          "id": "d19",
+          "msg": "Service heartbeat-19 is alive",
+          "app": "reporting",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 84,
+          "rule": "svc-heartbeat",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 42,
+          "node": "heartbeat-19"
+        },
+        {
+          "id": "d20",
+          "msg": "Service heartbeat-20 is alive",
+          "app": "orders-etl",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 545,
+          "rule": "svc-heartbeat",
+          "active": "9 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 109,
+          "node": "heartbeat-20"
+        },
+        {
+          "id": "d21",
+          "msg": "Service heartbeat-21 is alive",
+          "app": "billing-etl",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 304,
+          "rule": "svc-heartbeat",
+          "active": "15 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 76,
+          "node": "heartbeat-21"
+        },
+        {
+          "id": "d22",
+          "msg": "Service heartbeat-22 is alive",
+          "app": "events-stream",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 288,
+          "rule": "svc-heartbeat",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 96,
+          "node": "heartbeat-22"
+        },
+        {
+          "id": "d23",
+          "msg": "Service heartbeat-23 is alive",
+          "app": "warehouse",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 266,
+          "rule": "svc-heartbeat",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 133,
+          "node": "heartbeat-23"
+        },
+        {
+          "id": "d24",
+          "msg": "Service heartbeat-24 is alive",
+          "app": "ingest-gw",
+          "comp": "heartbeat",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 588,
+          "rule": "svc-heartbeat",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 147,
+          "node": "heartbeat-24"
+        },
+        {
+          "id": "d25",
+          "msg": "Pipeline scheduler-01 finished",
+          "app": "reporting",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1596,
+          "rule": "pipeline-finished",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 133,
+          "node": "scheduler-01"
+        },
+        {
+          "id": "d26",
+          "msg": "Pipeline scheduler-02 finished",
+          "app": "orders-etl",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 882,
+          "rule": "pipeline-finished",
+          "active": "7 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 98,
+          "node": "scheduler-02"
+        },
+        {
+          "id": "d27",
+          "msg": "Pipeline scheduler-03 finished",
+          "app": "billing-etl",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1620,
+          "rule": "pipeline-finished",
+          "active": "23 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 135,
+          "node": "scheduler-03"
+        },
+        {
+          "id": "d28",
+          "msg": "Pipeline scheduler-04 finished",
+          "app": "events-stream",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1235,
+          "rule": "pipeline-finished",
+          "active": "23 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 95,
+          "node": "scheduler-04"
+        },
+        {
+          "id": "d29",
+          "msg": "Pipeline scheduler-05 finished",
+          "app": "warehouse",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1323,
+          "rule": "pipeline-finished",
+          "active": "23 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 147,
+          "node": "scheduler-05"
+        },
+        {
+          "id": "d30",
+          "msg": "Pipeline scheduler-06 finished",
+          "app": "ingest-gw",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 96,
+          "rule": "pipeline-finished",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 48,
+          "node": "scheduler-06"
+        },
+        {
+          "id": "d31",
+          "msg": "Pipeline scheduler-07 finished",
+          "app": "reporting",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1100,
+          "rule": "pipeline-finished",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 100,
+          "node": "scheduler-07"
+        },
+        {
+          "id": "d32",
+          "msg": "Pipeline scheduler-08 finished",
+          "app": "orders-etl",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 910,
+          "rule": "pipeline-finished",
+          "active": "2 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 65,
+          "node": "scheduler-08"
+        },
+        {
+          "id": "d33",
+          "msg": "Pipeline scheduler-09 finished",
+          "app": "billing-etl",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1911,
+          "rule": "pipeline-finished",
+          "active": "1 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 147,
+          "node": "scheduler-09"
+        },
+        {
+          "id": "d34",
+          "msg": "Pipeline scheduler-10 finished",
+          "app": "events-stream",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 920,
+          "rule": "pipeline-finished",
+          "active": "14 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 115,
+          "node": "scheduler-10"
+        },
+        {
+          "id": "d35",
+          "msg": "Pipeline scheduler-11 finished",
+          "app": "warehouse",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 276,
+          "rule": "pipeline-finished",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 138,
+          "node": "scheduler-11"
+        },
+        {
+          "id": "d36",
+          "msg": "Pipeline scheduler-12 finished",
+          "app": "ingest-gw",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 624,
+          "rule": "pipeline-finished",
+          "active": "17 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 48,
+          "node": "scheduler-12"
+        },
+        {
+          "id": "d37",
+          "msg": "Pipeline scheduler-13 finished",
+          "app": "reporting",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1164,
+          "rule": "pipeline-finished",
+          "active": "11 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 97,
+          "node": "scheduler-13"
+        },
+        {
+          "id": "d38",
+          "msg": "Pipeline scheduler-14 finished",
+          "app": "orders-etl",
+          "comp": "scheduler",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1248,
+          "rule": "pipeline-finished",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 104,
+          "node": "scheduler-14"
+        },
+        {
+          "id": "d39",
+          "msg": "Loader loader-01 started",
+          "app": "events-stream",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1356,
+          "rule": "loader-started",
+          "active": "21 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 113,
+          "node": "loader-01"
+        },
+        {
+          "id": "d40",
+          "msg": "Loader loader-02 started",
+          "app": "warehouse",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 1650,
+          "rule": "loader-started",
+          "active": "4 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 150,
+          "node": "loader-02"
+        },
+        {
+          "id": "d41",
+          "msg": "Loader loader-03 started",
+          "app": "ingest-gw",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 583,
+          "rule": "loader-started",
+          "active": "6 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 53,
+          "node": "loader-03"
+        },
+        {
+          "id": "d42",
+          "msg": "Loader loader-04 started",
+          "app": "reporting",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 256,
+          "rule": "loader-started",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 64,
+          "node": "loader-04"
+        },
+        {
+          "id": "d43",
+          "msg": "Loader loader-05 started",
+          "app": "orders-etl",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 140,
+          "rule": "loader-started",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 70,
+          "node": "loader-05"
+        },
+        {
+          "id": "d44",
+          "msg": "Loader loader-06 started",
+          "app": "billing-etl",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 822,
+          "rule": "loader-started",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 137,
+          "node": "loader-06"
+        },
+        {
+          "id": "d45",
+          "msg": "Loader loader-07 started",
+          "app": "events-stream",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 176,
+          "rule": "loader-started",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 88,
+          "node": "loader-07"
+        },
+        {
+          "id": "d46",
+          "msg": "Loader loader-08 started",
+          "app": "warehouse",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 608,
+          "rule": "loader-started",
+          "active": "15 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 152,
+          "node": "loader-08"
+        },
+        {
+          "id": "d47",
+          "msg": "Loader loader-09 started",
+          "app": "ingest-gw",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 480,
+          "rule": "loader-started",
+          "active": "12 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 120,
+          "node": "loader-09"
+        },
+        {
+          "id": "d48",
+          "msg": "Refresh of warehouse-01 done",
+          "app": "ingest-gw",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 516,
+          "rule": "wh-refresh-done",
+          "active": "23 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 43,
+          "node": "warehouse-01"
+        },
+        {
+          "id": "d49",
+          "msg": "Refresh of warehouse-02 done",
+          "app": "reporting",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 828,
+          "rule": "wh-refresh-done",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 69,
+          "node": "warehouse-02"
+        },
+        {
+          "id": "d50",
+          "msg": "Refresh of warehouse-03 done",
+          "app": "orders-etl",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 216,
+          "rule": "wh-refresh-done",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 72,
+          "node": "warehouse-03"
+        },
+        {
+          "id": "d51",
+          "msg": "Refresh of warehouse-04 done",
+          "app": "billing-etl",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 781,
+          "rule": "wh-refresh-done",
+          "active": "12 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 71,
+          "node": "warehouse-04"
+        },
+        {
+          "id": "d52",
+          "msg": "Refresh of warehouse-05 done",
+          "app": "events-stream",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 170,
+          "rule": "wh-refresh-done",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 85,
+          "node": "warehouse-05"
+        },
+        {
+          "id": "d53",
+          "msg": "Refresh of warehouse-06 done",
+          "app": "warehouse",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Heartbeat"
+          ],
+          "events": 301,
+          "rule": "wh-refresh-done",
+          "active": "8 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 43,
+          "node": "warehouse-06"
+        },
+        {
+          "id": "d54",
+          "msg": "Consumer lag on kafka-01 above 10k",
+          "app": "orders-etl",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 90,
+          "rule": "kafka-consumer-lag",
+          "active": "23 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 18,
+          "node": "kafka-01"
+        },
+        {
+          "id": "d55",
+          "msg": "Consumer lag on kafka-02 above 10k",
+          "app": "billing-etl",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 125,
+          "rule": "kafka-consumer-lag",
+          "active": "6 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 25,
+          "node": "kafka-02"
+        },
+        {
+          "id": "d56",
+          "msg": "Consumer lag on kafka-03 above 10k",
+          "app": "events-stream",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 62,
+          "rule": "kafka-consumer-lag",
+          "active": "13 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 31,
+          "node": "kafka-03"
+        },
+        {
+          "id": "d57",
+          "msg": "Consumer lag on kafka-04 above 10k",
+          "app": "warehouse",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 240,
+          "rule": "kafka-consumer-lag",
+          "active": "5 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 20,
+          "node": "kafka-04"
+        },
+        {
+          "id": "d58",
+          "msg": "Consumer lag on kafka-05 above 10k",
+          "app": "ingest-gw",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 189,
+          "rule": "kafka-consumer-lag",
+          "active": "14 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 21,
+          "node": "kafka-05"
+        },
+        {
+          "id": "d59",
+          "msg": "Consumer lag on kafka-06 above 10k",
+          "app": "reporting",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 68,
+          "rule": "kafka-consumer-lag",
+          "active": "1 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 34,
+          "node": "kafka-06"
+        },
+        {
+          "id": "d60",
+          "msg": "Consumer lag on kafka-07 above 10k",
+          "app": "orders-etl",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 96,
+          "rule": "kafka-consumer-lag",
+          "active": "15 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 24,
+          "node": "kafka-07"
+        },
+        {
+          "id": "d61",
+          "msg": "Consumer lag on kafka-08 above 10k",
+          "app": "billing-etl",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 340,
+          "rule": "kafka-consumer-lag",
+          "active": "17 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 34,
+          "node": "kafka-08"
+        },
+        {
+          "id": "d62",
+          "msg": "Consumer lag on kafka-09 above 10k",
+          "app": "events-stream",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 160,
+          "rule": "kafka-consumer-lag",
+          "active": "13 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 20,
+          "node": "kafka-09"
+        },
+        {
+          "id": "d63",
+          "msg": "Consumer lag on kafka-10 above 10k",
+          "app": "warehouse",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 492,
+          "rule": "kafka-consumer-lag",
+          "active": "14 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 41,
+          "node": "kafka-10"
+        },
+        {
+          "id": "d64",
+          "msg": "Consumer lag on kafka-11 above 10k",
+          "app": "ingest-gw",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 429,
+          "rule": "kafka-consumer-lag",
+          "active": "9 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 33,
+          "node": "kafka-11"
+        },
+        {
+          "id": "d65",
+          "msg": "Consumer lag on kafka-12 above 10k",
+          "app": "reporting",
+          "comp": "kafka",
+          "schema": "v1",
+          "problems": [],
+          "events": 87,
+          "rule": "kafka-consumer-lag",
+          "active": "13 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 29,
+          "node": "kafka-12"
+        },
+        {
+          "id": "d66",
+          "msg": "Disk above 85% on warehouse-01",
+          "app": "reporting",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 1655,
+          "rule": "wh-disk-pressure",
+          "active": "4 d 8 h",
+          "pattern": "Stuck",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-01"
+        },
+        {
+          "id": "d67",
+          "msg": "Disk above 85% on warehouse-02",
+          "app": "orders-etl",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 1567,
+          "rule": "wh-disk-pressure",
+          "active": "6 d 8 h",
+          "pattern": "Stuck",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-02"
+        },
+        {
+          "id": "d68",
+          "msg": "Disk above 85% on warehouse-03",
+          "app": "billing-etl",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 1132,
+          "rule": "wh-disk-pressure",
+          "active": "5 d 22 h",
+          "pattern": "Stuck",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-03"
+        },
+        {
+          "id": "d69",
+          "msg": "Disk above 85% on warehouse-04",
+          "app": "events-stream",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 901,
+          "rule": "wh-disk-pressure",
+          "active": "4 d 20 h",
+          "pattern": "Stuck",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-04"
+        },
+        {
+          "id": "d70",
+          "msg": "Disk above 85% on warehouse-05",
+          "app": "warehouse",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 1759,
+          "rule": "wh-disk-pressure",
+          "active": "6 d 14 h",
+          "pattern": "Stuck",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-05"
+        },
+        {
+          "id": "d71",
+          "msg": "Replica postgres-01 behind by 5 min",
+          "app": "billing-etl",
+          "comp": "postgres",
+          "schema": "v1",
+          "problems": [],
+          "events": 360,
+          "rule": "replica-delay",
+          "active": "1 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 45,
+          "node": "postgres-01"
+        },
+        {
+          "id": "d72",
+          "msg": "Replica postgres-02 behind by 5 min",
+          "app": "events-stream",
+          "comp": "postgres",
+          "schema": "v1",
+          "problems": [],
+          "events": 418,
+          "rule": "replica-delay",
+          "active": "15 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 38,
+          "node": "postgres-02"
+        },
+        {
+          "id": "d73",
+          "msg": "Replica postgres-03 behind by 5 min",
+          "app": "warehouse",
+          "comp": "postgres",
+          "schema": "v1",
+          "problems": [],
+          "events": 462,
+          "rule": "replica-delay",
+          "active": "2 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 42,
+          "node": "postgres-03"
+        },
+        {
+          "id": "d74",
+          "msg": "Replica postgres-04 behind by 5 min",
+          "app": "ingest-gw",
+          "comp": "postgres",
+          "schema": "v1",
+          "problems": [],
+          "events": 156,
+          "rule": "replica-delay",
+          "active": "23 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 26,
+          "node": "postgres-04"
+        },
+        {
+          "id": "d75",
+          "msg": "Error occurred",
+          "app": "ingest-gw",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 26,
+          "rule": "job-failed-generic",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "spark-01"
+        },
+        {
+          "id": "d76",
+          "msg": "Error occurred",
+          "app": "reporting",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 21,
+          "rule": "job-failed-generic",
+          "active": "8 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "spark-02"
+        },
+        {
+          "id": "d77",
+          "msg": "Error occurred",
+          "app": "orders-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 77,
+          "rule": "job-failed-generic",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "spark-03"
+        },
+        {
+          "id": "d78",
+          "msg": "Error occurred",
+          "app": "billing-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 21,
+          "rule": "job-failed-generic",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "spark-04"
+        },
+        {
+          "id": "d79",
+          "msg": "Error occurred",
+          "app": "events-stream",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 42,
+          "rule": "job-failed-generic",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "spark-05"
+        },
+        {
+          "id": "d80",
+          "msg": "Error occurred",
+          "app": "warehouse",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 7,
+          "rule": "job-failed-generic",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "spark-06"
+        },
+        {
+          "id": "d81",
+          "msg": "Error occurred",
+          "app": "ingest-gw",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 72,
+          "rule": "job-failed-generic",
+          "active": "16 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "spark-07"
+        },
+        {
+          "id": "d82",
+          "msg": "Error occurred",
+          "app": "reporting",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 12,
+          "rule": "job-failed-generic",
+          "active": "15 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "spark-08"
+        },
+        {
+          "id": "d83",
+          "msg": "Error occurred",
+          "app": "orders-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 18,
+          "rule": "job-failed-generic",
+          "active": "16 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "spark-09"
+        },
+        {
+          "id": "d84",
+          "msg": "Error occurred",
+          "app": "billing-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 6,
+          "rule": "job-failed-generic",
+          "active": "23 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "spark-10"
+        },
+        {
+          "id": "d85",
+          "msg": "Error occurred",
+          "app": "events-stream",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 80,
+          "rule": "job-failed-generic",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "spark-11"
+        },
+        {
+          "id": "d86",
+          "msg": "Error occurred",
+          "app": "warehouse",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 36,
+          "rule": "job-failed-generic",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "spark-12"
+        },
+        {
+          "id": "d87",
+          "msg": "Error occurred",
+          "app": "ingest-gw",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 16,
+          "rule": "job-failed-generic",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "spark-13"
+        },
+        {
+          "id": "d88",
+          "msg": "Error occurred",
+          "app": "reporting",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 56,
+          "rule": "job-failed-generic",
+          "active": "11 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "spark-14"
+        },
+        {
+          "id": "d89",
+          "msg": "Error occurred",
+          "app": "orders-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 4,
+          "rule": "job-failed-generic",
+          "active": "17 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "spark-15"
+        },
+        {
+          "id": "d90",
+          "msg": "Error occurred",
+          "app": "billing-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 72,
+          "rule": "job-failed-generic",
+          "active": "12 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "spark-16"
+        },
+        {
+          "id": "d91",
+          "msg": "Error occurred",
+          "app": "events-stream",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 8,
+          "rule": "job-failed-generic",
+          "active": "6 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "spark-17"
+        },
+        {
+          "id": "d92",
+          "msg": "Error occurred",
+          "app": "warehouse",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 63,
+          "rule": "job-failed-generic",
+          "active": "8 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "spark-18"
+        },
+        {
+          "id": "d93",
+          "msg": "Error occurred",
+          "app": "ingest-gw",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 45,
+          "rule": "job-failed-generic",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "spark-19"
+        },
+        {
+          "id": "d94",
+          "msg": "Error occurred",
+          "app": "reporting",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 28,
+          "rule": "job-failed-generic",
+          "active": "13 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "spark-20"
+        },
+        {
+          "id": "d95",
+          "msg": "Error occurred",
+          "app": "orders-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 39,
+          "rule": "job-failed-generic",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "spark-21"
+        },
+        {
+          "id": "d96",
+          "msg": "Error occurred",
+          "app": "billing-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 35,
+          "rule": "job-failed-generic",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "spark-22"
+        },
+        {
+          "id": "d97",
+          "msg": "Something went wrong",
+          "app": "orders-etl",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 32,
+          "rule": "loader-error",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "loader-01"
+        },
+        {
+          "id": "d98",
+          "msg": "Something went wrong",
+          "app": "billing-etl",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 64,
+          "rule": "loader-error",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "loader-02"
+        },
+        {
+          "id": "d99",
+          "msg": "Something went wrong",
+          "app": "events-stream",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 12,
+          "rule": "loader-error",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "loader-03"
+        },
+        {
+          "id": "d100",
+          "msg": "Something went wrong",
+          "app": "warehouse",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 80,
+          "rule": "loader-error",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "loader-04"
+        },
+        {
+          "id": "d101",
+          "msg": "Something went wrong",
+          "app": "ingest-gw",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 24,
+          "rule": "loader-error",
+          "active": "2 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "loader-05"
+        },
+        {
+          "id": "d102",
+          "msg": "Something went wrong",
+          "app": "reporting",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 24,
+          "rule": "loader-error",
+          "active": "1 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "loader-06"
+        },
+        {
+          "id": "d103",
+          "msg": "Something went wrong",
+          "app": "orders-etl",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 36,
+          "rule": "loader-error",
+          "active": "22 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "loader-07"
+        },
+        {
+          "id": "d104",
+          "msg": "Something went wrong",
+          "app": "billing-etl",
+          "comp": "loader",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 56,
+          "rule": "loader-error",
+          "active": "11 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "loader-08"
+        },
+        {
+          "id": "d105",
+          "msg": "Unable to get data",
+          "app": "orders-etl",
+          "comp": "export",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 6,
+          "rule": "export-check",
+          "active": "6 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "export-01"
+        },
+        {
+          "id": "d106",
+          "msg": "Unable to get data",
+          "app": "billing-etl",
+          "comp": "export",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 70,
+          "rule": "export-check",
+          "active": "19 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "export-02"
+        },
+        {
+          "id": "d107",
+          "msg": "Unable to get data",
+          "app": "events-stream",
+          "comp": "export",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 12,
+          "rule": "export-check",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "export-03"
+        },
+        {
+          "id": "d108",
+          "msg": "Unable to get data",
+          "app": "warehouse",
+          "comp": "export",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 21,
+          "rule": "export-check",
+          "active": "7 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "export-04"
+        },
+        {
+          "id": "d109",
+          "msg": "Unable to get data",
+          "app": "ingest-gw",
+          "comp": "export",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 28,
+          "rule": "export-check",
+          "active": "22 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "export-05"
+        },
+        {
+          "id": "d110",
+          "msg": "Unable to get data",
+          "app": "reporting",
+          "comp": "export",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 60,
+          "rule": "export-check",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "export-06"
+        },
+        {
+          "id": "d111",
+          "msg": "Backpressure",
+          "app": "billing-etl",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 24,
+          "rule": "stream-backpressure",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "flink-01"
+        },
+        {
+          "id": "d112",
+          "msg": "Backpressure",
+          "app": "events-stream",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 24,
+          "rule": "stream-backpressure",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "flink-02"
+        },
+        {
+          "id": "d113",
+          "msg": "Backpressure",
+          "app": "warehouse",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 39,
+          "rule": "stream-backpressure",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "flink-03"
+        },
+        {
+          "id": "d114",
+          "msg": "Backpressure",
+          "app": "ingest-gw",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 60,
+          "rule": "stream-backpressure",
+          "active": "12 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "flink-04"
+        },
+        {
+          "id": "d115",
+          "msg": "Backpressure",
+          "app": "reporting",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 15,
+          "rule": "stream-backpressure",
+          "active": "19 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "flink-05"
+        },
+        {
+          "id": "d116",
+          "msg": "Backpressure",
+          "app": "orders-etl",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 21,
+          "rule": "stream-backpressure",
+          "active": "9 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "flink-06"
+        },
+        {
+          "id": "d117",
+          "msg": "Backpressure",
+          "app": "billing-etl",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 18,
+          "rule": "stream-backpressure",
+          "active": "15 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "flink-07"
+        },
+        {
+          "id": "d118",
+          "msg": "Backpressure",
+          "app": "events-stream",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 70,
+          "rule": "stream-backpressure",
+          "active": "22 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "flink-08"
+        },
+        {
+          "id": "d119",
+          "msg": "Backpressure",
+          "app": "warehouse",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 10,
+          "rule": "stream-backpressure",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "flink-09"
+        },
+        {
+          "id": "d120",
+          "msg": "Backpressure",
+          "app": "ingest-gw",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 39,
+          "rule": "stream-backpressure",
+          "active": "1 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "flink-10"
+        },
+        {
+          "id": "d121",
+          "msg": "Load SLA breached for warehouse-01",
+          "app": "warehouse",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 12,
+          "rule": "sla-breach",
+          "active": "8 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "warehouse-01"
+        },
+        {
+          "id": "d122",
+          "msg": "Load SLA breached for warehouse-02",
+          "app": "ingest-gw",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 70,
+          "rule": "sla-breach",
+          "active": "11 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "warehouse-02"
+        },
+        {
+          "id": "d123",
+          "msg": "Load SLA breached for warehouse-03",
+          "app": "reporting",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 10,
+          "rule": "sla-breach",
+          "active": "9 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-03"
+        },
+        {
+          "id": "d124",
+          "msg": "Load SLA breached for warehouse-04",
+          "app": "orders-etl",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 98,
+          "rule": "sla-breach",
+          "active": "19 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "warehouse-04"
+        },
+        {
+          "id": "d125",
+          "msg": "Load SLA breached for warehouse-05",
+          "app": "billing-etl",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 60,
+          "rule": "sla-breach",
+          "active": "16 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "warehouse-05"
+        },
+        {
+          "id": "d126",
+          "msg": "Load SLA breached for warehouse-06",
+          "app": "events-stream",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 24,
+          "rule": "sla-breach",
+          "active": "19 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "warehouse-06"
+        },
+        {
+          "id": "d127",
+          "msg": "Load SLA breached for warehouse-07",
+          "app": "warehouse",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [
+            "Critical, no runbook"
+          ],
+          "events": 7,
+          "rule": "sla-breach",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-07"
+        },
+        {
+          "id": "d128",
+          "msg": "Ingest latency above 2s on gateway-01",
+          "app": "orders-etl",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 450,
+          "rule": "ingest-latency",
+          "active": "10 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 45,
+          "node": "gateway-01"
+        },
+        {
+          "id": "d129",
+          "msg": "Ingest latency above 2s on gateway-02",
+          "app": "billing-etl",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 532,
+          "rule": "ingest-latency",
+          "active": "9 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 38,
+          "node": "gateway-02"
+        },
+        {
+          "id": "d130",
+          "msg": "Ingest latency above 2s on gateway-03",
+          "app": "events-stream",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 192,
+          "rule": "ingest-latency",
+          "active": "11 h",
+          "pattern": "Flapping",
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 24,
+          "node": "gateway-03"
+        },
+        {
+          "id": "d131",
+          "msg": "Ingest latency above 2s on gateway-04",
+          "app": "warehouse",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 42,
+          "rule": "ingest-latency",
+          "active": "9 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "gateway-04"
+        },
+        {
+          "id": "d132",
+          "msg": "Ingest latency above 2s on gateway-05",
+          "app": "ingest-gw",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 2,
+          "rule": "ingest-latency",
+          "active": "9 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "gateway-05"
+        },
+        {
+          "id": "d133",
+          "msg": "Ingest latency above 2s on gateway-06",
+          "app": "reporting",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 42,
+          "rule": "ingest-latency",
+          "active": "15 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "gateway-06"
+        },
+        {
+          "id": "d134",
+          "msg": "Ingest latency above 2s on gateway-07",
+          "app": "orders-etl",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 15,
+          "rule": "ingest-latency",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "gateway-07"
+        },
+        {
+          "id": "d135",
+          "msg": "Ingest latency above 2s on gateway-08",
+          "app": "billing-etl",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 30,
+          "rule": "ingest-latency",
+          "active": "8 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "gateway-08"
+        },
+        {
+          "id": "d136",
+          "msg": "Ingest latency above 2s on gateway-09",
+          "app": "events-stream",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 42,
+          "rule": "ingest-latency",
+          "active": "21 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "gateway-09"
+        },
+        {
+          "id": "d137",
+          "msg": "Ingest latency above 2s on gateway-10",
+          "app": "warehouse",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 12,
+          "rule": "ingest-latency",
+          "active": "14 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "gateway-10"
+        },
+        {
+          "id": "d138",
+          "msg": "Ingest latency above 2s on gateway-11",
+          "app": "ingest-gw",
+          "comp": "gateway",
+          "schema": "v1",
+          "problems": [],
+          "events": 20,
+          "rule": "ingest-latency",
+          "active": "1 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "gateway-11"
+        },
+        {
+          "id": "d139",
+          "msg": "Job spark-01 ran longer than 2h",
+          "app": "orders-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 15,
+          "rule": "etl-duration",
+          "active": "7 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "spark-01",
+          "checked": false
+        },
+        {
+          "id": "d140",
+          "msg": "Job spark-02 ran longer than 2h",
+          "app": "billing-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 56,
+          "rule": "etl-duration",
+          "active": "4 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "spark-02"
+        },
+        {
+          "id": "d141",
+          "msg": "Job spark-03 ran longer than 2h",
+          "app": "events-stream",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 20,
+          "rule": "etl-duration",
+          "active": "22 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "spark-03"
+        },
+        {
+          "id": "d142",
+          "msg": "Job spark-04 ran longer than 2h",
+          "app": "warehouse",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 36,
+          "rule": "etl-duration",
+          "active": "1 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "spark-04"
+        },
+        {
+          "id": "d143",
+          "msg": "Job spark-05 ran longer than 2h",
+          "app": "ingest-gw",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 26,
+          "rule": "etl-duration",
+          "active": "16 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "spark-05"
+        },
+        {
+          "id": "d144",
+          "msg": "Job spark-06 ran longer than 2h",
+          "app": "reporting",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 70,
+          "rule": "etl-duration",
+          "active": "19 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "spark-06",
+          "checked": false
+        },
+        {
+          "id": "d145",
+          "msg": "Job spark-07 ran longer than 2h",
+          "app": "orders-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 21,
+          "rule": "etl-duration",
+          "active": "11 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "spark-07"
+        },
+        {
+          "id": "d146",
+          "msg": "Job spark-08 ran longer than 2h",
+          "app": "billing-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 54,
+          "rule": "etl-duration",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "spark-08"
+        },
+        {
+          "id": "d147",
+          "msg": "Job spark-09 ran longer than 2h",
+          "app": "events-stream",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 10,
+          "rule": "etl-duration",
+          "active": "16 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "spark-09",
+          "checked": false
+        },
+        {
+          "id": "d148",
+          "msg": "Job spark-10 ran longer than 2h",
+          "app": "warehouse",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 16,
+          "rule": "etl-duration",
+          "active": "7 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "spark-10",
+          "checked": false
+        },
+        {
+          "id": "d149",
+          "msg": "Job spark-11 ran longer than 2h",
+          "app": "ingest-gw",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 15,
+          "rule": "etl-duration",
+          "active": "19 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "spark-11"
+        },
+        {
+          "id": "d150",
+          "msg": "Job spark-12 ran longer than 2h",
+          "app": "reporting",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 20,
+          "rule": "etl-duration",
+          "active": "1 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "spark-12"
+        },
+        {
+          "id": "d151",
+          "msg": "Job spark-13 ran longer than 2h",
+          "app": "orders-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 56,
+          "rule": "etl-duration",
+          "active": "1 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "spark-13"
+        },
+        {
+          "id": "d152",
+          "msg": "Job spark-14 ran longer than 2h",
+          "app": "billing-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 54,
+          "rule": "etl-duration",
+          "active": "23 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "spark-14"
+        },
+        {
+          "id": "d153",
+          "msg": "Job spark-15 ran longer than 2h",
+          "app": "events-stream",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 24,
+          "rule": "etl-duration",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "spark-15"
+        },
+        {
+          "id": "d154",
+          "msg": "Job spark-16 ran longer than 2h",
+          "app": "warehouse",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 42,
+          "rule": "etl-duration",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "spark-16"
+        },
+        {
+          "id": "d155",
+          "msg": "Query errors above 1% on warehouse-01",
+          "app": "ingest-gw",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 26,
+          "rule": "wh-query-errors",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "warehouse-01"
+        },
+        {
+          "id": "d156",
+          "msg": "Query errors above 1% on warehouse-02",
+          "app": "reporting",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 64,
+          "rule": "wh-query-errors",
+          "active": "14 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "warehouse-02",
+          "checked": false
+        },
+        {
+          "id": "d157",
+          "msg": "Query errors above 1% on warehouse-03",
+          "app": "orders-etl",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 12,
+          "rule": "wh-query-errors",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "warehouse-03"
+        },
+        {
+          "id": "d158",
+          "msg": "Query errors above 1% on warehouse-04",
+          "app": "billing-etl",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 2,
+          "rule": "wh-query-errors",
+          "active": "1 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-04"
+        },
+        {
+          "id": "d159",
+          "msg": "Query errors above 1% on warehouse-05",
+          "app": "events-stream",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 65,
+          "rule": "wh-query-errors",
+          "active": "4 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "warehouse-05"
+        },
+        {
+          "id": "d160",
+          "msg": "Query errors above 1% on warehouse-06",
+          "app": "warehouse",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 42,
+          "rule": "wh-query-errors",
+          "active": "21 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "warehouse-06"
+        },
+        {
+          "id": "d161",
+          "msg": "Query errors above 1% on warehouse-07",
+          "app": "ingest-gw",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 7,
+          "rule": "wh-query-errors",
+          "active": "4 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-07"
+        },
+        {
+          "id": "d162",
+          "msg": "Query errors above 1% on warehouse-08",
+          "app": "reporting",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 88,
+          "rule": "wh-query-errors",
+          "active": "2 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "warehouse-08"
+        },
+        {
+          "id": "d163",
+          "msg": "Query errors above 1% on warehouse-09",
+          "app": "orders-etl",
+          "comp": "warehouse",
+          "schema": "v1",
+          "problems": [],
+          "events": 8,
+          "rule": "wh-query-errors",
+          "active": "17 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-09"
+        },
+        {
+          "id": "d164",
+          "msg": "Throughput on flink-01 below 1k/s",
+          "app": "ingest-gw",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [],
+          "events": 35,
+          "rule": "stream-throughput",
+          "active": "6 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "flink-01"
+        },
+        {
+          "id": "d165",
+          "msg": "Throughput on flink-02 below 1k/s",
+          "app": "reporting",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [],
+          "events": 35,
+          "rule": "stream-throughput",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "flink-02"
+        },
+        {
+          "id": "d166",
+          "msg": "Throughput on flink-03 below 1k/s",
+          "app": "orders-etl",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [],
+          "events": 48,
+          "rule": "stream-throughput",
+          "active": "13 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "flink-03"
+        },
+        {
+          "id": "d167",
+          "msg": "Throughput on flink-04 below 1k/s",
+          "app": "billing-etl",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [],
+          "events": 70,
+          "rule": "stream-throughput",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "flink-04"
+        },
+        {
+          "id": "d168",
+          "msg": "Throughput on flink-05 below 1k/s",
+          "app": "events-stream",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [],
+          "events": 6,
+          "rule": "stream-throughput",
+          "active": "7 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "flink-05"
+        },
+        {
+          "id": "d169",
+          "msg": "Throughput on flink-06 below 1k/s",
+          "app": "warehouse",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [],
+          "events": 30,
+          "rule": "stream-throughput",
+          "active": "15 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "flink-06",
+          "checked": false
+        },
+        {
+          "id": "d170",
+          "msg": "Throughput on flink-07 below 1k/s",
+          "app": "ingest-gw",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [],
+          "events": 78,
+          "rule": "stream-throughput",
+          "active": "1 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "flink-07"
+        },
+        {
+          "id": "d171",
+          "msg": "Throughput on flink-08 below 1k/s",
+          "app": "reporting",
+          "comp": "flink",
+          "schema": "v1",
+          "problems": [],
+          "events": 14,
+          "rule": "stream-throughput",
+          "active": "9 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "flink-08"
+        },
+        {
+          "id": "d172",
+          "msg": "Schema changed on registry-01",
+          "app": "orders-etl",
+          "comp": "registry",
+          "schema": "v1",
+          "problems": [],
+          "events": 36,
+          "rule": "schema-drift",
+          "active": "9 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "registry-01",
+          "checked": false
+        },
+        {
+          "id": "d173",
+          "msg": "Schema changed on registry-02",
+          "app": "billing-etl",
+          "comp": "registry",
+          "schema": "v1",
+          "problems": [],
+          "events": 40,
+          "rule": "schema-drift",
+          "active": "9 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "registry-02"
+        },
+        {
+          "id": "d174",
+          "msg": "Schema changed on registry-03",
+          "app": "events-stream",
+          "comp": "registry",
+          "schema": "v1",
+          "problems": [],
+          "events": 30,
+          "rule": "schema-drift",
+          "active": "7 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "registry-03"
+        },
+        {
+          "id": "d175",
+          "msg": "Schema changed on registry-04",
+          "app": "warehouse",
+          "comp": "registry",
+          "schema": "v1",
+          "problems": [],
+          "events": 40,
+          "rule": "schema-drift",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "registry-04"
+        },
+        {
+          "id": "d176",
+          "msg": "Schema changed on registry-05",
+          "app": "ingest-gw",
+          "comp": "registry",
+          "schema": "v1",
+          "problems": [],
+          "events": 10,
+          "rule": "schema-drift",
+          "active": "19 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "registry-05"
+        },
+        {
+          "id": "d177",
+          "msg": "Schema changed on registry-06",
+          "app": "reporting",
+          "comp": "registry",
+          "schema": "v1",
+          "problems": [],
+          "events": 104,
+          "rule": "schema-drift",
+          "active": "4 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "registry-06"
+        },
+        {
+          "id": "d178",
+          "msg": "Null rate above 5% in dq-01",
+          "app": "billing-etl",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 78,
+          "rule": "dq-null-rate",
+          "active": "4 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "dq-01"
+        },
+        {
+          "id": "d179",
+          "msg": "Null rate above 5% in dq-02",
+          "app": "events-stream",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 6,
+          "rule": "dq-null-rate",
+          "active": "21 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "dq-02"
+        },
+        {
+          "id": "d180",
+          "msg": "Null rate above 5% in dq-03",
+          "app": "warehouse",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 32,
+          "rule": "dq-null-rate",
+          "active": "17 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "dq-03"
+        },
+        {
+          "id": "d181",
+          "msg": "Null rate above 5% in dq-04",
+          "app": "ingest-gw",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 14,
+          "rule": "dq-null-rate",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "dq-04"
+        },
+        {
+          "id": "d182",
+          "msg": "Null rate above 5% in dq-05",
+          "app": "reporting",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 18,
+          "rule": "dq-null-rate",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "dq-05"
+        },
+        {
+          "id": "d183",
+          "msg": "Null rate above 5% in dq-06",
+          "app": "orders-etl",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 9,
+          "rule": "dq-null-rate",
+          "active": "23 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "dq-06"
+        },
+        {
+          "id": "d184",
+          "msg": "Null rate above 5% in dq-07",
+          "app": "billing-etl",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 14,
+          "rule": "dq-null-rate",
+          "active": "5 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "dq-07"
+        },
+        {
+          "id": "d185",
+          "msg": "Null rate above 5% in dq-08",
+          "app": "events-stream",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 60,
+          "rule": "dq-null-rate",
+          "active": "17 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "dq-08"
+        },
+        {
+          "id": "d186",
+          "msg": "Null rate above 5% in dq-09",
+          "app": "warehouse",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 6,
+          "rule": "dq-null-rate",
+          "active": "21 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "dq-09"
+        },
+        {
+          "id": "d187",
+          "msg": "Null rate above 5% in dq-10",
+          "app": "ingest-gw",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 30,
+          "rule": "dq-null-rate",
+          "active": "18 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "dq-10"
+        },
+        {
+          "id": "d188",
+          "msg": "Null rate above 5% in dq-11",
+          "app": "reporting",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 80,
+          "rule": "dq-null-rate",
+          "active": "21 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 8,
+          "node": "dq-11",
+          "checked": false
+        },
+        {
+          "id": "d189",
+          "msg": "Null rate above 5% in dq-12",
+          "app": "orders-etl",
+          "comp": "dq",
+          "schema": "v1",
+          "problems": [],
+          "events": 7,
+          "rule": "dq-null-rate",
+          "active": "16 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "dq-12",
+          "checked": false
+        },
+        {
+          "id": "d190",
+          "msg": "Backfill spark-01 made no progress for 1 h",
+          "app": "ingest-gw",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 48,
+          "rule": "backfill-stalled",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "spark-01",
+          "checked": false
+        },
+        {
+          "id": "d191",
+          "msg": "Backfill spark-02 made no progress for 1 h",
+          "app": "reporting",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 30,
+          "rule": "backfill-stalled",
+          "active": "12 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "spark-02"
+        },
+        {
+          "id": "d192",
+          "msg": "Backfill spark-03 made no progress for 1 h",
+          "app": "orders-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 20,
+          "rule": "backfill-stalled",
+          "active": "6 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "spark-03"
+        },
+        {
+          "id": "d193",
+          "msg": "Backfill spark-04 made no progress for 1 h",
+          "app": "billing-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 70,
+          "rule": "backfill-stalled",
+          "active": "17 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "spark-04"
+        },
+        {
+          "id": "d194",
+          "msg": "Orders load on spark-01 slower than 20 min",
+          "app": "ingest-gw",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 42,
+          "rule": "orders-load-time",
+          "active": "20 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "spark-01"
+        },
+        {
+          "id": "d195",
+          "msg": "Orders load on spark-02 slower than 20 min",
+          "app": "reporting",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 91,
+          "rule": "orders-load-time",
+          "active": "6 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "spark-02"
+        },
+        {
+          "id": "d196",
+          "msg": "Orders load on spark-03 slower than 20 min",
+          "app": "orders-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 7,
+          "rule": "orders-load-time",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "spark-03"
+        },
+        {
+          "id": "d197",
+          "msg": "Orders load on spark-04 slower than 20 min",
+          "app": "billing-etl",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 56,
+          "rule": "orders-load-time",
+          "active": "23 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "spark-04"
+        },
+        {
+          "id": "d198",
+          "msg": "Orders load on spark-05 slower than 20 min",
+          "app": "events-stream",
+          "comp": "spark",
+          "schema": "v1",
+          "problems": [],
+          "events": 56,
+          "rule": "orders-load-time",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "spark-05"
+        },
+        {
+          "id": "d199",
+          "msg": "Billing export on export-01 late by 1 h",
+          "app": "orders-etl",
+          "comp": "export",
+          "schema": "v1",
+          "problems": [],
+          "events": 11,
+          "rule": "billing-export-lag",
+          "active": "2 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "export-01"
+        },
+        {
+          "id": "d200",
+          "msg": "Billing export on export-02 late by 1 h",
+          "app": "billing-etl",
+          "comp": "export",
+          "schema": "v1",
+          "problems": [],
+          "events": 48,
+          "rule": "billing-export-lag",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "export-02"
+        },
+        {
+          "id": "d201",
+          "msg": "Billing export on export-03 late by 1 h",
+          "app": "events-stream",
+          "comp": "export",
+          "schema": "v1",
+          "problems": [],
+          "events": 42,
+          "rule": "billing-export-lag",
+          "active": "13 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "export-03"
+        },
+        {
+          "id": "d202",
+          "msg": "Warehouse load lag above 30m on warehouse-01",
+          "app": "orders-etl",
+          "comp": "warehouse",
+          "schema": "v2",
+          "problems": [],
+          "events": 12,
+          "rule": "wh-load-lag",
+          "active": "7 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "warehouse-01"
+        },
+        {
+          "id": "d203",
+          "msg": "Warehouse load lag above 30m on warehouse-02",
+          "app": "billing-etl",
+          "comp": "warehouse",
+          "schema": "v2",
+          "problems": [],
+          "events": 9,
+          "rule": "wh-load-lag",
+          "active": "6 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "warehouse-02"
+        },
+        {
+          "id": "d204",
+          "msg": "Warehouse load lag above 30m on warehouse-03",
+          "app": "events-stream",
+          "comp": "warehouse",
+          "schema": "v2",
+          "problems": [],
+          "events": 6,
+          "rule": "wh-load-lag",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "warehouse-03"
+        },
+        {
+          "id": "d205",
+          "msg": "Warehouse load lag above 30m on warehouse-04",
+          "app": "warehouse",
+          "comp": "warehouse",
+          "schema": "v2",
+          "problems": [],
+          "events": 1,
+          "rule": "wh-load-lag",
+          "active": "3 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-04"
+        },
+        {
+          "id": "d206",
+          "msg": "Warehouse load lag above 30m on warehouse-05",
+          "app": "ingest-gw",
+          "comp": "warehouse",
+          "schema": "v2",
+          "problems": [],
+          "events": 14,
+          "rule": "wh-load-lag",
+          "active": "10 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "warehouse-05"
+        },
+        {
+          "id": "d207",
+          "msg": "Warehouse load lag above 30m on warehouse-06",
+          "app": "reporting",
+          "comp": "warehouse",
+          "schema": "v2",
+          "problems": [],
+          "events": 1,
+          "rule": "wh-load-lag",
+          "active": "15 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "warehouse-06"
+        },
+        {
+          "id": "d208",
+          "msg": "Consumer stalled",
+          "app": "reporting",
+          "comp": "kafka",
+          "schema": "v2",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 6,
+          "rule": "consumer-stalled",
+          "active": "17 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 3,
+          "node": "kafka-01"
+        },
+        {
+          "id": "d209",
+          "msg": "Consumer stalled",
+          "app": "orders-etl",
+          "comp": "kafka",
+          "schema": "v2",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 3,
+          "rule": "consumer-stalled",
+          "active": "21 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 1,
+          "node": "kafka-02"
+        },
+        {
+          "id": "d210",
+          "msg": "Consumer stalled",
+          "app": "billing-etl",
+          "comp": "kafka",
+          "schema": "v2",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 4,
+          "rule": "consumer-stalled",
+          "active": "21 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 2,
+          "node": "kafka-03"
+        },
+        {
+          "id": "d211",
+          "msg": "Consumer stalled",
+          "app": "events-stream",
+          "comp": "kafka",
+          "schema": "v2",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 12,
+          "rule": "consumer-stalled",
+          "active": "22 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "kafka-04"
+        },
+        {
+          "id": "d212",
+          "msg": "Consumer stalled",
+          "app": "warehouse",
+          "comp": "kafka",
+          "schema": "v2",
+          "problems": [
+            "Generic message"
+          ],
+          "events": 8,
+          "rule": "consumer-stalled",
+          "active": "16 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "kafka-05"
+        },
+        {
+          "id": "d213",
+          "msg": "Node gateway-01 alive",
+          "app": "reporting",
+          "comp": "gateway",
+          "schema": "v2",
+          "problems": [
+            "Heartbeat",
+            "Hidden in panel"
+          ],
+          "events": 190,
+          "rule": "ingest-node-alive",
+          "active": "2 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 95,
+          "node": "gateway-01",
+          "checked": false
+        },
+        {
+          "id": "d214",
+          "msg": "Node gateway-02 alive",
+          "app": "orders-etl",
+          "comp": "gateway",
+          "schema": "v2",
+          "problems": [
+            "Heartbeat",
+            "Hidden in panel"
+          ],
+          "events": 114,
+          "rule": "ingest-node-alive",
+          "active": "2 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 114,
+          "node": "gateway-02",
+          "checked": false
+        },
+        {
+          "id": "d215",
+          "msg": "Node gateway-03 alive",
+          "app": "billing-etl",
+          "comp": "gateway",
+          "schema": "v2",
+          "problems": [
+            "Heartbeat",
+            "Hidden in panel"
+          ],
+          "events": 180,
+          "rule": "ingest-node-alive",
+          "active": "4 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 60,
+          "node": "gateway-03",
+          "checked": false
+        },
+        {
+          "id": "d216",
+          "msg": "ETL job spark-01 missed its SLA by 30 min",
+          "app": "reporting",
+          "comp": "spark",
+          "schema": "v2",
+          "problems": [],
+          "events": 12,
+          "rule": "etl-job-sla",
+          "active": "19 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 6,
+          "node": "spark-01",
+          "checked": false
+        },
+        {
+          "id": "d217",
+          "msg": "ETL job spark-02 missed its SLA by 30 min",
+          "app": "orders-etl",
+          "comp": "spark",
+          "schema": "v2",
+          "problems": [],
+          "events": 12,
+          "rule": "etl-job-sla",
+          "active": "14 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 4,
+          "node": "spark-02",
+          "checked": false
+        },
+        {
+          "id": "d218",
+          "msg": "ETL job spark-03 missed its SLA by 30 min",
+          "app": "billing-etl",
+          "comp": "spark",
+          "schema": "v2",
+          "problems": [],
+          "events": 7,
+          "rule": "etl-job-sla",
+          "active": "23 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "spark-03",
+          "checked": false
+        },
+        {
+          "id": "d219",
+          "msg": "ETL job spark-04 missed its SLA by 30 min",
+          "app": "events-stream",
+          "comp": "spark",
+          "schema": "v2",
+          "problems": [],
+          "events": 15,
+          "rule": "etl-job-sla",
+          "active": "6 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "spark-04",
+          "checked": false
+        },
+        {
+          "id": "d220",
+          "msg": "ETL job spark-05 missed its SLA by 30 min",
+          "app": "warehouse",
+          "comp": "spark",
+          "schema": "v2",
+          "problems": [],
+          "events": 21,
+          "rule": "etl-job-sla",
+          "active": "9 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 7,
+          "node": "spark-05"
+        },
+        {
+          "id": "d221",
+          "msg": "ETL job spark-06 missed its SLA by 30 min",
+          "app": "ingest-gw",
+          "comp": "spark",
+          "schema": "v2",
+          "problems": [],
+          "events": 10,
+          "rule": "etl-job-sla",
+          "active": "4 h",
+          "pattern": null,
+          "firstSeen": "Nov 16, 08:12",
+          "lastSeen": "Nov 22, 23:40",
+          "cycles": 5,
+          "node": "spark-06"
+        }
+      ]
+    },
+    {
+      "id": "identity",
+      "name": "Identity & Access",
+      "phaseIdx": 2,
+      "history": [],
+      "rules": {},
+      "alerts": [],
+      "folders": [],
+      "v1ops": [],
+      "v2ops": [
+        "Appchi - identity"
+      ]
+    },
+    {
+      "id": "mobile",
+      "name": "Mobile Apps",
+      "phaseIdx": 1,
+      "history": [],
+      "rules": {},
+      "alerts": [],
+      "folders": [],
+      "v1ops": [
+        "mobile"
+      ],
+      "v2ops": [
+        "Appchi - notifications"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+# OpenShift Template for one Route from an old host (the portal's, the migration tool's) to Icecream.
+#
+# A Template cannot repeat an object, so README.md "Install" renders this once for each host of
+# LEGACY_HOSTS, with the same values.env (for ROUTE_TIMEOUT). The app itself redirects the old addresses (alerts-bi-portal and the migration
+# tool) to their Icecream pages; this Route only brings the old host name to the same frontend.
+# It carries no certificate: when the old Route had its own, README.md "Import the old registry at
+# cutover" copies it onto this one with `oc patch` (a PEM does not fit a --param-file line).
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: icecream-legacy-route
+  annotations:
+    description: A Route from one old host name to the Icecream frontend.
+objects:
+  - apiVersion: route.openshift.io/v1
+    kind: Route
+    metadata:
+      name: "${ROUTE_NAME}"
+      labels: {app: icecream-frontend, app.kubernetes.io/part-of: icecream}
+      annotations:
+        haproxy.router.openshift.io/timeout: "${ROUTE_TIMEOUT}"
+    spec:
+      host: "${LEGACY_HOST}"
+      to: {kind: Service, name: icecream-frontend}
+      port: {targetPort: http}
+      tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}
+
+parameters:
+  - name: LEGACY_HOST
+    description: The old host name, without a scheme.
+    required: true
+  - name: ROUTE_NAME
+    description: A name for the Route, unique in the project.
+    required: true
+  - name: ROUTE_TIMEOUT
+    description: Router timeout for requests; the same as icecream.yaml's (values.env).
+    value: 30m

@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 
 from env_file import update_env_file
-from seed_data import DATA_SOURCE, ROOT_RECEIVER, TEAMS, Team, all_rules
+from seed_data import DATA_SOURCE, FOLDERS, POLICIES, ROOT_RECEIVER, all_rules, contact_point_uid
 
 DEFAULT_GRAFANA_URL = "http://127.0.0.1:3400"
 ADMIN_AUTH = ("admin", "admin")  # local only, set by the compose file
@@ -71,45 +71,45 @@ def seed_data_source(http: httpx.Client) -> None:
     )
 
 
-def seed_folders(http: httpx.Client, teams: tuple[Team, ...]) -> None:
-    for team in teams:
-        path = f"/api/folders/{team.folder_uid}"
+def seed_folders(http: httpx.Client, folders: Mapping[str, str]) -> None:
+    for uid, title in folders.items():
+        path = f"/api/folders/{uid}"
         _save(
             http,
             exists=_exists(http, path),
             create_path="/api/folders",
             update_path=path,
-            body={"uid": team.folder_uid, "title": team.name, "overwrite": True},
+            body={"uid": uid, "title": title, "overwrite": True},
         )
 
 
-def seed_contact_points(http: httpx.Client, teams: tuple[Team, ...]) -> None:
+def seed_contact_points(http: httpx.Client, policies: list[str]) -> None:
     path = "/api/v1/provisioning/contact-points"
     existing = {point["uid"] for point in _send(http, "GET", path)}
-    for team in teams:
+    for policy in policies:
+        uid = contact_point_uid(policy)
         point = {
-            "uid": team.contact_point_uid,
-            "name": team.operator,
+            "uid": uid,
+            "name": policy,
             "type": "webhook",
-            "settings": {"url": f"http://localhost:9/{team.contact_point_uid}"},
+            "settings": {"url": f"http://localhost:9/{uid}"},
         }
         _save(
             http,
-            exists=team.contact_point_uid in existing,
+            exists=uid in existing,
             create_path=path,
-            update_path=f"{path}/{team.contact_point_uid}",
+            update_path=f"{path}/{uid}",
             body=point,
             headers=EDITABLE,
         )
 
 
-def seed_policies(http: httpx.Client, teams: tuple[Team, ...]) -> None:
-    """One route per team: the `Appchi - <team>` label sends the alert to its contact point."""
+def seed_policies(http: httpx.Client, policies: list[str]) -> None:
+    """One route per policy: the `Appchi - <operator>` label sends the alert to its contact point."""
     tree = {
         "receiver": ROOT_RECEIVER,
         "routes": [
-            {"receiver": team.operator, "object_matchers": [[team.operator, "=", "true"]]}
-            for team in teams
+            {"receiver": policy, "object_matchers": [[policy, "=", "true"]]} for policy in policies
         ],
     }
     _send(http, "PUT", "/api/v1/provisioning/policies", tree, EDITABLE)
@@ -155,15 +155,15 @@ def main(grafana_url: str = DEFAULT_GRAFANA_URL, env_path: Path = Path(".env")) 
     rules = list(all_rules())
     with httpx.Client(base_url=grafana_url, auth=ADMIN_AUTH, timeout=15.0) as http:
         seed_data_source(http)
-        seed_folders(http, TEAMS)
-        seed_contact_points(http, TEAMS)
-        seed_policies(http, TEAMS)
+        seed_folders(http, FOLDERS)
+        seed_contact_points(http, POLICIES)
+        seed_policies(http, POLICIES)
         seed_rules(http, rules)
         token = seed_token(http)
     update_env_file(env_path, {"GRAFANA_URL": grafana_url, "GRAFANA_ADMIN_TOKEN": token})
     print(
-        f"Seeded {grafana_url}: 1 data source, {len(TEAMS)} folders, "
-        f"{len(TEAMS)} contact points, {len(rules)} rules, 1 service-account token."
+        f"Seeded Grafana: 1 data source, {len(FOLDERS)} folders, "
+        f"{len(POLICIES)} contact points, {len(rules)} rules, 1 service-account token."
     )
     print(f"Wrote GRAFANA_URL and GRAFANA_ADMIN_TOKEN to {env_path}.")
 
