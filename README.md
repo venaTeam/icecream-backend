@@ -61,7 +61,7 @@ reads these, and the backend won't start when one is wrong:
 | `LLM_API_KEY` | unset | sent as the bearer key; never logged |
 | `LLM_TIMEOUT_MS` | `120000` | per model call, at least `1000` |
 | `LLM_MAX_COMPLETION_TOKENS` | `0` | `0` = not sent |
-| `ASSISTANT_MAX_TOOL_STEPS` | `6` | tool calls in one answer |
+| `ASSISTANT_MAX_TOOL_STEPS` | `6` | model rounds with tools in one answer |
 | `ASSISTANT_MAX_CONCURRENCY` | `4` | answers in flight; more get 429 `busy` |
 | `ASSISTANT_TURN_DEADLINE_MS` | `240000` | one answer, at least `30000`; under the Route and nginx timeouts |
 | `ASSISTANT_DRY_RUN_ENABLED` | `false` | offers the Grafana backtest tool |
