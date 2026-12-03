@@ -60,16 +60,20 @@ reads these, and the backend won't start when one is wrong:
 | `LLM_MODEL` | none, required | the model id |
 | `LLM_API_KEY` | unset | sent as the bearer key; never logged |
 | `LLM_TIMEOUT_MS` | `120000` | per model call, at least `1000` |
-| `LLM_MAX_COMPLETION_TOKENS` | `0` | the answer's token limit; `0` = not sent |
+| `LLM_MAX_COMPLETION_TOKENS` | `4096` | each model call's token limit; `0` = not sent |
 | `LLM_MAX_TOKENS_FIELD` | `max_tokens` | the request field that carries the limit: `max_tokens` or `max_completion_tokens` |
 | `ASSISTANT_MAX_TOOL_STEPS` | `6` | model rounds with tools in one answer |
-| `ASSISTANT_MAX_CONCURRENCY` | `4` | answers in flight; more get 429 `busy` |
+| `ASSISTANT_MAX_TOOL_CALLS` | `16` | tool calls in one answer, over all rounds; the rest are refused unrun |
+| `ASSISTANT_MAX_CONCURRENCY` | `4` | answers in flight, at most one per person; more get 429 `busy` |
 | `ASSISTANT_TURN_DEADLINE_MS` | `240000` | one answer, at least `30000`; under the Route and nginx timeouts |
 | `ASSISTANT_DRY_RUN_ENABLED` | `false` | offers the Grafana backtest tool |
 | `ASSISTANT_METRICS_TOKEN` | unset | bearer token for `GET /api/assistant/metrics` (Prometheus); unset, that route is 404 |
 
 The metrics carry counts and answer times only: no login, team, message, answer, label or
 annotation.
+
+The per-person limits (one answer in flight, 20 context searches per 10 s) are kept in the
+process: they hold for one replica only. An answer stops when the person disconnects.
 
 ### The model server
 

@@ -26,10 +26,16 @@ class AssistantSettings:
     # SecretStr: neither this nor the metrics token shows in a repr or a log line.
     llm_api_key: SecretStr | None = None
     llm_timeout_ms: float = 120000
-    # 0 = not sent.
-    llm_max_completion_tokens: int = 0
+    # A cap on each model reply (EA-4): the eval's biggest turn wrote 3.1k tokens over all its
+    # calls together, so 4096 per call leaves room for a real answer and bounds a steered one.
+    # Sent as LLM_MAX_TOKENS_FIELD. 0 = not sent.
+    llm_max_completion_tokens: int = 4096
     llm_max_tokens_field: str = "max_tokens"
     max_tool_steps: int = 6
+    # Tool calls per turn, across all rounds (EA-4): the eval's busiest turn made 10 (a folder
+    # review); a migration with one retry makes about 8. 16 leaves room for both and caps the
+    # tool text a steered turn can pile into the prompt at 16 x 12k characters.
+    max_tool_calls: int = 16
     max_concurrency: int = 4
     # Must stay under the Route and nginx timeouts.
     turn_deadline_ms: float = 240000
@@ -80,6 +86,7 @@ class AssistantSettings:
             ),
             llm_max_tokens_field=env.get("LLM_MAX_TOKENS_FIELD") or cls.llm_max_tokens_field,
             max_tool_steps=whole("ASSISTANT_MAX_TOOL_STEPS", cls.max_tool_steps),
+            max_tool_calls=whole("ASSISTANT_MAX_TOOL_CALLS", cls.max_tool_calls),
             max_concurrency=whole("ASSISTANT_MAX_CONCURRENCY", cls.max_concurrency),
             turn_deadline_ms=number("ASSISTANT_TURN_DEADLINE_MS", cls.turn_deadline_ms),
             dry_run_enabled=env.get("ASSISTANT_DRY_RUN_ENABLED") == "true",
@@ -95,6 +102,8 @@ class AssistantSettings:
             errors.append("LLM_MAX_TOKENS_FIELD must be max_tokens or max_completion_tokens")
         if settings.max_tool_steps < 1:
             errors.append("ASSISTANT_MAX_TOOL_STEPS must be at least 1")
+        if settings.max_tool_calls < 1:
+            errors.append("ASSISTANT_MAX_TOOL_CALLS must be at least 1")
         if settings.max_concurrency < 1:
             errors.append("ASSISTANT_MAX_CONCURRENCY must be at least 1")
         if settings.turn_deadline_ms < MIN_TURN_DEADLINE_MS:

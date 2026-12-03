@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from dataclasses import replace
 from typing import Any
 
@@ -128,7 +129,7 @@ def mock_rule(mock: respx.MockRouter, rule: dict[str, Any] | None = None) -> Non
     ("method", "path"),
     [
         ("POST", "/api/assistant/chat"),
-        ("GET", "/api/assistant/context-search?q=kafka"),
+        ("POST", "/api/assistant/context-search"),
         ("POST", "/api/assistant/migrations/o1"),
         ("GET", "/api/assistant/metrics"),
     ],
@@ -148,7 +149,7 @@ def test_every_route_is_404_when_off(
     ("method", "path"),
     [
         ("POST", "/api/assistant/chat"),
-        ("GET", "/api/assistant/context-search?q=kafka"),
+        ("POST", "/api/assistant/context-search"),
         ("POST", "/api/assistant/migrations/o1"),
     ],
 )
@@ -418,7 +419,7 @@ def test_a_proposal_is_only_a_card(
     body = logged_in.post(
         "/api/assistant/chat",
         json=ask(
-            "Migrate o1, component broker",
+            "Migrate o1, component broker, operator Appchi - ops",
             rule_url=f"{GRAFANA}/alerting/grafana/o1/view",
             team="t1",
         ),
@@ -489,7 +490,7 @@ def test_finds_rules_and_folders_the_person_may_view(
     logged_in: TestClient, mock: respx.MockRouter
 ) -> None:
     mock_search(mock, SEARCH_RULES)
-    response = logged_in.get(PATH, params={"q": "pay"})
+    response = logged_in.post(PATH, json={"q": "pay"})
     assert response.status_code == 200
     body = response.json()
     # r2 matches by its own title (first), r1 by its folder's name; r3's folder is hidden.
@@ -513,21 +514,21 @@ def test_context_search_shows_only_viewable_folders(
     logged_in: TestClient, mock: respx.MockRouter
 ) -> None:
     mock_search(mock, SEARCH_RULES)
-    assert logged_in.get(PATH, params={"q": "payroll"}).json() == {"rules": [], "folders": []}
-    assert "Payroll" not in logged_in.get(PATH, params={"q": "r3"}).text
+    assert logged_in.post(PATH, json={"q": "payroll"}).json() == {"rules": [], "folders": []}
+    assert "Payroll" not in logged_in.post(PATH, json={"q": "r3"}).text
 
 
 def test_a_failed_check_hides_the_folder(logged_in: TestClient, mock: respx.MockRouter) -> None:
     mock_search(mock, SEARCH_RULES)
     mock_permissions(mock, [], "f2").mock(return_value=httpx.Response(500))
-    body = logged_in.get(PATH, params={"q": "pay"}).json()
+    body = logged_in.post(PATH, json={"q": "pay"}).json()
     assert [r["uid"] for r in body["rules"]] == ["r1"]
     assert [f["uid"] for f in body["folders"]] == ["f1"]
 
 
 def test_only_matching_folders_are_checked(logged_in: TestClient, mock: respx.MockRouter) -> None:
     mock_search(mock, SEARCH_RULES)
-    logged_in.get(PATH, params={"q": "db conn"})
+    logged_in.post(PATH, json={"q": "db conn"})
     checked = {
         c.request.url.path.rsplit("/", 1)[1]
         for c in mock.calls
@@ -547,24 +548,24 @@ def test_name_matches_come_before_folder_matches(
             grafana_rule("c", "Payment errors", folder="f1"),
         ],
     )
-    body = logged_in.get(PATH, params={"q": "pay"}).json()
+    body = logged_in.post(PATH, json={"q": "pay"}).json()
     assert [r["uid"] for r in body["rules"]] == ["c", "b", "a"]
 
 
 def test_a_mixed_case_uid_is_found_exactly(logged_in: TestClient, mock: respx.MockRouter) -> None:
     mock_search(mock, [grafana_rule("AbC123", "Broker down", folder="f1")])
-    body = logged_in.get(PATH, params={"q": "AbC123"}).json()
+    body = logged_in.post(PATH, json={"q": "AbC123"}).json()
     assert [r["uid"] for r in body["rules"]] == ["AbC123"]
 
 
 def test_caps_each_list_at_ten(logged_in: TestClient, mock: respx.MockRouter) -> None:
     mock_search(mock, [grafana_rule(f"p{i}", f"Pay {i}", folder="f1") for i in range(15)])
-    assert len(logged_in.get(PATH, params={"q": "pay"}).json()["rules"]) == 10
+    assert len(logged_in.post(PATH, json={"q": "pay"}).json()["rules"]) == 10
 
 
 @pytest.mark.parametrize("q", ["", "   ", "x" * 101])
 def test_bad_queries_are_400(logged_in: TestClient, q: str) -> None:
-    response = logged_in.get(PATH, params={"q": q})
+    response = logged_in.post(PATH, json={"q": q})
     assert (response.status_code, response.json()["error"]) == (400, "bad_request")
 
 
@@ -648,3 +649,217 @@ def test_the_card_calls_migrate_as_the_person_keeping_the_original(
     assert (login, uid, kwargs) == ("alice", "o1", {"created_via": "assistant"})
     assert (body.folder_url, body.delete_original, body.updated) == (None, False, CARD["updated"])
     assert (body.team, body.values, body.policy) == (CARD["team"], CARD["values"], CARD["policy"])
+
+
+# EA-4: what injected text can steer, and what one person can spend
+
+
+def llm_tool_calls(name: str, arguments: list[dict[str, Any]]) -> httpx.Response:
+    calls = [
+        {"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(a)}}
+        for i, a in enumerate(arguments)
+    ]
+    message = {"role": "assistant", "content": None, "tool_calls": calls}
+    return httpx.Response(200, json={"choices": [{"index": 0, "message": message}]})
+
+
+def test_a_card_is_only_for_the_rule_open_beside_the_chat(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    """I1: text in o1 steers the model to propose o2's migration; only o1 gets a card."""
+    mock_rule(mock)
+    mock.get(f"{RULES}/o2").respond(json=grafana_rule("o2", "Payments latency"))
+    llm = mock.post(LLM).mock(
+        side_effect=[
+            llm_tool_call("propose_migration", {**DRAFT, "rule_url": "o2"}),
+            llm_tool_call("propose_migration", DRAFT),
+            llm_text("Review the card."),
+        ]
+    )
+    body = logged_in.post(
+        "/api/assistant/chat",
+        json=ask(
+            "Migrate this rule, component broker, operator Appchi - ops",
+            rule_url=f"{GRAFANA}/alerting/grafana/o1/view",
+            team="t1",
+        ),
+    ).json()
+    assert [card["rule_uid"] for card in body["migrations"]] == ["o1"]
+    refused = json.loads(llm.calls[1].request.content)["messages"][-1]["content"]
+    assert "cards are for the rule open beside the chat" in refused
+
+
+def test_a_person_with_a_turn_in_flight_gets_429(
+    logged_in: TestClient, app: FastAPI, mock: respx.MockRouter
+) -> None:
+    """I2: one turn in flight per person; another person's turn doesn't count."""
+    runtime = app.state.assistant
+    llm = mock.post(LLM).mock(return_value=llm_text("ok"))
+    runtime.in_flight.add("alice")  # alice's first question is still running
+    response = logged_in.post("/api/assistant/chat", json=ask("hi"))
+    assert (response.status_code, response.json()) == (
+        429,
+        {"error": "busy", "message": "Assistant is busy, try again in a moment."},
+    )
+    assert not llm.called
+    runtime.in_flight.clear()
+    runtime.in_flight.add("bob")
+    assert logged_in.post("/api/assistant/chat", json=ask("hi")).status_code == 200
+    assert runtime.in_flight == {"bob"}  # alice's turn is done and let go
+
+
+def test_a_failed_turn_lets_the_person_ask_again(
+    logged_in: TestClient, app: FastAPI, mock: respx.MockRouter
+) -> None:
+    mock.post(LLM).mock(side_effect=[httpx.Response(500), llm_text("ok")])
+    assert logged_in.post("/api/assistant/chat", json=ask("hi")).status_code == 502
+    assert app.state.assistant.in_flight == set()
+    assert logged_in.post("/api/assistant/chat", json=ask("hi")).status_code == 200
+
+
+def test_context_search_is_rate_limited_per_person(
+    logged_in: TestClient, app: FastAPI, mock: respx.MockRouter
+) -> None:
+    from icecream.assistant.runtime import SEARCH_LIMIT
+
+    mock_search(mock, SEARCH_RULES)
+    for _ in range(SEARCH_LIMIT):
+        assert logged_in.post(PATH, json={"q": "pay"}).status_code == 200
+    response = logged_in.post(PATH, json={"q": "pay"})
+    assert (response.status_code, response.json()["error"]) == (429, "busy")
+    assert app.state.assistant.may_search("bob", 0.0)  # another person still may
+
+
+def test_the_search_window_moves_on() -> None:
+    from icecream.assistant.runtime import SEARCH_LIMIT, SEARCH_WINDOW_S, AssistantRuntime
+
+    runtime = AssistantRuntime(*[None] * 6)  # type: ignore[arg-type]
+    assert all(runtime.may_search("alice", 0.0) for _ in range(SEARCH_LIMIT))
+    assert not runtime.may_search("alice", 1.0)
+    assert runtime.may_search("alice", SEARCH_WINDOW_S)
+
+
+def test_sixty_tool_calls_in_one_reply_stop_at_the_cap(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    """I3: the review's probe P3, one reply with 60 check_rule calls, now runs 16."""
+    mock_rule(mock)
+    evaluate = mock.post(f"{COMPLIANCE}/api/v1/evaluate").respond(json=EVALUATION)
+    mock.post(LLM).mock(
+        side_effect=[
+            llm_tool_calls("check_rule", [{"rule_url": "o1"}] * 60),
+            llm_text("Checked."),
+        ]
+    )
+    body = logged_in.post("/api/assistant/chat", json=ask("Check every rule")).json()
+    assert evaluate.call_count == 16
+    assert [s["ok"] for s in body["steps"]] == [True] * 16 + [False] * 44
+
+
+def test_each_model_call_is_capped_by_default(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    """I3: a cap on the model's output, in EA-1's field, without any setting."""
+    llm = mock.post(LLM).mock(return_value=llm_text("ok"))
+    assert logged_in.post("/api/assistant/chat", json=ask("hi")).status_code == 200
+    sent = json.loads(llm.calls.last.request.content)
+    assert sent["max_tokens"] == 4096 and "max_completion_tokens" not in sent
+
+
+def test_a_turn_stops_when_the_person_leaves(
+    logged_in: TestClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I3: the person closed the tab; the turn is cancelled and its slot let go."""
+    from icecream.assistant import routes
+
+    monkeypatch.setattr(routes, "DISCONNECT_POLL_S", 0.01)
+    started: list[bool] = []
+    cancelled: list[bool] = []
+
+    async def endless(*_args: Any, **_kwargs: Any) -> None:
+        started.append(True)
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(routes, "run_turn", endless)
+    cookie = "; ".join(f"{name}={value}" for name, value in logged_in.cookies.items())
+    body = json.dumps(ask("hi")).encode()
+
+    async def call() -> list[dict[str, Any]]:
+        sent: list[dict[str, Any]] = []
+        incoming = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def receive() -> dict[str, Any]:
+            if incoming:
+                return incoming.pop(0)
+            if started:
+                return {"type": "http.disconnect"}  # the person is gone once the turn runs
+            await asyncio.sleep(3600)
+            return {}
+
+        async def send(message: dict[str, Any]) -> None:
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/assistant/chat",
+            "raw_path": b"/api/assistant/chat",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"host", b"testserver"),
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+                (b"cookie", cookie.encode()),
+            ],
+            "client": ("testclient", 50000),
+            "server": ("testserver", 80),
+        }
+        await asyncio.wait_for(app(scope, receive, send), timeout=10)
+        return sent
+
+    sent = logged_in.portal.call(call)  # type: ignore[union-attr]
+    assert started and cancelled
+    assert sent[0]["status"] == 499
+    assert app.state.assistant.in_flight == set()
+
+
+def test_a_card_for_an_operator_the_person_cannot_see_is_refused(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    """M1: an operator that exists, on none of the person's rules, only when they named it."""
+    mock_rule(mock)
+    mock.get(f"{COMPLIANCE}/api/v1/notification-policies").respond(
+        json={"policies": ["Appchi - ops", "Appchi - vendorx"]}
+    )
+    draft = {
+        **DRAFT,
+        "labels": {"Send-Alert": "true", "Appchi - vendorx": "true", "component": "broker"},
+    }
+    open_rule = {"rule_url": f"{GRAFANA}/alerting/grafana/o1/view", "team": "t1"}
+    mock.post(LLM).mock(
+        side_effect=[llm_tool_call("propose_migration", draft), llm_text("Review the card.")] * 2
+    )
+    steered = ask("Migrate this rule, component broker", **open_rule)
+    assert logged_in.post("/api/assistant/chat", json=steered).json()["migrations"] == []
+    named = ask("Migrate this rule, component broker, use Appchi - vendorx", **open_rule)
+    [card] = logged_in.post("/api/assistant/chat", json=named).json()["migrations"]
+    assert card["policy"] == "Appchi - vendorx"
+
+
+def test_mount_says_the_assistant_is_on_and_names_only_the_model(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    """M5: one line at startup; never the model URL's credentials or the key."""
+    caplog.set_level(logging.INFO, logger="icecream.assistant.routes")
+    memory_app(settings)
+    [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Assistant on")]
+    assert line == "Assistant on: model test-model, dry run off, metrics on"
+    assert "sk-LLMKEY-canary" not in caplog.text and "llm.test" not in caplog.text

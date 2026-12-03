@@ -1,6 +1,8 @@
 """One chat turn: let the model call tools in rounds, then return its answer.
 
-Limits: at most `max_steps` tool rounds, and the whole turn inside `deadline_s`. When
+Limits: at most `max_steps` tool rounds, `max_tool_calls` tool runs over the whole turn (the
+rest of a reply's calls are answered TOOL_LIMIT without running), and the whole turn inside
+`deadline_s`. When
 either runs out, the model is asked once more without tools so it has to answer, as long
 as FINAL_ANSWER_MIN_S remain; otherwise the turn times out.
 """
@@ -28,6 +30,11 @@ NARRATION = re.compile(
 NARRATION_MAX_CHARS = 240
 UNKNOWN_TOOL = "unknown"
 TOOL_TIMEOUT = {"error": "The lookup took too long.", "code": "TIMEOUT"}
+TOOL_LIMIT = {
+    "error": "Tool call limit for this answer reached: answer with what you have, and ask the "
+    "user to continue in the next message.",
+    "code": "TOOL_LIMIT",
+}
 
 
 class ModelLike(Protocol):
@@ -71,6 +78,7 @@ async def run_turn(
     model: ModelLike,
     tools: ToolRunner,
     max_steps: int,
+    max_tool_calls: int,
     deadline_s: float,
     llm_timeout_s: float,
     clock: Callable[[], float],
@@ -139,7 +147,11 @@ async def run_turn(
             }
         )
         for tool_call in reply.tool_calls:
-            outcome = await _run_tool(tools, tool_call.name, tool_call.arguments, remaining())
+            if len(result.steps) < max_tool_calls:
+                outcome = await _run_tool(tools, tool_call.name, tool_call.arguments, remaining())
+            else:
+                label = TOOL_LABELS.get(tool_call.name, "Unknown tool")
+                outcome = ToolOutcome(dict(TOOL_LIMIT), False, label)
             messages.append(
                 {
                     "role": "tool",

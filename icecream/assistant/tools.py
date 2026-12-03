@@ -29,6 +29,8 @@ log = logging.getLogger(__name__)
 MAX_TOOL_RESULT_CHARS = 12000
 # Yarin 2026-12-03: approved.
 NO_TEAM = "Open this rule from your team's page to migrate it."
+# A card is for the rule open beside the chat, never one named by the rule's own text (D4a).
+OTHER_RULE = "cards are for the rule open beside the chat; propose a migration only for that rule"
 DRY_RUN_SAMPLE = 10
 # Each dry run replays a week of the rule twice in Grafana: a few per answer at most.
 MAX_DRY_RUNS_PER_TURN = 3
@@ -457,6 +459,8 @@ class Toolbox:
         if not self._team:
             return _refused(NO_TEAM)
         target = await self._backend.migration_target(rule_url)
+        if self._open_rule_uid and target["rule_uid"] != self._open_rule_uid:
+            return _refused(OTHER_RULE)
         if target["migrated"]:
             return _refused("This rule is already migrated; its V2 copy exists.")
         if target["is_v2"]:
@@ -509,15 +513,28 @@ class Toolbox:
         built_labels, built_annotations = build_labels(self._schema, values, policy)
         # Check and show exactly what migrate will write: V1 annotations are kept.
         written_annotations = {**original, **built_annotations}
+        shown = await self._backend.visible_operators()
         problems = validate_draft(
             built_labels,
             written_annotations,
             self._schema,
             await self._backend.operators(),
-            shown=await self._backend.visible_operators(),
+            shown=shown,
         )
         if problems:
             return {"proposed": False, "problems": problems}
+        # An operator that exists but is on none of the person's rules pages someone else's
+        # on-call: only when the person named it themselves (EA-4 M1).
+        said = [text.casefold() for text in self.turn.user_texts]
+        if policy not in shown and not any(policy.casefold() in text for text in said):
+            problem = (
+                f"'{policy}' is not on any rule the user can see; ask the user which operator "
+                "(notification policy) their team uses"
+            )
+            return {
+                "proposed": False,
+                "problems": [{"field": OPERATOR_FIELD, "location": "label", "problem": problem}],
+            }
         try:
             check_values(self._schema, values, v2=True)
         except ApiError as exc:
@@ -551,7 +568,14 @@ class Toolbox:
             for key in {**annotations, **labels}
             if key not in fields and not key.startswith(OPERATOR_LABEL_PREFIX)
         ]
-        return {"proposed": True, "not_on_card": sorted(not_on_card)}
+        # The V1 annotations the new rule keeps as they are (A3): the model must not tell the
+        # user one is dropped when it isn't (eval I1).
+        carried_over = [key for key, value in original.items() if written_annotations[key] == value]
+        return {
+            "proposed": True,
+            "not_on_card": sorted(not_on_card),
+            "v1_annotations_carried_over": sorted(carried_over),
+        }
 
     async def run(self, name: str, arguments: str) -> ToolOutcome:
         label = TOOL_LABELS.get(name, "Unknown tool")

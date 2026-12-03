@@ -121,6 +121,7 @@ async def round_trip(settings: AssistantSettings, *, max_steps: int) -> tuple[Re
             model=model,
             tools=Tools(),
             max_steps=max_steps,
+            max_tool_calls=settings.max_tool_calls,
             deadline_s=settings.turn_deadline_ms / 1000,
             llm_timeout_s=settings.llm_timeout_ms / 1000,
             clock=time.monotonic,

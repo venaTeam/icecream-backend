@@ -38,12 +38,14 @@ async def rule_evidence(
     *,
     schema: StandardSchema,
     timeout: float = PREVIEW_TIMEOUT_S,
+    may_query: bool = True,
 ) -> Evidence:
     """The evidence for a rule the caller may already VIEW (checked by the caller of this).
 
     The preview runs the rule's stored queries with Icecream's service account (Yarin,
-    2026-12-03: as Icecream's own screens, after the View check). Any failure of the preview
-    leaves the rest of the evidence.
+    2026-12-03: as Icecream's own screens, after the View check), and only when the caller
+    may query the rule's data sources (`may_query`, EA-4 I4): otherwise it is "forbidden".
+    Any failure of the preview leaves the rest of the evidence.
     """
     labels = {str(k): str(v) for k, v in (rule.get("labels") or {}).items()}
     annotations = {str(k): str(v) for k, v in (rule.get("annotations") or {}).items()}
@@ -67,28 +69,31 @@ async def rule_evidence(
     condition = str(rule.get("condition") or "")
     query = None
     unavailable: str | None = None
-    try:
-        # A hard limit: httpx's timeout applies per phase, not to the whole call.
-        result = await asyncio.wait_for(
-            grafana.eval_rule(list(rule.get("data") or []), condition), timeout
-        )
-        if _has_error(result):
+    if not may_query:
+        unavailable = "forbidden"  # never run as the service account for this caller
+    else:
+        try:
+            # A hard limit: httpx's timeout applies per phase, not to the whole call.
+            result = await asyncio.wait_for(
+                grafana.eval_rule(list(rule.get("data") or []), condition), timeout
+            )
+            if _has_error(result):
+                unavailable = "error"
+            else:
+                query = series_evidence(result, condition, set(labels))
+                unavailable = None if query is not None else "no_series"
+        except GrafanaAdminAuthError:
+            # The service account's 401/403: as a 403 to the person's own token was.
+            unavailable = "forbidden"
+        except GrafanaAPIError as exc:
+            unavailable = {403: "forbidden", 504: "timeout"}.get(exc.status_code, "error")
+        except TimeoutError:
+            unavailable = "timeout"
+        except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
             unavailable = "error"
-        else:
-            query = series_evidence(result, condition, set(labels))
-            unavailable = None if query is not None else "no_series"
-    except GrafanaAdminAuthError:
-        # The service account's 401/403: as a 403 to the person's own token was.
-        unavailable = "forbidden"
-    except GrafanaAPIError as exc:
-        unavailable = {403: "forbidden", 504: "timeout"}.get(exc.status_code, "error")
-    except TimeoutError:
-        unavailable = "timeout"
-    except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
-        unavailable = "error"
-    except Exception as exc:
-        log.warning("[evidence] preview failed for %s: %s", rule.get("uid"), failure(exc))
-        unavailable = "error"
+        except Exception as exc:
+            log.warning("[evidence] preview failed for %s: %s", rule.get("uid"), failure(exc))
+            unavailable = "error"
     return Evidence(
         rule_uid=str(rule.get("uid") or ""),
         v1_labels=carried,

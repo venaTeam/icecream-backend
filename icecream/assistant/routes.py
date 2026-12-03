@@ -33,7 +33,7 @@ from icecream.assistant.usage import Usage, migration_counts
 from icecream.contract.models import MigrateIn
 from icecream.deps import CallerDep, Services, ServicesDep, require_session
 from icecream.errors import ApiError, error_response
-from icecream.grafana.access import FolderAccess
+from icecream.grafana.access import FolderAccess, ViewCache
 from icecream.grafana.errors import failure
 from icecream.routes.status import _bearer_token_matches
 from icecream.rules import viewable
@@ -84,6 +84,10 @@ BAD_CONTEXT = (
 )
 MAX_SEARCH_RESULTS = 10
 MAX_SEARCH_CHARS = 100
+# How often a running turn checks whether the person is still there.
+DISCONNECT_POLL_S = 1.0
+# nginx's "client closed request": logged only, nobody receives it.
+CLIENT_GONE = 499
 
 
 class ChatMessage(StrictBody):
@@ -139,44 +143,58 @@ class CardIn(StrictBody):
 @router.post("/chat")
 async def chat(
     request: Request, caller: CallerDep, services: ServicesDep, runtime: RuntimeDep
-) -> JSONResponse:
+) -> Response:
     body = await parse_body(request, ChatBody, LIMITS_MESSAGE)
     _check_limits(body)
     context_items = _context_items(services.settings.grafana_url, body.context)
-    if runtime.semaphore.locked():
+    login = caller.login
+    # One turn in flight per person, within the global cap: nobody can hold every slot.
+    if runtime.semaphore.locked() or login in runtime.in_flight:
         return error_response(429, "busy", BUSY_MESSAGE)
-
-    async with runtime.semaphore:
-        schema = await get_standard(services)  # 502 compliance_error when it can't load
-        settings = runtime.settings
-        toolbox = Toolbox(
-            IcecreamBackend(services, caller, runtime.grafana),
-            schema,
-            team=body.context.team if body.context else None,
-            dry_run=settings.dry_run_enabled,
-            user_texts=[m.content for m in body.messages if m.role == "user"],
-            open_rule_url=next((i.link for i in context_items[:1] if i.kind == "rule"), None),
-        )
-        started = time.monotonic()
-        try:
-            result = await run_turn(
-                [message.model_dump() for message in body.messages],
-                system_prompt=build_system_prompt(
-                    schema, dry_run=settings.dry_run_enabled, context=context_items
-                ),
-                model=runtime.model,
-                tools=toolbox,
-                max_steps=settings.max_tool_steps,
-                deadline_s=settings.turn_deadline_ms / 1000,
-                llm_timeout_s=settings.llm_timeout_ms / 1000,
-                clock=time.monotonic,
+    runtime.in_flight.add(login)
+    try:
+        async with runtime.semaphore:
+            schema = await get_standard(services)  # 502 compliance_error when it can't load
+            settings = runtime.settings
+            toolbox = Toolbox(
+                IcecreamBackend(services, caller, runtime.grafana, runtime.query_access),
+                schema,
+                team=body.context.team if body.context else None,
+                dry_run=settings.dry_run_enabled,
+                user_texts=[m.content for m in body.messages if m.role == "user"],
+                open_rule_url=next((i.link for i in context_items[:1] if i.kind == "rule"), None),
             )
-        except TurnTimeoutError:
-            log.warning("[assistant] turn timed out")
-            return error_response(504, "timeout", TIMEOUT_MESSAGE)
-        except ModelError as exc:
-            log.warning("[assistant] model error: %s", failure(exc))
-            return error_response(502, "assistant_error", FAILED_MESSAGE)
+            started = time.monotonic()
+            turn = asyncio.ensure_future(
+                run_turn(
+                    [message.model_dump() for message in body.messages],
+                    system_prompt=build_system_prompt(
+                        schema, dry_run=settings.dry_run_enabled, context=context_items
+                    ),
+                    model=runtime.model,
+                    tools=toolbox,
+                    max_steps=settings.max_tool_steps,
+                    max_tool_calls=settings.max_tool_calls,
+                    deadline_s=settings.turn_deadline_ms / 1000,
+                    llm_timeout_s=settings.llm_timeout_ms / 1000,
+                    clock=time.monotonic,
+                )
+            )
+            try:
+                if not await _until_done_or_gone(turn, request):
+                    log.info("[assistant] the person left: turn stopped")
+                    return Response(status_code=CLIENT_GONE)
+                result = turn.result()
+            except TurnTimeoutError:
+                log.warning("[assistant] turn timed out")
+                return error_response(504, "timeout", TIMEOUT_MESSAGE)
+            except ModelError as exc:
+                log.warning("[assistant] model error: %s", failure(exc))
+                return error_response(502, "assistant_error", FAILED_MESSAGE)
+            finally:
+                turn.cancel()  # a no-op once it is done; stops it if this handler is cancelled
+    finally:
+        runtime.in_flight.discard(login)
 
     seconds = time.monotonic() - started
     # No login, message or answer (NF-5, NF-6).
@@ -199,6 +217,17 @@ async def chat(
             "steps": [asdict(step) for step in result.steps],
         }
     )
+
+
+async def _until_done_or_gone(turn: asyncio.Future[Any], request: Request) -> bool:
+    """Wait for the turn; False, with the turn cancelled, once the person has disconnected
+    (closed the tab, navigated away): a turn nobody reads stops spending model tokens."""
+    while not turn.done():
+        await asyncio.wait({turn}, timeout=DISCONNECT_POLL_S)
+        if not turn.done() and await request.is_disconnected():
+            turn.cancel()
+            return False
+    return True
 
 
 def _check_limits(body: ChatBody) -> None:
@@ -251,14 +280,25 @@ def _context_items(grafana_url: str, context: ChatContext | None) -> list[OpenIt
     return unique
 
 
-@router.get("/context-search")
-async def context_search(caller: CallerDep, services: ServicesDep, q: str = "") -> JSONResponse:
+class SearchBody(StrictBody):
+    q: str
+
+
+@router.post("/context-search")
+async def context_search(
+    request: Request, caller: CallerDep, services: ServicesDep, runtime: RuntimeDep
+) -> JSONResponse:
     """Rules and folders the person may View whose name matches `q`, for the panel's
     + Context picker. Only the folders that match are checked (A15); a check that can't be
-    made hides the folder (fail closed)."""
-    text = q.strip()
+    made hides the folder (fail closed). `q` comes in the body, never the URL, so the typed
+    text stays out of the request log (EA-4 M2)."""
+    bad_query = f"q must be 1 to {MAX_SEARCH_CHARS} characters."
+    body = await parse_body(request, SearchBody, bad_query)
+    text = body.q.strip()
     if not text or len(text) > MAX_SEARCH_CHARS:
-        return error_response(400, "bad_request", f"q must be 1 to {MAX_SEARCH_CHARS} characters.")
+        return error_response(400, "bad_request", bad_query)
+    if not runtime.may_search(caller.login, time.monotonic()):
+        return error_response(429, "busy", BUSY_MESSAGE)
     snapshot = await services.rule_cache.snapshot()
     titles = snapshot.folders
     needle = text.casefold()
@@ -372,7 +412,20 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
     )
     usage = Usage(lambda: migration_counts(services.pool), services.clock)
     runtime = AssistantRuntime(
-        settings, asyncio.Semaphore(settings.max_concurrency), model, client, grafana, usage
+        settings,
+        asyncio.Semaphore(settings.max_concurrency),
+        model,
+        client,
+        grafana,
+        usage,
+        query_access=ViewCache(services.clock),
+    )
+    # The model's name only: never LLM_BASE_URL (it may hold credentials) or the key.
+    log.info(
+        "Assistant on: model %s, dry run %s, metrics %s",
+        settings.llm_model,
+        "on" if settings.dry_run_enabled else "off",
+        "on" if settings.metrics_token is not None else "off",
     )
     app.state.assistant = runtime
     app.include_router(router)

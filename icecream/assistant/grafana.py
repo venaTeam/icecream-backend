@@ -1,4 +1,5 @@
-"""The Grafana calls only the assistant makes: a rule group, a rule preview and a backtest.
+"""The Grafana calls only the assistant makes: a rule group, a rule preview, a backtest and a
+data source's permissions.
 
 All read-only, with Icecream's service account, and only after the person's folder View check.
 """
@@ -56,6 +57,19 @@ class AssistantGrafana(GrafanaClient):
             raise BacktestDisabledError("Grafana backtesting is not enabled")
         self._check(status, BACKTEST_PATH, "backtest rule")
         return json.loads(text)  # type: ignore[no-any-return]
+
+    async def datasource_permissions(self, uid: str) -> list[dict[str, Any]] | None:
+        """Every grant on a data source, or None when Grafana has no such API: Grafana OSS
+        (404) has no per-data-source permissions."""
+        path = f"/api/access-control/datasources/{quote_component(uid)}"
+        status, text = await self._request(path)
+        if status == 404:
+            return None
+        self._check(status, path, "fetch data source permissions")
+        grants = json.loads(text)
+        if not isinstance(grants, list):
+            raise TypeError("Grafana returned a non-list for the data source permissions")
+        return grants
 
     async def eval_rule(self, data: list[dict[str, Any]], condition: str) -> dict[str, Any]:
         """Grafana's rule preview: run a rule's own queries and condition now (read-only).
