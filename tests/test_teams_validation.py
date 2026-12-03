@@ -1,0 +1,317 @@
+"""The team window's rules, team ids, folder URLs and the policies route: no database."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from icecream.contract.models import TeamIn
+from icecream.errors import ApiError
+from icecream.teams import (
+    NAME_REQUIRED,
+    NOT_A_FOLDER_URL,
+    OPERATOR_EMPTY,
+    VERSION_REQUIRED,
+    new_team_id,
+    too_long,
+    validate_team,
+)
+from icecream.urls import parse_folder_url
+from tests.conftest import COMPLIANCE
+
+POLICIES = f"{COMPLIANCE}/api/v1/notification-policies"
+G = "https://g.example"
+
+
+def team(**fields: Any) -> TeamIn:
+    return TeamIn(
+        **{"name": "Checkout", "v1_operators": [], "v2_operators": [], "folders": [], **fields}
+    )
+
+
+def refused(body: TeamIn, *, saving: bool = False) -> dict[str, str]:
+    with pytest.raises(ApiError) as caught:
+        validate_team(body, saving=saving)
+    assert (caught.value.status, caught.value.error) == (422, "invalid_request")
+    assert caught.value.fields is not None
+    return caught.value.fields
+
+
+@pytest.mark.parametrize(
+    ("value", "uid"),
+    [
+        (f"{G}/dashboards/f/ckt-api/checkout-api", "ckt-api"),
+        (f"{G}/folders/ckt-db", "ckt-db"),
+        (f"{G}/grafana/dashboards/f/ckt-api?orgId=1", "ckt-api"),  # a sub-path, a query
+        (f"{G}/dashboards/f/ckt-api/", "ckt-api"),
+        ("ckt-api", None),  # a bare UID is no URL (TM-3)
+        (f"{G}/d/x", None),
+        (f"{G}/dashboards/f/", None),
+        (f"{G}/dashboards/f/{'x' * 41}", None),  # not a Grafana UID
+        ("dashboards/f/ckt-api", None),  # not absolute
+        ("javascript:/dashboards/f/ckt-api", None),  # it will be shown as a link
+        ("", None),
+    ],
+)
+def test_parse_folder_url(value: str, uid: str | None) -> None:
+    assert parse_folder_url(value) == uid
+
+
+def test_new_team_id() -> None:
+    assert new_team_id("Identity & Access", []) == "identity-access"
+    assert new_team_id("Identity & Access", ["identity-access"]) == "identity-access-2"
+    assert (
+        new_team_id("Identity & Access", ["identity-access", "identity-access-2"])
+        == "identity-access-3"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("  --Kafka   Team!! ", "kafka-team"),
+        ("Team 9", "team-9"),
+        ("צוות", "team"),  # nothing left of it
+        ("&&&", "team"),
+        ("x" * 150, "x" * 100),
+        ("a" * 99 + "&b", "a" * 99),  # cut inside a run: no trailing `-`
+    ],
+)
+def test_new_team_id_forms(name: str, expected: str) -> None:
+    assert new_team_id(name, []) == expected
+
+
+def test_new_team_id_clashes_by_exact_text() -> None:
+    # The column is binary: another case is another id.
+    assert new_team_id("Kafka", ["Kafka", "kafka"]) == "kafka-2"
+    assert new_team_id("Kafka", ["KAFKA"]) == "kafka"
+
+
+def test_a_valid_team_is_kept_as_sent() -> None:
+    clean = validate_team(
+        team(
+            name="  Checkout Platform ",
+            v1_operators=["Kafka-A", "kafka-a", "Kafka-A", " spaced "],
+            v2_operators=["Appchi - kafka", "Appchi - kafka"],
+            folders=[f" {G}/dashboards/f/a/x ", f"{G}/folders/b"],
+        )
+    )
+
+    assert clean.name == "Checkout Platform"
+    assert clean.key == "checkout platform"
+    assert clean.v1_operators == ["Kafka-A", "kafka-a", "Kafka-A", " spaced "]
+    assert clean.v2_operators == ["Appchi - kafka", "Appchi - kafka"]
+    assert clean.folders == [("a", f"{G}/dashboards/f/a/x"), ("b", f"{G}/folders/b")]
+
+
+def test_only_the_name_is_required() -> None:
+    clean = validate_team(team())
+
+    assert (clean.v1_operators, clean.v2_operators, clean.folders) == ([], [], [])
+
+
+@pytest.mark.parametrize("name", ["", "   ", "\t\n"])
+def test_empty_name(name: str) -> None:
+    assert refused(team(name=name)) == {"name": NAME_REQUIRED}
+
+
+def test_bad_folder_url() -> None:
+    fields = refused(team(folders=[f"{G}/dashboards/f/ok", "ckt-api", f"{G}/d/x"]))
+
+    assert fields == {"folders": NOT_A_FOLDER_URL}
+
+
+def test_second_url_of_a_folder_is_dropped_the_first_kept() -> None:
+    clean = validate_team(
+        team(folders=[f"{G}/folders/ckt-api", f"{G}/dashboards/f/ckt-api/checkout-api"])
+    )
+
+    assert clean.folders == [("ckt-api", f"{G}/folders/ckt-api")]
+
+
+def test_folder_uids_are_compared_exactly() -> None:
+    clean = validate_team(team(folders=[f"{G}/folders/Abc", f"{G}/folders/abc"]))
+
+    assert [uid for uid, _ in clean.folders] == ["Abc", "abc"]
+
+
+@pytest.mark.parametrize("operator", ["", " ", "\t", "  \n "])
+@pytest.mark.parametrize("field", ["v1_operators", "v2_operators"])
+def test_empty_operator_is_refused_under_its_field(field: str, operator: str) -> None:
+    # The table's CHECK would answer 500; a blank one is no operator either.
+    assert refused(team(**{field: ["Kafka-A", operator]})) == {field: OPERATOR_EMPTY}
+
+
+def test_all_problems_in_one_answer() -> None:
+    fields = refused(
+        team(name=" ", v1_operators=[""], v2_operators=[" "], folders=["nope"]), saving=True
+    )
+
+    assert fields == {
+        "name": NAME_REQUIRED,
+        "folders": NOT_A_FOLDER_URL,
+        "v1_operators": OPERATOR_EMPTY,
+        "v2_operators": OPERATOR_EMPTY,
+        "version": VERSION_REQUIRED,
+    }
+
+
+def test_an_edit_needs_the_version_a_create_does_not() -> None:
+    assert refused(team(), saving=True) == {"version": VERSION_REQUIRED}
+    validate_team(team())
+    validate_team(team(version=3), saving=True)
+
+
+@pytest.mark.parametrize(
+    ("fields", "name", "limit"),
+    [
+        ({"name": "n" * 201}, "name", 200),
+        ({"v1_operators": ["o" * 257]}, "v1_operators", 256),
+        ({"v2_operators": ["ok", "o" * 257]}, "v2_operators", 256),
+        ({"folders": [f"{G}/folders/a?{'q' * 1024}"]}, "folders", 1024),
+    ],
+)
+def test_a_value_wider_than_its_column_is_refused(
+    fields: dict[str, Any], name: str, limit: int
+) -> None:
+    assert refused(team(**fields)) == {name: too_long(limit)}
+
+
+def test_width_counts_utf16_units_as_sql_server_does() -> None:
+    # 100 emoji are 200 units and fit; 101 do not.
+    assert validate_team(team(name="\U0001f600" * 100)).name == "\U0001f600" * 100
+    assert refused(team(name="\U0001f600" * 101)) == {"name": too_long(200)}
+    assert refused(team(v1_operators=["\U0001f600" * 129])) == {"v1_operators": too_long(256)}
+
+
+def test_the_widest_values_pass() -> None:
+    clean = validate_team(team(name="n" * 200, v1_operators=["o" * 256]))
+
+    assert (len(clean.name), len(clean.v1_operators[0])) == (200, 256)
+
+
+# The routes: what is answered before a database is asked.
+
+
+def test_post_answers_422_with_the_fields(logged_in: TestClient) -> None:
+    response = logged_in.post(
+        "/api/teams",
+        json={"name": " ", "v1_operators": [""], "v2_operators": [], "folders": ["ckt-api"]},
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "error": "invalid_request",
+        "message": "Some fields are not valid.",
+        "fields": {
+            "name": NAME_REQUIRED,
+            "folders": NOT_A_FOLDER_URL,
+            "v1_operators": OPERATOR_EMPTY,
+        },
+    }
+
+
+def test_put_without_a_version_is_422(logged_in: TestClient) -> None:
+    response = logged_in.put(
+        "/api/teams/checkout",
+        json={"name": "Checkout", "v1_operators": [], "v2_operators": [], "folders": []},
+    )
+
+    assert (response.status_code, response.json()["fields"]) == (
+        422,
+        {"version": VERSION_REQUIRED},
+    )
+
+
+def test_a_missing_field_is_named_by_its_path(logged_in: TestClient) -> None:
+    response = logged_in.post("/api/teams", json={"name": "Checkout", "v1_operators": []})
+
+    assert response.status_code == 422
+    assert set(response.json()["fields"]) == {"v2_operators", "folders"}
+
+
+# GET /api/policies: compliance's names, with the teams that use them.
+
+
+@pytest.fixture
+def used_by(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    users: dict[str, list[str]] = {"Appchi - kafka": ["Checkout", "Data"]}
+    monkeypatch.setattr(app.state.services.teams, "v2_users", lambda: users)
+    return users
+
+
+def test_policies_with_used_by(
+    logged_in: TestClient, mock: respx.MockRouter, used_by: dict[str, list[str]]
+) -> None:
+    route = mock.get(POLICIES).respond(
+        json={"policies": ["Appchi - kafka", "Appchi - redis"], "total": 2}
+    )
+
+    response = logged_in.get("/api/policies")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"name": "Appchi - kafka", "used_by": ["Checkout", "Data"]},
+        {"name": "Appchi - redis", "used_by": []},
+    ]
+    # The prefix the frontend sends today, by the same route as the old call.
+    assert route.calls.last.request.url.params["prefix"] == "Appchi - "
+    assert route.calls.last.request.headers["X-Grafana-Token"]
+
+
+@pytest.mark.parametrize("answer", [{}, {"policies": None}, {"policies": []}])
+def test_policies_none(
+    logged_in: TestClient, mock: respx.MockRouter, used_by: dict[str, list[str]], answer: Any
+) -> None:
+    mock.get(POLICIES).respond(json=answer)
+
+    assert logged_in.get("/api/policies").json() == []
+
+
+SECRET = "sk-SECRET compliance body"
+
+
+@pytest.mark.parametrize("status", [400, 404, 500, 502])
+def test_policies_failure_is_a_fixed_text(
+    logged_in: TestClient,
+    mock: respx.MockRouter,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    mock.get(POLICIES).respond(status, json={"message": SECRET, "detail": SECRET})
+
+    response = logged_in.get("/api/policies")
+
+    assert (response.status_code, response.json()) == (
+        502,
+        {"error": "compliance_error", "message": "The compliance service failed."},
+    )
+    assert SECRET not in response.text + caplog.text
+
+
+@pytest.mark.parametrize(
+    "answer", [[], "text", {"policies": "kafka"}, {"policies": [1]}, {"policies": [None]}]
+)
+def test_policies_in_another_shape_are_a_fixed_text(
+    logged_in: TestClient, mock: respx.MockRouter, answer: Any
+) -> None:
+    mock.get(POLICIES).respond(json=answer)
+
+    response = logged_in.get("/api/policies")
+
+    assert (response.status_code, response.json()["error"]) == (502, "compliance_error")
+
+
+def test_policies_when_compliance_is_down(logged_in: TestClient, mock: respx.MockRouter) -> None:
+    mock.get(POLICIES).respond(401, json={"message": SECRET})
+
+    response = logged_in.get("/api/policies")
+
+    assert response.status_code == 502
+    assert SECRET not in response.text

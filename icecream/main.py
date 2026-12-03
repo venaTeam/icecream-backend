@@ -45,6 +45,7 @@ from icecream.session.recheck import SessionRechecker, TeamDirectory
 from icecream.session.store import SessionStore, SqlSessionStore
 from icecream.sql import open_pool
 from icecream.standard import StandardSchemaCache
+from icecream.teams import TeamStore
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +110,7 @@ def create_app(
         settings=settings,
         pool=sql_pool,
         registry=registry,
+        teams=TeamStore(sql_pool, clock),
         sessions=sessions,
         compliance=compliance,
         admin=admin,

@@ -20,6 +20,7 @@ from icecream.session.middleware import STATE_KEY, SessionContext
 from icecream.session.recheck import SessionRechecker
 from icecream.session.store import SessionData, SessionStore
 from icecream.standard import StandardSchemaCache
+from icecream.teams import TeamStore
 
 UNAUTHORIZED_MESSAGE = "Session expired or invalid."
 
@@ -29,6 +30,7 @@ class Services:
     settings: Settings
     pool: WebDatabasePool
     registry: RegistryStore
+    teams: TeamStore
     sessions: SessionStore
     compliance: ComplianceClient
     # Every Grafana call after login goes through the admin account.

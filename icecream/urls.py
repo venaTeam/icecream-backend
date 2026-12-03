@@ -57,6 +57,14 @@ def parse_folder_uid(value: str) -> str | None:
     return None
 
 
+def parse_folder_url(value: str) -> str | None:
+    """Folder UID from an absolute http(s) folder URL; a bare UID is no URL (TM-3)."""
+    parts = parse_absolute_url(value)
+    if parts is None or parts.scheme.lower() not in ("http", "https"):
+        return None
+    return parse_folder_uid(value)
+
+
 def parse_rule_uid(value: str) -> str | None:
     """Rule UID from an http(s) rule URL or a bare UID, read as the compliance service reads it."""
     if "/" not in value and "\\" not in value:
