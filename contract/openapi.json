@@ -575,14 +575,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -692,14 +692,14 @@
             "description": "Conflict"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -824,14 +824,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -1003,14 +1003,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -1133,14 +1133,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -1263,14 +1263,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -1495,14 +1495,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -1618,14 +1618,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -1732,14 +1732,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -1857,14 +1857,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -1972,14 +1972,14 @@
             "description": "Conflict"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -2086,14 +2086,14 @@
             "description": "Conflict"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -2302,14 +2302,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -2408,14 +2408,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -2525,14 +2525,14 @@
             "description": "Conflict"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -2728,14 +2728,14 @@
             "description": "Conflict"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -2843,14 +2843,14 @@
             "description": "Not Found"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -2949,14 +2949,14 @@
             "description": "Conflict"
           },
           "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Unprocessable Entity"
+            }
           },
           "501": {
             "content": {
@@ -2994,6 +2994,15 @@
   },
   "components": {
     "schemas": {
+      "Category": {
+        "type": "string",
+        "enum": [
+          "meets_standard",
+          "better_message",
+          "should_delete",
+          "not_checked"
+        ]
+      },
       "ErrorBody": {
         "properties": {
           "error": {
@@ -3087,7 +3096,27 @@
       "FolderSection": {
         "properties": {
           "folder": {
-            "$ref": "#/components/schemas/FolderRef"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FolderRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None is the section Not in your folders."
+          },
+          "v1_left": {
+            "type": "integer",
+            "title": "V1 Left"
+          },
+          "migrated": {
+            "type": "integer",
+            "title": "Migrated"
+          },
+          "v2": {
+            "type": "integer",
+            "title": "V2"
           },
           "rules": {
             "items": {
@@ -3100,6 +3129,9 @@
         "type": "object",
         "required": [
           "folder",
+          "v1_left",
+          "migrated",
+          "v2",
           "rules"
         ],
         "title": "FolderSection"
@@ -3135,6 +3167,41 @@
         ],
         "title": "Me"
       },
+      "MigrationInfo": {
+        "properties": {
+          "migrated": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MigrationRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "original": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "new": {
+            "type": "boolean",
+            "title": "New"
+          }
+        },
+        "type": "object",
+        "required": [
+          "migrated",
+          "original",
+          "new"
+        ],
+        "title": "MigrationInfo"
+      },
       "MigrationRef": {
         "properties": {
           "copy_uid": {
@@ -3158,6 +3225,24 @@
           "migrated_at"
         ],
         "title": "MigrationRef"
+      },
+      "NameValue": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "value"
+        ],
+        "title": "NameValue"
       },
       "Policy": {
         "properties": {
@@ -3248,43 +3333,142 @@
         ],
         "title": "Resolved"
       },
+      "RuleAlert": {
+        "properties": {
+          "alert_id": {
+            "type": "string",
+            "title": "Alert Id",
+            "description": "Hex."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "application": {
+            "type": "string",
+            "title": "Application"
+          },
+          "component": {
+            "type": "string",
+            "title": "Component"
+          },
+          "lane": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/State"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Category"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cycles": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycles"
+          },
+          "events": {
+            "type": "integer",
+            "title": "Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert_id",
+          "message",
+          "application",
+          "component",
+          "lane",
+          "category",
+          "cycles",
+          "events"
+        ],
+        "title": "RuleAlert"
+      },
       "RulePage": {
         "properties": {
           "rule": {
             "$ref": "#/components/schemas/RuleRow"
           },
-          "folder": {
-            "$ref": "#/components/schemas/FolderRef"
-          },
           "labels": {
-            "additionalProperties": {
-              "type": "string"
+            "items": {
+              "$ref": "#/components/schemas/NameValue"
             },
-            "type": "object",
+            "type": "array",
             "title": "Labels"
           },
-          "annotations": {
-            "additionalProperties": {
-              "type": "string"
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/RuleAlert"
             },
-            "type": "object",
-            "title": "Annotations"
+            "type": "array",
+            "title": "Alerts"
+          },
+          "what_to_fix": {
+            "items": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "type": "array",
+            "title": "What To Fix"
+          },
+          "migration": {
+            "$ref": "#/components/schemas/MigrationInfo"
           },
           "as_of": {
             "type": "string",
             "format": "date-time",
             "title": "As Of"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale"
           }
         },
         "type": "object",
         "required": [
           "rule",
-          "folder",
           "labels",
-          "annotations",
-          "as_of"
+          "alerts",
+          "what_to_fix",
+          "migration",
+          "as_of",
+          "stale"
         ],
         "title": "RulePage"
+      },
+      "RuleRef": {
+        "properties": {
+          "uid": {
+            "type": "string",
+            "title": "Uid"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "uid",
+          "title"
+        ],
+        "title": "RuleRef"
       },
       "RuleRow": {
         "properties": {
@@ -3326,6 +3510,33 @@
                 "type": "null"
               }
             ]
+          },
+          "folder": {
+            "$ref": "#/components/schemas/FolderRef"
+          },
+          "copy_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "new": {
+            "type": "boolean",
+            "title": "New"
+          },
+          "elsewhere": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/State"
+            },
+            "type": "object",
+            "title": "Elsewhere"
           }
         },
         "type": "object",
@@ -3337,7 +3548,11 @@
           "problems",
           "alerts",
           "url",
-          "migrated"
+          "migrated",
+          "folder",
+          "copy_of",
+          "new",
+          "elsewhere"
         ],
         "title": "RuleRow"
       },
@@ -3372,6 +3587,11 @@
             },
             "type": "array",
             "title": "Sections"
+          },
+          "rule_count": {
+            "type": "integer",
+            "title": "Rule Count",
+            "description": "The Rules tab number; copies are not counted."
           }
         },
         "type": "object",
@@ -3380,7 +3600,8 @@
           "stale",
           "counts",
           "omitted_folders",
-          "sections"
+          "sections",
+          "rule_count"
         ],
         "title": "RulesPage"
       },
@@ -3434,6 +3655,50 @@
             ],
             "title": "Max Length"
           },
+          "min_length": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Length"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default"
+          },
+          "exact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact"
+          },
+          "starts_with": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts With"
+          },
           "description": {
             "type": "string",
             "title": "Description"
@@ -3446,6 +3711,10 @@
           "required",
           "allowed",
           "max_length",
+          "min_length",
+          "default",
+          "exact",
+          "starts_with",
           "description"
         ],
         "title": "StandardField"
