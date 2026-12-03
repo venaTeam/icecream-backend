@@ -298,20 +298,31 @@ def test_the_section_head_equals_what_alerts_finds_in_the_four_lanes(
             found += response.json()["found"]["alerts"]
         return found
 
+    def hidden(caller: TestClient, app: str | None) -> int:
+        """The alerts of the week Alerts finds and the caller is not shown, with the app filter."""
+        query = {"fix": "false"} | ({} if app is None else {"app": app})
+        response = caller.get(f"/api/teams/{team_id}/alerts", params=query)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return int(body["found"]["alerts"] - body["visible"])
+
     # The head counts every rule, hidden or not. The Viewer is first: the app keeps what a login
     # may View for 30 s, and an Admin's answers, all yes, would be the Viewer's after them.
     for role in ("Viewer", "Admin"):
         caller = sign_in(role)
-        for app, rules_in_lanes, alerts_in_lanes, no_rule in (
-            (None, 4, 9, 2),  # lat, disk, noise, quiet; 3 + 3 + 1 + 2
-            ("shop", 3, 5, 2),  # lat's two, noise's, quiet's two
-            ("cart", 2, 4, 0),  # lat's one, disk's three
-            ("nobody", 0, 0, 0),
+        for app, rules_in_lanes, alerts_in_lanes, no_rule, disk in (
+            (None, 4, 9, 2, 3),  # lat, disk, noise, quiet; 3 + 3 + 1 + 2
+            ("shop", 3, 5, 2, 0),  # lat's two, noise's, quiet's two
+            ("cart", 2, 4, 0, 3),  # lat's one, disk's three
+            ("nobody", 0, 0, 0, 0),
         ):
             body = read(caller, team_id, "" if app is None else f"?app={app}").json()
             assert sum(c["total"] for c in body["lanes"]) == body["lane_rules"] == rules_in_lanes
             assert body["lane_alerts"] == alerts_in_lanes, app
             assert in_lanes(caller, app) == body["lane_alerts"] + no_rule, app
+            # The Viewer is really one: disk's alerts are not shown to him. If a login's cached
+            # answers made him an Admin the loop would prove nothing about hidden rules.
+            assert hidden(caller, app) == (disk if role == "Viewer" else 0), (role, app)
 
 
 def test_the_application_filter_counts_only_that_app(

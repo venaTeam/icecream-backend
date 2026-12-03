@@ -107,7 +107,7 @@ def checkout() -> Sample:
             *alert(rule("disk"), H, n=3, app="cart"),  # DB: hidden from the Viewer
             *alert(rule("orig"), 0, app="shop"),
             *alert(rule("sw"), 0, app="shop"),
-            *alert(rule("lost"), H, n=2, app="shop"),
+            *alert(rule("lost"), H, n=2, events=50, app="shop"),  # Deleted, and the loudest
             *alert(rule("cpu"), 0, schema="v2", app="shop"),
             *alert(rule("cpu"), 0, schema="v2", checked=False, app="cart"),
             *alert(rule("cpu"), G, schema="v2", app="cart"),
@@ -177,6 +177,8 @@ class World:
     sign_in: Callable[[str], TestClient]
     older: str
     apps: list[str | None]  # None: every application
+    name: str = ""
+    hides: bool = False  # the Viewer may not View a folder of the team: his reads must show it
 
 
 SAMPLES = {"checkout": checkout, "pipelines": pipelines}
@@ -209,7 +211,12 @@ def synthetic_world(request: pytest.FixtureRequest, name: str) -> World:
     mock_permissions(request.getfixturevalue("mock"), VIEWABLE, API)
     mock_permissions(request.getfixturevalue("mock"), [], DB)
     return World(
-        team_id, request.getfixturevalue("sign_in"), str(WEEK_1.date()), [None, "shop", "cart"]
+        team_id,
+        request.getfixturevalue("sign_in"),
+        str(WEEK_1.date()),
+        [None, "shop", "cart"],
+        name,
+        hides=True,
     )
 
 
@@ -318,6 +325,8 @@ def test_counts_agree_across_screens(world: World, age: str, which: int) -> None
     week = world.older if age == "older" else None  # None: the latest
     # The totals count what the caller may not View (GR-2). The Viewer is first: the app keeps what
     # a login may View for 30 s, and an Admin's answers, all yes, would be the Viewer's after them.
+    seen: dict[str, dict[str, Any]] = {}  # what each role reads, to compare them (GR-2)
+    open_loudest = False  # the Admin's loudest alert has no rule or a Deleted rule
     for role in ("Viewer", "Admin"):
         caller = world.sign_in(role)
         on = {"week": week, "app": app}
@@ -336,6 +345,14 @@ def test_counts_agree_across_screens(world: World, age: str, which: int) -> None
         }
         if role == "Admin":
             agree["nothing hidden"] = (everything["visible"], everything["found"]["alerts"])
+        if role == "Viewer" and world.hides:  # the Viewer really is one, not the Admin of a cache
+            agree["viewer is restricted"] = (everything["omitted_folders"] > 0, True)
+        if role == "Viewer" and world.name == "checkout":  # `disk`, in DB, fired in cart only
+            hidden = 0 if app == "shop" else (3 if age == "latest" else 1)
+            agree["viewer hides disk"] = (
+                everything["found"]["alerts"] - everything["visible"],
+                hidden,
+            )
 
         # Alerts of the four lanes, with their rows: the plan's lanes, and the alerts with no rule,
         # which it has no card for.
@@ -392,3 +409,30 @@ def test_counts_agree_across_screens(world: World, age: str, which: int) -> None
         agree["rules tab"] = (tabs["rules"], rules["rule_count"])
 
         assert {name: pair for name, pair in agree.items() if pair[0] != pair[1]} == {}, role
+
+        loudest = overview["side"]["loudest"]
+        if role == "Admin" and loudest:
+            row = get(caller, team_id, f"alerts/{loudest['alert_id']}", week=week)["alert"]
+            open_loudest = bool(row["no_rule"] or row["rule_deleted"])
+        seen[role] = {
+            "overview": {**overview, "side": {**overview["side"], "loudest": None}},
+            "plan": {k: plan[k] for k in ("alerts", "lane_rules", "lane_alerts", "v2_alerts")}
+            | {"v2_meeting": plan["v2_meeting"]}
+            | {c["lane"]: c["total"] for c in plan["lanes"]},
+            "rules": (rules["counts"], rules["rule_count"]),
+            "tabs": tabs,
+            "found": everything["found"],
+            "loudest": loudest,
+        }
+
+    # GR-2: what the caller may not View is left off the cards and the rows, and out of no total,
+    # so the Viewer reads the Admin's numbers. The loudest alert is the one thing his View decides,
+    # and an alert with no rule, or of a Deleted rule, is open to the team (WK-10): the same for both.
+    viewer, admin = seen["Viewer"], seen["Admin"]
+    assert [n for n in admin if n != "loudest" and viewer[n] != admin[n]] == []
+    if open_loudest:
+        assert viewer["loudest"] == admin["loudest"]
+    if world.name == "checkout" and age == "latest" and app != "cart":
+        assert open_loudest, (
+            "the sample's Deleted rule is its loudest alert: the check is not vacuous"
+        )

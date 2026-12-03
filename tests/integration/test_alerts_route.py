@@ -188,7 +188,8 @@ def expected(
         titled = facts is not None and not facts.deleted
         text = [row["message"] or "", row["application"], row["component"] or ""]
         text += [TITLES[row["rule_uid"].removeprefix(f"{PREFIX}al-")]] if titled else []
-        text += [tag for bit, tag in PROBLEM_TAG.items() if row["problem_mask"] & bit]
+        open_bits = row["problem_mask"] & ~(facts.fixed_mask if facts else 0)  # WK-8
+        text += [tag for bit, tag in PROBLEM_TAG.items() if open_bits & bit]
         if (
             (app is None or row["application"] == app)
             and (
@@ -608,6 +609,43 @@ def test_title_search_answers_as_before_its_hash_join(pool: WebDatabasePool) -> 
                 assert now == before, (titles, pattern, extra)
                 seen.add((now[0]["found_alerts"], now[0]["visible"], len(now)))
     assert len(seen) >= 8  # the answers differ: the cases are not all one
+
+
+def test_a_problem_tag_search_finds_open_problems_only(pool: WebDatabasePool) -> None:
+    """WK-8: a problem the rule's check fixed is in no filter and on no row, so the search for its
+    tag doesn't find the alert either (`fixed_mask` is 0 until ICE-19, so the facts are given)."""
+    team_id = team(pool, "Tag Fixed", API)
+    run_id = publish(
+        pool,
+        team_id,
+        "tag-fixed",
+        [
+            *alert(rule("a"), Bit.STUCK | Bit.FLAPPING, app="shop"),  # a's check fixed STUCK
+            *alert(rule("b"), Bit.STUCK, app="shop"),
+        ],
+    )
+    fixed = {"migrated": False, "deleted": False, "ready": False, "fixed_mask": int(Bit.STUCK)}
+    params = {
+        "run_id": run_id,
+        "facts": json.dumps([{"uid": uid("a"), **fixed}]),
+        "visible": json.dumps([uid("a"), uid("b")]),
+        "title_uids": "[]",
+        "pattern": "%no text has this%",  # only the problem tag decides
+        "app": None,
+        "schema": None,
+        "fix": 0,
+        "problem": 0,
+        "rule": None,
+        "bucket": None,
+        "offset": 0,
+    }
+    with pool.connect() as db:
+        stuck = db.query(ALERTS_SQL, params | {"problem_bits": int(Bit.STUCK)})
+        flapping = db.query(ALERTS_SQL, params | {"problem_bits": int(Bit.FLAPPING)})
+
+    assert stuck[0]["visible"] == flapping[0]["visible"] == 1
+    assert bytes(stuck[0]["alert_id"]).hex() == alert_id(run_id, 1)  # b's, not a's
+    assert bytes(flapping[0]["alert_id"]).hex() == alert_id(run_id, 0)  # a's: FLAPPING is open
 
 
 def test_deleted_rule_hidden_from_rule_filter_and_search(

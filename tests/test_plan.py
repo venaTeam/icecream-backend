@@ -252,6 +252,21 @@ def test_the_section_head_counts_every_rule_and_alert_of_the_lanes() -> None:
     assert plan(rules, []).lane_rules == plan(rules, []).lane_alerts == 0
 
 
+def test_a_v2_alert_of_a_v1_lane_rule_is_in_no_lane_alert() -> None:
+    """AP-2: `lane_alerts` is the v1 alerts of the rules in the lanes, so that with the alerts with
+    no rule it is what Alerts finds in the four lane buckets, where a v2 alert is in its category's."""
+    rules = build(snapshot(live_rule("head-x", "x", "ckt-api")), latest=[])
+    fired = [
+        group("head-x", 3, Bit.GENERIC_MESSAGE),
+        group("head-x", 2, Bit.HEARTBEAT, schema="v2"),  # the rule sends to Appchi V2 now
+    ]
+
+    result = plan(rules, fired)
+
+    assert (result.lane_rules, result.lane_alerts) == (1, 3)  # not 5
+    assert (result.alerts, result.v2_alerts) == (5, 2)
+
+
 def test_v2_delete_before_message() -> None:
     """AP-4: the v2 rules to delete, then those that need a better message, each once, most
     alerts first; a rule with both is where its state puts it."""

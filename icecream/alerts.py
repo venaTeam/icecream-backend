@@ -2,7 +2,7 @@
 searched and paged in SQL (`WeeklyReader.alerts_page`), with today's lanes (`lane_sql.py`), and the
 alert page (PG-1 to PG-4), which opens one of them.
 
-Visibility is an allow-list: only the rules the caller may View (`viewable_uids`) are named
+Visibility is an allow-list: only the rules the caller may View (`named_uids`) are named
 anywhere, as a row's rule, a letter, a search hit on a title, or a choice of the Rule filter. The
 letters are given over those rules only, so their sequence doesn't tell a hidden rule is there.
 An alert whose rule is Deleted is shown to everyone, like one with no rule, and without its rule
@@ -35,7 +35,7 @@ from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.rule_cache import LiveRule
 from icecream.lane_sql import facts_json
-from icecream.rules import FOLDER_ACCESS, TeamRules, omitted_folders, viewable_uids
+from icecream.rules import FOLDER_ACCESS, TeamRules, named_uids, omitted_folders, visible_uids
 from icecream.states import PROBLEM_OF, PROBLEM_ORDER, PROBLEM_TAG, group_letters, shown_rule
 from icecream.teams import TeamRecord
 from icecream.weekly import AlertFilters, AlertRecord, FiredRule, RuleGroup, Week, WeeklyReader
@@ -44,11 +44,6 @@ if TYPE_CHECKING:
     from icecream.deps import Caller, Services
 
 ALERT_NOT_FOUND = "Alert not found."
-
-
-def _named(rules: TeamRules, may_view: Mapping[str, bool]) -> set[str]:
-    """The rules a row, a letter, a filter choice or a title search may name: viewable, not Deleted."""
-    return {uid for uid in viewable_uids(rules, may_view) if shown_rule(rules.facts(uid))}
 
 
 def _letters(
@@ -111,9 +106,8 @@ def alerts_page(
 ) -> AlertsPage:
     """The page of the week's alerts. `may_view` has an answer for each of `rules.folders`;
     `filters.q` is trimmed here."""
-    named = _named(rules, may_view)
-    # The rows shown: those of the rules named, and those of Deleted rules, shown without them.
-    visible = sorted(named | {v.uid for v in rules.views() if not shown_rule(v.facts)})
+    named = named_uids(rules, may_view)
+    visible = visible_uids(rules, may_view)  # the rows shown: of the rules named and Deleted ones
     filters = replace(
         filters,
         q=(filters.q or "").strip() or None,
@@ -191,7 +185,7 @@ async def alert_page(
     404 `not_found` for an alert the week doesn't have, whoever's it is, and for an id that is not
     64 lowercase hex: one answer, so nothing tells another team's alert from an unknown one. 403
     `folder_access` for an alert whose rule the caller may not View, or one the team doesn't have
-    (allow-list, GR-2), before anything of the alert but its rule's uid is read. An alert with no
+    (allow-list, GR-2), before anything of the alert but its rule's uid is used. An alert with no
     rule, or whose rule is Deleted, is open to the team and has no rule, no siblings (PG-2) and none
     of the rule's fields (WK-10)."""
     if week is None:
@@ -215,7 +209,7 @@ async def alert_page(
         may_view = await FolderAccess(services.admin, caller, services.view_cache).can_view_all(
             rules.folders
         )
-        named = _named(rules, may_view)
+        named = named_uids(rules, may_view)
         if uid not in named:
             raise ApiError(403, "folder_access", FOLDER_ACCESS)
         siblings, fired = await asyncio.gather(

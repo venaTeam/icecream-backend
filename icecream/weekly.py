@@ -143,10 +143,11 @@ _LOWER_LIKE = "COLLATE Latin1_General_100_BIN2 LIKE LOWER(:pattern) ESCAPE '\\'"
 # so its numbers can't tell what a hidden alert says, and the rule filter only ever matches a shown
 # rule. The LEFT JOIN keeps the totals on a page beyond the end. The OPENJSON joins are HASH (see
 # FACTS_JOIN); `:visible` and `:title_uids` list each rule once (a repeat would repeat its alerts).
-# Measured on a week of 50,000 alerts and 2,500 rules (docs/performance/icecream-reads.md): 0.2 to
-# 0.4 s with no search, with a search that no title has and with one that 2,500 titles have, on the
-# first page, page 1,000 and past the end. The titles as `rule_uid IN (SELECT ... FROM OPENJSON)`
-# were parsed again for each alert: 1.8 s for 600 matching titles, 5 s for 2,500 (9 s on page 1,000).
+# Measured on a week of 50,000 alerts and 2,500 rules, only as far as the table of
+# docs/performance/icecream-reads.md goes (no search, and searches that 0, 20, 600 and 2,500 titles
+# have; page 1,000 and past the end for some): no run over 0.4 s. The titles as `rule_uid IN
+# (SELECT ... FROM OPENJSON)` were parsed again for each alert: 1.8 s for 600 matching titles, 5 s
+# for 2,500 (9 s on page 1,000).
 ALERTS_SQL = f"""WITH week AS (
     SELECT a.alert_id, a.cycles, a.events,
            {BUCKET_SQL} AS bucket,
@@ -156,7 +157,7 @@ ALERTS_SQL = f"""WITH week AS (
                   OR LOWER(a.application) {_LOWER_LIKE}
                   OR LOWER(a.component) {_LOWER_LIKE}
                   OR tm.uid IS NOT NULL
-                  OR (a.problem_mask & :problem_bits) <> 0
+                  OR (a.problem_mask & ~ISNULL(f.fixed_mask, 0) & :problem_bits) <> 0
                 THEN 1 ELSE 0 END AS hit
     FROM icecream_alerts AS a
     {FACTS_JOIN}
@@ -287,10 +288,11 @@ ORDER BY application"""
 PHASE_SQL = """SELECT phase_derived AS phase FROM portal_reviews
 WHERE team_id = :team_id AND run_id = :run_id"""
 
-# OV-5: the loudest alert among those with no rule and those of the rules in `:visible`. A HASH
-# join, as in ALERTS_SQL: as `rule_uid IN (SELECT ... FROM OPENJSON(:visible))` SQL Server parses
-# the JSON again for each alert, 36 s for a week of 50,000 alerts and 2,500 rules and more with
-# more rules (docs/performance/icecream-reads.md). A rule listed twice is no matter: one row is read.
+# OV-5: the loudest alert among those with no rule and those of the rules in `:visible`, the
+# `visible_uids` of ALERTS_SQL (the rules the caller may View, and the Deleted ones). A HASH join,
+# as in ALERTS_SQL: as `rule_uid IN (SELECT ... FROM OPENJSON(:visible))` SQL Server parses the
+# JSON again for each alert, 36 s for a week of 50,000 alerts and 2,500 rules and more with more
+# rules (docs/performance/icecream-reads.md). A rule listed twice is no matter: one row is read.
 LOUDEST_SQL = """SELECT TOP 1 a.alert_id, a.application, a.component, a.events, a.message
 FROM icecream_alerts AS a
 LEFT HASH JOIN OPENJSON(:visible)
@@ -405,12 +407,7 @@ class WeeklyReader:
             run, one = week["run_id"], v1.get(week["run_id"], no_v1)
             rows.append(
                 HistoryRow(
-                    week=WeekRef(
-                        key=week["window_end"].date(),
-                        window_start=week["window_start"],
-                        window_end=week["window_end"],
-                        latest=i == 0,
-                    ),
+                    week=_week(week).ref(i == 0),
                     phase=week["phase"],
                     v1_alerts=one["alerts"],
                     # An alert with no cycles leaves the week none (WK-3).

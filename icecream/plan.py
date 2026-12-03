@@ -61,7 +61,7 @@ def build_plan(
 
     visible = set(viewable_uids(rules, may_view))
     total: Counter[State] = Counter()  # rules in each lane or v2 state, the hidden ones too
-    lane_alerts = 0  # their alerts, of the lanes: the section head's, hidden rules' too
+    lane_alerts = 0  # their v1 alerts (a v2 alert is in its category's bucket), hidden rules' too
     cards: defaultdict[State, list[PlanRow]] = defaultdict(list)
     review: list[PlanCandidate] = []
     for uid, mine in fired.items():
@@ -71,7 +71,7 @@ def build_plan(
             continue
         total[view.state] += 1
         if view.state in LANES:
-            lane_alerts += sum(group.alerts for group in mine)
+            lane_alerts += sum(group.alerts for group in mine if group.schema == "v1")
         if uid not in visible:
             continue
         open_bits = 0

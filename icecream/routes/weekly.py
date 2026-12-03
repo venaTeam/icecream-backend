@@ -31,7 +31,7 @@ from icecream.grafana.access import FolderAccess
 from icecream.lane_sql import facts_json
 from icecream.overview import build_overview
 from icecream.plan import build_plan
-from icecream.rules import load_team_rules, rule_count, viewable_uids
+from icecream.rules import load_team_rules, rule_count, visible_uids
 from icecream.teams import TEAM_NOT_FOUND
 from icecream.weekly import AlertFilters
 
@@ -71,7 +71,7 @@ async def overview(
     async def loudest() -> Loudest | None:
         # Only the loudest alert needs the caller's View; every total counts every alert (GR-2).
         viewable = await access.can_view_all(rules.folders)
-        visible = viewable_uids(rules, viewable)
+        visible = visible_uids(rules, viewable)
         return await run_in_threadpool(weekly.loudest, chosen.run_id, app, visible)
 
     applications, phase, found = await asyncio.gather(

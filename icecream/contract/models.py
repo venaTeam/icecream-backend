@@ -334,7 +334,11 @@ class Plan(BaseModel):
         description="The rules that fired this week and are in the four v1 lanes today: the sum of "
         "the lanes' totals, whatever the caller may View."
     )
-    lane_alerts: int = Field(description="The week's alerts of those rules, in all the lanes.")
+    lane_alerts: int = Field(
+        description="The week's v1 alerts of those rules, in all the lanes (a v2 alert of such a "
+        "rule is in the Alerts bucket of its category). With the week's alerts with no rule it is "
+        "what the Alerts route finds in the four lane buckets, every other filter off."
+    )
 
 
 class AlertRow(BaseModel):

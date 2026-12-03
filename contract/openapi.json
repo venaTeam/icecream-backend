@@ -4047,7 +4047,7 @@
           "lane_alerts": {
             "type": "integer",
             "title": "Lane Alerts",
-            "description": "The week's alerts of those rules, in all the lanes."
+            "description": "The week's v1 alerts of those rules, in all the lanes (a v2 alert of such a rule is in the Alerts bucket of its category). With the week's alerts with no rule it is what the Alerts route finds in the four lane buckets, every other filter off."
           }
         },
         "type": "object",

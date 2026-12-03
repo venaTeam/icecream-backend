@@ -346,6 +346,20 @@ def viewable_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> list[str]:
     return [view.uid for view in rules.views() if viewable(may_view, view.folder_uid)]
 
 
+def named_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> set[str]:
+    """The rules a row, a letter, a filter choice or a title search may name: viewable, not Deleted."""
+    return {uid for uid in viewable_uids(rules, may_view) if shown_rule(rules.facts(uid))}
+
+
+def visible_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> list[str]:
+    """The rules whose alerts the caller sees (GR-2), an allow-list with the alerts with no rule
+    added in SQL: the rules named, and the Deleted ones, whose alerts are open to the team like an
+    alert's with no rule (WK-10). Every screen that shows an alert leaves the others out by this."""
+    return sorted(
+        named_uids(rules, may_view) | {v.uid for v in rules.views() if not shown_rule(v.facts)}
+    )
+
+
 def omitted_folders(team: TeamRecord, rules: TeamRules, may_view: Mapping[str, bool]) -> int:
     """The folders the caller may not View among the team's and its listed rules' (the unknown
     one once): a page's access note says details were left out when this is not 0."""

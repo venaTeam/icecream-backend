@@ -533,6 +533,39 @@ def test_an_org_admin_sees_the_loudest_of_every_folder(
     assert (loudest["component"], loudest["message"]) == ("postgres", "disk detail")
 
 
+def test_a_deleted_rules_alert_is_the_loudest_of_a_viewer_as_of_an_admin(
+    sign_in: Callable[[str], TestClient],
+    mock: respx.MockRouter,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+) -> None:
+    """WK-10, GR-2: a Deleted rule's alert is open to the team like one with no rule, so when it is
+    the week's loudest a Viewer is told it as an Admin is, and what is hidden stays hidden."""
+    team_id = team(pool, "Gone Loud", API, DB)
+    grafana.serve([v1_rule("lat"), v1_rule("secret", DB)])  # `gone` is in no Grafana: Deleted
+    publish(
+        pool,
+        team_id,
+        "gone-w",
+        WEEK_2,
+        [
+            *alert(rule("gone"), 0, events=99, component="disk", message="disk detail"),
+            *alert(rule("secret"), 0, events=50, component="postgres", message="secret detail"),
+            *alert(rule("lat"), 0, events=10, component="api", message="api detail"),
+        ],
+    )
+    mock_permissions(mock, VIEWABLE, API)
+    mock_permissions(mock, [], DB)
+
+    # The Viewer is first: the app keeps what a login may View for 30 s, and an Admin's answers,
+    # all yes, would be the Viewer's after them.
+    viewer = read(sign_in("Viewer"), team_id).json()["side"]["loudest"]
+    admin = read(sign_in("Admin"), team_id).json()["side"]["loudest"]
+
+    assert (admin["component"], admin["message"], admin["events"]) == ("disk", "disk detail", 99)
+    assert viewer == admin
+
+
 # `LOUDEST_SQL` before it joined the visible rules by HASH: the same rows, but SQL Server parsed the
 # JSON again for each alert (36 s for 50,000 alerts and 2,500 rules).
 LOUDEST_IN_FORM = """SELECT TOP 1 alert_id, application, component, events, message
