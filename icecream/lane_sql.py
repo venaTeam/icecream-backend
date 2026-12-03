@@ -12,16 +12,18 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from icecream.states import Bit, v1_alerts_migrated
+from icecream.states import (
+    DELETE_MASK,
+    NOISE_MASK,
+    REVIEW_MASK,
+    TO_FIX_MASK,
+    Bit,
+    v1_alerts_migrated,
+)
 
 if TYPE_CHECKING:
     from icecream.rules import TeamRules
 
-# `states.py` keeps these private; the test is what says they are the same bits.
-_DELETE = int(Bit.HEARTBEAT | Bit.HIDDEN_IN_PANEL)
-_NOISE = int(Bit.STUCK | Bit.FLAPPING)
-_REVIEW = int(Bit.GENERIC_MESSAGE | Bit.CRITICAL_NO_RUNBOOK)
-_TO_FIX = _DELETE | _REVIEW
 # The bits of the alert still open: a problem the rule's check fixed is in no lane (WK-8).
 _OPEN = "(a.problem_mask & ~ISNULL(f.fixed_mask, 0))"
 
@@ -63,24 +65,24 @@ FACTS_JOIN = """LEFT JOIN OPENJSON(:facts) WITH (
 BUCKET_SQL = f"""CASE
     WHEN a.alert_schema = N'v2' THEN
         CASE
-            WHEN ({_OPEN} & {_DELETE}) <> 0 THEN 'should_delete'
-            WHEN ({_OPEN} & {int(Bit.GENERIC_MESSAGE)}) <> 0 THEN 'better_message'
+            WHEN ({_OPEN} & {DELETE_MASK}) <> 0 THEN 'should_delete'
+            WHEN ({_OPEN} & {Bit.GENERIC_MESSAGE}) <> 0 THEN 'better_message'
             WHEN a.checked = 1 THEN 'meets_standard'
             ELSE 'not_checked'
         END
     WHEN f.migrated = 1 THEN 'migrated'
     WHEN f.deleted = 1 THEN 'deleted'
     WHEN f.ready = 1 THEN 'ready_to_migrate'
-    WHEN ({_OPEN} & {_DELETE}) <> 0 THEN 'delete_first'
-    WHEN ({_OPEN} & {_NOISE}) <> 0 THEN 'fix_noise_first'
-    WHEN ({_OPEN} & {_REVIEW}) <> 0 THEN 'review_first'
+    WHEN ({_OPEN} & {DELETE_MASK}) <> 0 THEN 'delete_first'
+    WHEN ({_OPEN} & {NOISE_MASK}) <> 0 THEN 'fix_noise_first'
+    WHEN ({_OPEN} & {REVIEW_MASK}) <> 0 THEN 'review_first'
     ELSE 'ready_to_migrate'
 END"""
 
 # to_fix: 1 or 0 (SUM it, or compare it to 1).
 TO_FIX_SQL = f"""CASE
     WHEN f.deleted = 1 THEN 0
-    WHEN ({_OPEN} & {_TO_FIX}) <> 0 THEN 1
+    WHEN ({_OPEN} & {TO_FIX_MASK}) <> 0 THEN 1
     WHEN a.alert_schema = N'v1' AND ISNULL(f.migrated, 0) = 0 THEN 1
     ELSE 0
 END"""

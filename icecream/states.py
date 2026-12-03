@@ -63,11 +63,12 @@ V2_STATE_OF: dict[Category, State] = {
     "meets_standard": "v2",
 }
 
-_DELETE = Bit.HEARTBEAT | Bit.HIDDEN_IN_PANEL
-_NOISE = Bit.STUCK | Bit.FLAPPING
-_REVIEW = Bit.GENERIC_MESSAGE | Bit.CRITICAL_NO_RUNBOOK
+# The bits each lane looks at; `lane_sql.py` builds the SQL from these same masks.
+DELETE_MASK = Bit.HEARTBEAT | Bit.HIDDEN_IN_PANEL
+NOISE_MASK = Bit.STUCK | Bit.FLAPPING
+REVIEW_MASK = Bit.GENERIC_MESSAGE | Bit.CRITICAL_NO_RUNBOOK
 # Stuck and Flapping are patterns of the week, not a defect of the alert, so To fix ignores them.
-_TO_FIX = _DELETE | _REVIEW
+TO_FIX_MASK = DELETE_MASK | REVIEW_MASK
 _START_PER_LANE = 2
 _START_TOTAL = 5
 
@@ -97,11 +98,11 @@ class AlertFacts:
 
 def review_lane(mask: int) -> State:
     """The first of Delete, Fix the noise, Review that the mask's bits call for, else Ready (RS-1)."""
-    if mask & _DELETE:
+    if mask & DELETE_MASK:
         return "delete_first"
-    if mask & _NOISE:
+    if mask & NOISE_MASK:
         return "fix_noise_first"
-    if mask & _REVIEW:
+    if mask & REVIEW_MASK:
         return "review_first"
     return "ready_to_migrate"
 
@@ -134,7 +135,7 @@ def v2_category(mask: int, checked: bool) -> Category:
 
     Critical no runbook, Stuck and Flapping change nothing here (RS-4, WK-7).
     """
-    if mask & _DELETE:
+    if mask & DELETE_MASK:
         return "should_delete"
     if mask & Bit.GENERIC_MESSAGE:
         return "better_message"
@@ -169,7 +170,7 @@ def to_fix(alert: AlertFacts, rule: RuleFacts | None) -> bool:
     if rule is not None and rule.deleted:
         return False
     open_bits = alert.mask & ~(rule.fixed_mask if rule else 0)
-    return bool(open_bits & _TO_FIX) or (
+    return bool(open_bits & TO_FIX_MASK) or (
         alert.schema == "v1" and not (rule and v1_alerts_migrated(rule))
     )
 
