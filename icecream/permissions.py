@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 # A built-in role grant means "this role or higher", so an Admin passes an
 # Editor-only grant.
 BUILT_IN_ROLE_RANK = {"viewer": 1, "editor": 2, "admin": 3}
+# The access-control API's text levels; any other value grants nothing.
+LEVELS = {"View": 1, "Edit": 2, "Admin": 4}
 
 
 class FolderPermission(IntEnum):
@@ -26,7 +28,8 @@ class FolderPermission(IntEnum):
 async def check_folder_permission(
     admin: GrafanaClient, folder_uid: str, caller: Caller, level: FolderPermission
 ) -> bool:
-    """True when the user holds `level` or more on the folder by role, team or user grant."""
+    """True when the user holds `level` or more on the folder by role, team or user grant,
+    set on the folder or inherited from a parent."""
     org_role = caller.data.org_role
     # Org admins can do anything in any folder of their org, as in Grafana.
     if isinstance(org_role, str) and org_role.lower() == "admin":
@@ -36,18 +39,11 @@ async def check_folder_permission(
     team_ids = {team.get("id") for team in caller.data.teams}
     for item in items:
         permission = item.get("permission")
-        # Fail closed: a grant without a numeric level grants nothing.
-        if (
-            isinstance(permission, bool)
-            or not isinstance(permission, int | float)
-            or permission < level
-        ):
+        # Fail closed: a grant without a known level grants nothing.
+        if not isinstance(permission, str) or LEVELS.get(permission, 0) < level:
             continue
 
-        # Grafana 9+ names built-in role grants "builtInRole"; older versions "role".
         role_value = item.get("builtInRole")
-        if role_value is None:
-            role_value = item.get("role")
         if (
             isinstance(role_value, str)
             and role_value

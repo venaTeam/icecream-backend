@@ -203,7 +203,7 @@ def test_compliance_failure_on_load_answers_one_body(
     logged_in: TestClient, mock: respx.MockRouter
 ) -> None:
     mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "CPU High"))
-    mock_permissions(mock, [{"teamId": 7, "permission": 1}])
+    mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
     mock.post(f"{COMPLIANCE}/api/v1/evaluate").respond(422, json=LEAKY)
     response = logged_in.post("/api/rules/load", json={"rule_url": "o1"})
     assert (response.status_code, response.json()) == (

@@ -12,6 +12,7 @@ from icecream.contract import errors
 from icecream.contract.models import LoginIn, Me, Status
 from icecream.deps import CallerDep, ServicesDep, SessionDep
 from icecream.errors import ApiError, DatabaseUnavailableError
+from icecream.grafana.client import GRAFANA_UNREACHABLE
 from icecream.grafana.errors import GrafanaAuthError, failure
 from icecream.grafana.users import role_in_org, team_refs
 from icecream.session.store import SessionData
@@ -21,7 +22,6 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth")
 
 WRONG_ACCOUNT = "The username or password is not valid."
-GRAFANA_UNREACHABLE = "Grafana can't be reached. Try again."
 
 
 @router.post("/login", responses=errors(400))

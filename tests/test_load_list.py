@@ -23,8 +23,8 @@ class TestLoadList:
         self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_schema(mock)
-        mock_permissions(mock, [{"teamId": 7, "permission": 1}])
-        f1_perms = mock_permissions(mock, [{"teamId": 7, "permission": 1}])
+        mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
+        f1_perms = mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
         mock_permissions(mock, [], folder="secret")
         mock.get(f"{RULES}/a").respond(json=grafana_rule("a", "A"))
         mock.get(f"{RULES}/b").respond(json=grafana_rule("b", ""))
@@ -151,7 +151,7 @@ class TestLoadList:
         self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_schema(mock)
-        mock_permissions(mock, [{"teamId": 7, "permission": 1}])
+        mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
         mock.get(f"{RULES}/a").respond(json=grafana_rule("a", "A"))
         mock.get(f"{RULES}/b").respond(json=grafana_rule("b", "B"))
         mock.get(f"{RULES}/a-v2").respond(500, text="boom")
@@ -173,7 +173,7 @@ class TestLoadList:
         self, logged_in: TestClient, mock: respx.MockRouter
     ) -> None:
         mock_schema(mock)
-        mock_permissions(mock, [{"teamId": 7, "permission": 1}])
+        mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
         mock.get(f"{RULES}/a").respond(json=grafana_rule("a", "A"))
         edit = f"{GRAFANA}/alerting/grafana/a/edit"
         response = logged_in.post("/api/rules/load-list", json={"rule_urls": [url("a"), edit]})

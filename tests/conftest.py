@@ -242,7 +242,7 @@ def mock_schema(mock: respx.MockRouter) -> None:
 def mock_permissions(
     mock: respx.MockRouter, items: list[dict[str, Any]], folder: str = "f1"
 ) -> respx.Route:
-    return mock.get(f"{GRAFANA}/api/folders/{folder}/permissions").respond(json=items)
+    return mock.get(f"{GRAFANA}/api/access-control/folders/{folder}").respond(json=items)
 
 
 def grafana_rule(

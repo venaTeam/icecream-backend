@@ -38,8 +38,8 @@ EVALUATION = {
     "overall_status": "NON_COMPLIANT",
     "fields": [],
 }
-TEAM_EDIT = [{"teamId": 7, "permission": 2}]
-TEAM_VIEW = [{"teamId": 7, "permission": 1}]
+TEAM_EDIT = [{"teamId": 7, "permission": "Edit"}]
+TEAM_VIEW = [{"teamId": 7, "permission": "View"}]
 NO_EDIT = "You do not have Edit/Admin permission for the folder this alert rule belongs to."
 ADMIN_REJECTED = (
     "Grafana rejected the alerts-migration admin account (HTTP 401). "
@@ -94,7 +94,7 @@ class TestLoad:
     def test_needs_view_on_the_rules_folder(
         self, logged_in: TestClient, mock: respx.MockRouter
     ) -> None:
-        mock_permissions(mock, [{"teamId": 99, "permission": 4}])
+        mock_permissions(mock, [{"teamId": 99, "permission": "Admin"}])
         evaluate = mock.post(f"{COMPLIANCE}/api/v1/evaluate").respond(json=EVALUATION)
         response = logged_in.post("/api/rules/load", json={"rule_url": "o1"})
         assert response.status_code == 403
@@ -184,10 +184,10 @@ class TestLoadFolder:
     def test_unknown_folder_and_rejected_admin(
         self, logged_in: TestClient, mock: respx.MockRouter
     ) -> None:
-        mock.get(f"{GRAFANA}/api/folders/f1/permissions").respond(404)
+        mock.get(f"{GRAFANA}/api/access-control/folders/f1").respond(404)
         response = logged_in.post("/api/rules/load-folder", json={"folder_url": "f1"})
         assert (response.status_code, response.json()["message"]) == (404, "Folder 'f1' not found")
-        mock.get(f"{GRAFANA}/api/folders/f1/permissions").respond(403)
+        mock.get(f"{GRAFANA}/api/access-control/folders/f1").respond(403)
         response = logged_in.post("/api/rules/load-folder", json={"folder_url": "f1"})
         assert (response.status_code, response.json()["error"]) == (502, "grafana_admin_error")
 
@@ -247,7 +247,8 @@ class TestClone:
 
     def test_permission_denied(self, logged_in: TestClient, mock: respx.MockRouter) -> None:
         mock_permissions(
-            mock, [{"teamId": 99, "permission": 4}, {"userLogin": USERNAME, "permission": 1}]
+            mock,
+            [{"teamId": 99, "permission": "Admin"}, {"userLogin": USERNAME, "permission": "View"}],
         )
         create = mock.post(RULES).respond(json={"uid": "new1"})
         response = logged_in.post("/api/rules/o1/clone", json=clone_body())
@@ -298,7 +299,7 @@ class TestClone:
     def test_another_destination_needs_view_on_the_source(
         self, logged_in: TestClient, mock: respx.MockRouter
     ) -> None:
-        mock_permissions(mock, [{"teamId": 7, "permission": 2}], folder="f2")
+        mock_permissions(mock, [{"teamId": 7, "permission": "Edit"}], folder="f2")
         mock.get(f"{RULES}").respond(json=[])
         create = mock.post(RULES).respond(json={"uid": "new1"})
         mock_permissions(mock, [])
@@ -318,7 +319,7 @@ class TestClone:
     def test_updates_a_same_titled_rule_in_the_destination(
         self, logged_in: TestClient, mock: respx.MockRouter
     ) -> None:
-        mock_permissions(mock, [{"userLogin": USERNAME, "permission": 4}])
+        mock_permissions(mock, [{"userLogin": USERNAME, "permission": "Admin"}])
         mock.get(RULES).respond(
             json=[grafana_rule("o1", "CPU High"), grafana_rule("c9", "CPU High-v2")]
         )
@@ -418,14 +419,14 @@ class TestFolderPermission:
     @pytest.mark.parametrize(
         ("role", "grants", "expected"),
         [
-            ("Editor", [{"builtInRole": "Editor", "permission": 2}], 200),
-            ("Editor", [{"role": "Viewer", "permission": 2}], 200),
-            ("Viewer", [{"role": "Editor", "permission": 2}], 403),
+            ("Editor", [{"builtInRole": "Editor", "permission": "Edit"}], 200),
+            ("Editor", [{"builtInRole": "Viewer", "permission": "Edit"}], 200),
+            ("Viewer", [{"builtInRole": "Editor", "permission": "Edit"}], 403),
             # The user is Admin in org 2 only; the login org's role (Viewer) counts.
-            ("Viewer", [{"role": "Admin", "permission": 4}], 403),
-            ("Editor", [{"role": "Editor", "permission": 1}], 403),
+            ("Viewer", [{"builtInRole": "Admin", "permission": "Admin"}], 403),
+            ("Editor", [{"builtInRole": "Editor", "permission": "View"}], 403),
             ("Viewer", [{"userLogin": USERNAME}], 403),
-            ("Viewer", [{"userLogin": USERNAME, "permission": 2}], 200),
+            ("Viewer", [{"userLogin": USERNAME, "permission": "Edit"}], 200),
             # Org admins may edit any folder, as in Grafana.
             ("Admin", [], 200),
         ],
@@ -576,12 +577,12 @@ class TestAdminVariants:
         )
         mock.get(f"{grafana}/api/user").respond(json={"id": 1, "login": USERNAME, "orgId": 1})
         mock.get(f"{grafana}/api/user/teams").respond(json=[{"id": 7, "name": "ops"}])
-        mock.get(f"{grafana}/api/user/orgs").respond(json=[{"orgId": 1, "role": "Viewer"}])
+        mock.get(f"{grafana}/api/user/orgs").respond(json=[{"orgId": 1, "builtInRole": "Viewer"}])
         mock.get(f"{grafana}/api/org").respond(json={"id": 1})
         mock.get(f"{grafana}/api/v1/provisioning/alert-rules/o1").respond(
             json=grafana_rule("o1", "X")
         )
-        mock.get(f"{grafana}/api/folders/f1/permissions").respond(json=TEAM_VIEW)
+        mock.get(f"{grafana}/api/access-control/folders/f1").respond(json=TEAM_VIEW)
         evaluate = mock.post(f"{COMPLIANCE}/api/v1/evaluate").respond(json=EVALUATION)
         mock.get(f"{grafana}/api/v1/provisioning/alert-rules").respond(
             json=[grafana_rule("o1", "X")]
@@ -603,14 +604,18 @@ class TestAdminVariants:
             create_app(Settings())
 
     def test_grafana_unreachable_is_a_502(
-        self, logged_in: TestClient, mock: respx.MockRouter
+        self, logged_in: TestClient, mock: respx.MockRouter, caplog: pytest.LogCaptureFixture
     ) -> None:
-        mock.get(f"{GRAFANA}/api/folders/f1/permissions").mock(
-            side_effect=httpx.ConnectError("down")
+        # httpx's text can carry a URL or TLS details: never shown, never logged.
+        detail = "TLS handshake to https://grafana.internal:443 failed"
+        mock.get(f"{GRAFANA}/api/access-control/folders/f1").mock(
+            side_effect=httpx.ConnectError(detail)
         )
         response = logged_in.post("/api/rules/load-folder", json={"folder_url": "f1"})
         assert response.status_code == 502
         assert response.json() == {
             "error": "grafana_error",
-            "message": "Could not reach Grafana: down",
+            "message": "Grafana can't be reached. Try again.",
         }
+        assert "/api/access-control/folders/f1 failed: ConnectError" in caplog.text
+        assert detail not in caplog.text

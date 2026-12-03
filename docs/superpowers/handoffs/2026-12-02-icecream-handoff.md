@@ -119,8 +119,13 @@ Sign-in per Segev's design (SI-1 to SI-3, NF-5):
   - `GET /api/users/lookup?loginOrEmail=admin` gives **403**. The session re-check falls back to the org endpoints (`/api/org/users/search` and `/api/teams/search`), which give 200.
   - `GET /api/folders/checkout/permissions` gives **200**. Each item has `userLogin`, `teamId`, `team`, `role` (not `builtInRole`), a numeric `permission` (1, 2, 4), `permissionName` and `inherited: false`. A new root folder lists its creator (Admin), `role: Editor` (Edit) and `role: Viewer` (View).
   - Test: subfolder `checkout-sub` under `checkout`, with Edit granted to a test team on `checkout`. **`GET /api/folders/checkout-sub/permissions` gives 200 and `[]`.** The inherited grant is not listed: no item, no `inherited`, `role` or `builtInRole` fields. `GET /api/access-control/folders/checkout-sub` lists every inherited grant with `isInherited: true`, `builtInRole`, `teamId`, `userLogin` and a text `permission` (`"View"`, `"Edit"`, `"Admin"`).
-  - So `check_folder_permission` refuses a user whose only access to a subfolder comes from its parent. The check fails closed. Switching to the access-control endpoint needs Yarin's decision.
-  - The test team and subfolder were deleted afterwards, and `checkout` has its three default grants again.
+  - **Since the Task 6 follow-up, `check_folder_permission` reads `GET /api/access-control/folders/<uid>`.**
+    - The service-account token gets 200. Each item has `isManaged`, `isInherited`, `userId`/`userLogin`, `teamId`/`team`, `builtInRole`, `actions` and a text `permission`. The list also holds the unmanaged `builtInRole: "Admin"` entry.
+    - Levels map as View→1, Edit→2, Admin→4. Any other value grants nothing.
+    - For `checkout-sub` the endpoint lists the inherited team Edit, admin Admin, Editor Edit and Viewer View, each with `isInherited: true`, plus Admin with `isInherited: false`.
+    - Live check (2026-12-03): a member of the granted team passed View and Edit on `checkout-sub`, and a non-member was refused both.
+    - For a folder Grafana doesn't have, this endpoint answers **500, not 404**. The client then asks `GET /api/folders/<uid>`, and a 404 there means "folder not found".
+  - The test team, users, grant and subfolder were deleted after both checks, and `checkout` has its default grants again.
 - **Test totals:** icecream-backend 172 tests, icecream-frontend 24 tests plus typecheck, admin 1,179 (plus the 6 that fail on `main`).
 
 ## Rules

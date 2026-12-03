@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from typing import Any
 
 import httpx
@@ -15,13 +16,17 @@ from icecream.grafana.errors import (
     GrafanaAuthError,
     GrafanaForbiddenError,
     RuleNotFoundError,
+    failure,
 )
 from icecream.jsonio import dumps
 from icecream.urls import quote_component
 
+log = logging.getLogger(__name__)
+
 GRAFANA_TIMEOUT_SECONDS = 15.0
 ALERT_RULES_PATH = "/api/v1/provisioning/alert-rules"
 PAGE_SIZE = 1000
+GRAFANA_UNREACHABLE = "Grafana can't be reached. Try again."
 _JSON = "application/json"
 
 
@@ -80,7 +85,9 @@ class GrafanaClient:
                 f"Request to Grafana timed out after {int(self._timeout * 1000)}ms", 504, path
             ) from None
         except httpx.HTTPError as exc:
-            raise GrafanaAPIError(f"Could not reach Grafana: {exc}", 502, path) from exc
+            # httpx's text can carry a URL or TLS details: the user sees only the fixed text.
+            log.warning("[grafana] %s failed: %s", path, failure(exc))
+            raise GrafanaAPIError(GRAFANA_UNREACHABLE, 502, path) from exc
         return response.status_code, response.text
 
     def _check(self, status: int, path: str, action: str, rule_uid: str | None = None) -> None:
@@ -134,13 +141,23 @@ class GrafanaClient:
         self._check(status, path, "delete rule", uid)
 
     async def get_folder_permissions(self, folder_uid: str) -> list[dict[str, Any]]:
-        path = f"/api/folders/{quote_component(folder_uid)}/permissions"
+        """Every grant on the folder, those a subfolder inherits from its parents included
+        (`/api/folders/<uid>/permissions` leaves those out on Grafana 12)."""
+        path = f"/api/access-control/folders/{quote_component(folder_uid)}"
         status, body = await self._request(path)
-        if status == 404:
+        if status == 404 or (status == 500 and not await self._folder_exists(folder_uid)):
+            # Grafana 12.3 answers a folder it doesn't have with 500 here.
             raise FolderNotFoundError(folder_uid)
         self._check(status, path, "fetch folder permissions")
-        parsed = json.loads(body)
-        return parsed if isinstance(parsed, list) else parsed.get("items") or []
+        grants = json.loads(body)
+        if not isinstance(grants, list):
+            raise TypeError("Grafana returned a non-list for the folder permissions")
+        return grants
+
+    async def _folder_exists(self, folder_uid: str) -> bool:
+        """False only when Grafana says it has no such folder."""
+        status, _body = await self._request(f"/api/folders/{quote_component(folder_uid)}")
+        return status != 404
 
     # The signed-in user (login, with the user's own credentials)
 
