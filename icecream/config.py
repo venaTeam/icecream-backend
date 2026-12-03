@@ -84,6 +84,8 @@ class Settings:
         session_secret = env.get("SESSION_SECRET", "")
         if not session_secret:
             errors.append("SESSION_SECRET must be set")
+        elif session_secret == defaults.session_secret:
+            errors.append("SESSION_SECRET must not be the example default")
         elif len(session_secret) < MIN_SESSION_SECRET_LENGTH:
             errors.append(f"SESSION_SECRET must be at least {MIN_SESSION_SECRET_LENGTH} characters")
 

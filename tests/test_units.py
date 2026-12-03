@@ -87,6 +87,8 @@ class TestSettings:
     def test_session_secret_is_required(self) -> None:
         with pytest.raises(ValueError, match="SESSION_SECRET must be set"):
             Settings.from_env({"GRAFANA_ADMIN_TOKEN": "glsa_x"})
+        with pytest.raises(ValueError, match="SESSION_SECRET must not be the example default"):
+            Settings.from_env({**ADMIN_ENV, "SESSION_SECRET": "change-me-in-production"})
 
 
 class TestClassification:
