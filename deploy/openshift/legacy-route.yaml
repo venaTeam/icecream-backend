@@ -3,6 +3,8 @@
 # A Template cannot repeat an object, so README.md "Install" renders this once for each host of
 # LEGACY_HOSTS, with the same values.env (for ROUTE_TIMEOUT). The app itself redirects the old addresses (alerts-bi-portal and the migration
 # tool) to their Icecream pages; this Route only brings the old host name to the same frontend.
+# It carries no certificate: when the old Route had its own, README.md "Import the old registry at
+# cutover" copies it onto this one with `oc patch` (a PEM does not fit a --param-file line).
 apiVersion: template.openshift.io/v1
 kind: Template
 metadata:

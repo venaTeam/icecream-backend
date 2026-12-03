@@ -64,10 +64,14 @@ def _declared(name: str) -> dict[str, dict[str, Any]]:
 
 
 def _admin_file(name: str) -> Path:
+    """A file of the admin checkout: skipped when ALERTS_BI_ADMIN_DIR is unset, a failure when it is
+    set to a place without the file (a wrong path must not look like a pass)."""
     admin = os.environ.get("ALERTS_BI_ADMIN_DIR")
-    path = Path(admin or "/nonexistent") / "deploy" / "openshift" / name
-    if not path.is_file():
+    if not admin:
         pytest.skip("set ALERTS_BI_ADMIN_DIR to the alerts-bi-admin checkout to compare with it")
+    path = Path(admin) / "deploy" / "openshift" / name
+    if not path.is_file():
+        pytest.fail(f"ALERTS_BI_ADMIN_DIR is set but has no deploy/openshift/{name}: {path}")
     return path
 
 
@@ -267,10 +271,7 @@ def test_the_runbook_has_its_sections() -> None:
 
 
 def test_the_backend_label_is_the_one_the_log_collector_admits() -> None:
-    admin = os.environ.get("ALERTS_BI_ADMIN_DIR")
-    logging_template = Path(admin or "/nonexistent") / "deploy" / "openshift" / "logging.yaml"
-    if not logging_template.is_file():
-        pytest.skip("set ALERTS_BI_ADMIN_DIR to the alerts-bi-admin checkout to compare the labels")
+    logging_template = _admin_file("logging.yaml")
     policy = next(
         o
         for o in yaml.safe_load(logging_template.read_text("utf-8"))["objects"]
@@ -281,6 +282,17 @@ def test_the_backend_label_is_the_one_the_log_collector_admits() -> None:
     assert BACKEND in expression["values"]
     labels = _objects("Deployment")[BACKEND]["spec"]["template"]["metadata"]["labels"]
     assert labels["app"] in expression["values"]
+
+
+def test_an_admin_dir_that_is_unset_skips_and_one_that_is_wrong_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("ALERTS_BI_ADMIN_DIR", raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        _admin_file("logging.yaml")
+    monkeypatch.setenv("ALERTS_BI_ADMIN_DIR", str(tmp_path))
+    with pytest.raises(pytest.fail.Exception, match="ALERTS_BI_ADMIN_DIR"):
+        _admin_file("logging.yaml")
 
 
 def test_a_key_is_a_secret_name() -> None:
@@ -379,3 +391,21 @@ def test_the_old_routes_are_moved_before_the_new_ones_and_admission_is_checked()
         cutover.index(admitted),
     ]
     assert order == sorted(order)
+
+
+def test_the_cutover_copies_an_old_routes_certificate_without_printing_it() -> None:
+    # A saved Route with its own certificate and key: without them on the new Route, the old
+    # bookmark meets the router's default certificate, which is not for the old host.
+    cutover = _section("Import the old registry at cutover")
+    patch = cutover.index("oc patch --local")
+    assert cutover.index("Install step 5") < patch < cutover.index("ADMITTED:")
+    for part in (
+        "{.spec.tls}",
+        "--type merge --patch-file",
+        "rm -f",  # the patch file holds the key
+        "umask 077",
+        "never `cat`",
+    ):
+        assert part in cutover, part
+    # A PEM does not fit a --param-file line, so the Template takes none.
+    assert not [n for n in _declared("legacy-route.yaml") if re.search(r"CERT|KEY", n)]

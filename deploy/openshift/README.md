@@ -248,7 +248,7 @@ They print counts only; an error prints one fixed line and exits non-zero.
 4. Remove the copy: `oc exec -n "$NS" deploy/icecream-backend -- rm /tmp/migrations.db`.
 5. Hand the old hosts over. Do it last, once the import and the seed have succeeded and "Check"
    passes on `HOST`. From the moment the old Routes go until the new ones are admitted, the old
-   hosts answer 503, so run the next three commands together. First find who holds each host (the
+   hosts answer 503, so run the steps below together. First find who holds each host (the
    project of the old portal or of the migration tool; `-A` needs the right to list Routes in
    every project, and without it you ask each project's owner):
 
@@ -266,7 +266,22 @@ They print counts only; an error prints one fixed line and exits non-zero.
    oc delete route <name> -n <project>
    ```
 
-   Then run Install step 5, and check that every Route is admitted:
+   Then run Install step 5. `legacy-route.yaml` carries no certificate, so a saved Route whose
+   `spec.tls` holds its own `certificate` and `key` (and `caCertificate`) needs them on its new
+   Route straight away, or an old bookmark meets a TLS error: the router serves its default
+   certificate, which is not for the old host. Look without printing: `grep -c '^ *key:' "$VALUES_DIR/old-route-<name>.yaml"`
+   (never `cat` the file: it holds the private key). For each such file, with its new Route's name:
+
+   ```bash
+   umask 077
+   printf '{"spec":{"tls":%s}}' "$(oc patch --local --type merge -f "$VALUES_DIR/old-route-<name>.yaml" -p '{}' -o jsonpath='{.spec.tls}')" > "$VALUES_DIR/tls-patch.json"
+   oc patch route icecream-legacy-<host, dots as dashes> -n "$NS" --type merge --patch-file "$VALUES_DIR/tls-patch.json"
+   rm -f "$VALUES_DIR/tls-patch.json"
+   ```
+
+   Expect `route.route.openshift.io/icecream-legacy-<host> patched`, and nothing else: `oc`
+   prints no part of the key. A file with no `key:` needs nothing. Then check that every Route
+   is admitted:
 
    ```bash
    oc get route -n "$NS" -l app.kubernetes.io/part-of=icecream -o custom-columns=NAME:.metadata.name,HOST:.spec.host,ADMITTED:.status.ingress[0].conditions[0].status
