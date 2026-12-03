@@ -19,9 +19,19 @@ from typing import Any, Literal
 from alerts_bi_shared.db.connection import Database, WebDatabasePool
 from alerts_bi_shared.logging_setup import log
 
-from icecream.contract.models import HistoryRow, Loudest, Phase, WeekRef
+from icecream.contract.models import (
+    HistoryRow,
+    Loudest,
+    Phase,
+    Problem,
+    SchemaVersion,
+    State,
+    Totals,
+    WeekRef,
+)
 from icecream.errors import ApiError, DatabaseUnavailableError
-from icecream.states import v2_category
+from icecream.lane_sql import BUCKET_SQL, FACTS_JOIN, TO_FIX_SQL
+from icecream.states import PROBLEM_OF, V2_STATE_OF, v2_category
 
 WEEK_NOT_FOUND = "Week not found."
 
@@ -89,6 +99,104 @@ class AlertRecord:
     active_seconds: int | None
     first_seen: datetime
     last_seen: datetime
+
+
+PAGE_ALERTS = 25  # AL-1
+
+
+@dataclass(frozen=True)
+class AlertFilters:
+    """The Alerts route's parameters (AL-2). `q` is trimmed, None when empty."""
+
+    app: str | None = None
+    fix: bool = True
+    schema: SchemaVersion | None = None
+    bucket: State | None = None
+    problem: Problem | None = None
+    rule: str | None = None
+    q: str | None = None
+    page: int = 1
+
+
+@dataclass(frozen=True)
+class FiredRule:
+    """A rule's alerts in the whole week and its loudest alert's events: AL-4's letters."""
+
+    uid: str
+    alerts: int
+    loudest: int
+
+
+# BUCKET_SQL's value for each State: a v1 lane is itself, a v2 state its category.
+_BUCKET_OF: dict[str, str] = {state: category for category, state in V2_STATE_OF.items()}
+_BIT_OF: dict[Problem, int] = {problem: int(bit) for bit, problem in PROBLEM_OF.items()}
+# Search ignores case (AL-2): both sides lowered, then compared binary, which is also the fastest
+# LIKE over tens of thousands of rows. `application` is binary itself (migration 024).
+_LOWER_LIKE = "COLLATE Latin1_General_100_BIN2 LIKE LOWER(:pattern) ESCAPE '\\'"
+
+# One statement (NF-3): the keys of the week's alerts within every filter but search (`week`),
+# then the bucket (`filtered`), the totals, and the page, whose columns are read for its 25 rows
+# only. `shown` is an allow-list (GR-2): a row is shown when it has no rule or its rule is in
+# `:visible`. `found` counts every shown row search finds and every hidden row whatever the search,
+# so its numbers can't tell what a hidden alert says, and the rule filter only ever matches a shown
+# rule. The LEFT JOIN keeps the totals on a page beyond the end. The OPENJSON joins are HASH (see
+# FACTS_JOIN): with them a week of 50,000 alerts answers in about 0.15 s, any page, any search.
+ALERTS_SQL = f"""WITH week AS (
+    SELECT a.alert_id, a.cycles, a.events,
+           {BUCKET_SQL} AS bucket,
+           CASE WHEN a.rule_uid IS NULL OR v.uid IS NOT NULL THEN 1 ELSE 0 END AS shown,
+           CASE WHEN :pattern IS NULL
+                  OR LOWER(a.message) {_LOWER_LIKE}
+                  OR LOWER(a.application) {_LOWER_LIKE}
+                  OR LOWER(a.component) {_LOWER_LIKE}
+                  OR a.rule_uid IN (SELECT uid COLLATE Latin1_General_100_BIN2
+                                    FROM OPENJSON(:title_uids) WITH (uid NVARCHAR(256) '$'))
+                  OR (a.problem_mask & :problem_bits) <> 0
+                THEN 1 ELSE 0 END AS hit
+    FROM icecream_alerts AS a
+    {FACTS_JOIN}
+    LEFT HASH JOIN OPENJSON(:visible)
+        WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS v ON v.uid = a.rule_uid
+    WHERE a.run_id = :run_id
+      AND (:app IS NULL OR a.application = :app)
+      AND (:schema IS NULL OR a.alert_schema = :schema)
+      AND (:fix = 0 OR {TO_FIX_SQL} = 1)
+      AND (:problem = 0 OR (a.problem_mask & ~ISNULL(f.fixed_mask, 0) & :problem) <> 0)
+      AND (:rule IS NULL OR (a.rule_uid = :rule AND v.uid IS NOT NULL))
+),
+filtered AS (SELECT * FROM week WHERE :bucket IS NULL OR bucket = :bucket),
+totals AS (
+    SELECT COUNT(*) AS found_alerts,
+           CASE WHEN COUNT(cycles) = COUNT(*) THEN ISNULL(SUM(CAST(cycles AS BIGINT)), 0) END
+               AS found_cycles,
+           ISNULL(SUM(CAST(events AS BIGINT)), 0) AS found_events,
+           ISNULL(SUM(shown * hit), 0) AS visible
+    FROM filtered WHERE shown = 0 OR hit = 1
+),
+page AS (
+    SELECT alert_id, bucket FROM filtered WHERE shown = 1 AND hit = 1
+    ORDER BY ISNULL(cycles, -1) DESC, events DESC, alert_id
+    OFFSET :offset ROWS FETCH NEXT {PAGE_ALERTS} ROWS ONLY
+)
+SELECT t.*, p.bucket, a.window_start, a.window_end, a.run_id, a.alert_id, a.alert_schema,
+       a.application, a.key_field, a.component, a.node_name, a.message, a.severity, a.rule_uid,
+       a.rule_url, a.problem_mask, a.checked, a.cycles, a.events, a.active_seconds, a.first_seen,
+       a.last_seen
+FROM totals AS t
+LEFT JOIN (page AS p JOIN icecream_alerts AS a ON a.run_id = :run_id AND a.alert_id = p.alert_id)
+    ON 1 = 1
+ORDER BY ISNULL(a.cycles, -1) DESC, a.events DESC, a.alert_id"""
+
+# AL-4: each rule's alerts in the whole week, whatever the filters, and its loudest alert.
+LETTERS_SQL = """SELECT rule_uid, COUNT(*) AS alerts, MAX(events) AS loudest FROM icecream_alerts
+WHERE run_id = :run_id AND rule_uid IS NOT NULL GROUP BY rule_uid"""
+
+
+def _like(q: str) -> str:
+    """`q` as a LIKE pattern that matches it literally anywhere (ESCAPE '\\': that one first)."""
+    for char in ("\\", "%", "_", "["):
+        q = q.replace(char, "\\" + char)
+    return f"%{q}%"
 
 
 def _week(row: dict[str, Any]) -> Week:
@@ -321,6 +429,71 @@ class WeeklyReader:
             application=row["application"],
             component=row["component"] or "",
             events=int(row["events"]),
+        )
+
+    def alerts_page(
+        self,
+        run_id: str,
+        filters: AlertFilters,
+        facts: str,
+        visible_rules: str,
+        title_uids: str,
+        problem_bits: int,
+    ) -> tuple[list[tuple[AlertRecord, str]], int, Totals, list[FiredRule]]:
+        """One page of the week's alerts (AL-1, AL-2), each with its `BUCKET_SQL` value; how many
+        shown alerts the filters find; the totals of `found`, hidden alerts too (GR-2); and every
+        rule of the week with its count and loudest alert, for the letters (AL-4).
+
+        `facts` is `facts_json(rules)`, `visible_rules` the JSON list of the rules the caller may
+        View (an allow-list), `title_uids` the JSON list of those whose shown title has `q`, and
+        `problem_bits` the problems whose tag has it."""
+        params = {
+            "run_id": run_id,
+            "facts": facts,
+            "visible": visible_rules,
+            "title_uids": title_uids,
+            "problem_bits": problem_bits,
+            "pattern": None if filters.q is None else _like(filters.q),
+            "app": filters.app,
+            "schema": filters.schema,
+            "fix": int(filters.fix),
+            "problem": _BIT_OF[filters.problem] if filters.problem else 0,
+            "rule": filters.rule,
+            "bucket": None
+            if filters.bucket is None
+            else _BUCKET_OF.get(filters.bucket, filters.bucket),
+            "offset": (filters.page - 1) * PAGE_ALERTS,
+        }
+        with self._db() as db:
+            rows = db.query(ALERTS_SQL, params)
+            fired = db.query(LETTERS_SQL, {"run_id": run_id})
+        first = rows[0]  # the totals come with every row, and alone on a page beyond the end
+        found = Totals(
+            alerts=first["found_alerts"],
+            cycles=None if first["found_cycles"] is None else int(first["found_cycles"]),
+            events=int(first["found_events"]),
+        )
+        page = [
+            (
+                AlertRecord(
+                    **{
+                        name: row[name]
+                        for name in AlertRecord.__dataclass_fields__
+                        if name not in ("alert_id", "checked")
+                    },
+                    alert_id=bytes(row["alert_id"]).hex(),
+                    checked=bool(row["checked"]),
+                ),
+                row["bucket"],
+            )
+            for row in rows
+            if row["alert_id"] is not None
+        ]
+        return (
+            page,
+            first["visible"],
+            found,
+            [FiredRule(row["rule_uid"], row["alerts"], int(row["loudest"])) for row in fired],
         )
 
     def rule_alerts(self, run_id: str, rule_uid: str) -> list[AlertRecord]:

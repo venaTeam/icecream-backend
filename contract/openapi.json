@@ -1222,6 +1222,7 @@
     "/api/teams/{team_id}/alerts": {
       "get": {
         "summary": "Alerts",
+        "description": "The week's alerts, 25 a page, filtered and searched in SQL (AL-1 to AL-4). The rows leave\nout the rules the caller may not View; `found` counts them (GR-2). No week and no key is the\nempty form (`week` None); an unknown key is 404 `week_not_found`.",
         "operationId": "alerts_api_teams__team_id__alerts_get",
         "parameters": [
           {
@@ -1419,16 +1420,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {

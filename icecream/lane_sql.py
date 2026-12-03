@@ -51,8 +51,9 @@ def facts_json(rules: TeamRules) -> str:
 # `a` is `icecream_alerts` (or any rows with alert_schema, rule_uid, problem_mask, checked). The
 # uid is the alerts' binary collation (migration 024), so "Abc" and "abc" are two rules. OPENJSON
 # cuts a value to its declared width: the width is more than the column's 64, so a uid that is too
-# long for the column matches nothing instead of its first 64 characters.
-FACTS_JOIN = """LEFT JOIN OPENJSON(:facts) WITH (
+# long for the column matches nothing instead of its first 64 characters. HASH: on the inner side
+# of a loop join OPENJSON is parsed again for each alert (seconds for a week of 50,000).
+FACTS_JOIN = """LEFT HASH JOIN OPENJSON(:facts) WITH (
     uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$.uid',
     migrated BIT '$.migrated',
     deleted BIT '$.deleted',

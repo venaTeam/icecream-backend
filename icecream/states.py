@@ -45,6 +45,15 @@ PROBLEM_ORDER: tuple[Bit, ...] = (
     Bit.GENERIC_MESSAGE,
     Bit.CRITICAL_NO_RUNBOOK,
 )
+# The tag each problem shows (the mock's `PROBLEM_FILTERS`): what the Alerts search finds it by.
+PROBLEM_TAG: dict[Bit, str] = {
+    Bit.HEARTBEAT: "Heartbeat",
+    Bit.GENERIC_MESSAGE: "Generic message",
+    Bit.CRITICAL_NO_RUNBOOK: "Critical, no runbook",
+    Bit.STUCK: "Stuck",
+    Bit.FLAPPING: "Flapping",
+    Bit.HIDDEN_IN_PANEL: "Hidden in panel",
+}
 
 LANES: tuple[State, ...] = ("delete_first", "fix_noise_first", "review_first", "ready_to_migrate")
 # The mock's `STATE_ORDER`: the most urgent first. `deleted` has no place in it.

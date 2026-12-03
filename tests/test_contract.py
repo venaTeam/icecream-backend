@@ -447,7 +447,7 @@ def test_folder_rules_counts_the_lanes(schema: dict[str, Any]) -> None:
 @pytest.mark.parametrize(
     ("query", "status"),
     [
-        ("problem=stuck&schema=v1&page=1", 501),
+        ("problem=stuck&schema=v1&page=1&bucket=v2_delete&fix=false", None),
         ("problem=bogus", 422),
         ("schema=v3", 422),
         ("page=0", 422),
@@ -455,8 +455,12 @@ def test_folder_rules_counts_the_lanes(schema: dict[str, Any]) -> None:
         ("week=not-a-date", 422),
     ],
 )
-def test_alerts_parameters_are_checked(logged_in: TestClient, query: str, status: int) -> None:
-    assert logged_in.get(f"/api/teams/t1/alerts?{query}").status_code == status
+def test_alerts_parameters_are_checked(
+    logged_in: TestClient, query: str, status: int | None
+) -> None:
+    """None: valid parameters, past the check (this app has no database to answer from)."""
+    answered = logged_in.get(f"/api/teams/t1/alerts?{query}").status_code
+    assert answered != 422 if status is None else answered == status
 
 
 def test_rules_state_is_checked(logged_in: TestClient) -> None:

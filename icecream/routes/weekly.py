@@ -10,6 +10,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from starlette.concurrency import run_in_threadpool
 
+from icecream.alerts import alerts_page
 from icecream.contract import errors, not_built
 from icecream.contract.models import (
     AlertPage,
@@ -21,6 +22,7 @@ from icecream.contract.models import (
     SchemaVersion,
     State,
     TabCounts,
+    Totals,
     Weeks,
 )
 from icecream.deps import CallerDep, ServicesDep, require_session
@@ -30,6 +32,7 @@ from icecream.overview import build_overview
 from icecream.plan import build_plan
 from icecream.rules import load_team_rules, viewable_uids
 from icecream.teams import TEAM_NOT_FOUND
+from icecream.weekly import AlertFilters
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/teams/{team_id}", dependencies=[Depends(require_session)])
@@ -108,9 +111,11 @@ async def plan(
     return answer
 
 
-@router.get("/alerts", responses=errors(404, 501))
+@router.get("/alerts", responses=errors(404))
 async def alerts(
     team_id: str,
+    caller: CallerDep,
+    services: ServicesDep,
     week: date | None = None,
     app: str | None = None,
     fix: bool = True,
@@ -121,7 +126,38 @@ async def alerts(
     q: Annotated[str | None, Query(max_length=200)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
 ) -> AlertsPage:
-    not_built()
+    """The week's alerts, 25 a page, filtered and searched in SQL (AL-1 to AL-4). The rows leave
+    out the rules the caller may not View; `found` counts them (GR-2). No week and no key is the
+    empty form (`week` None); an unknown key is 404 `week_not_found`."""
+    team = await run_in_threadpool(services.teams.get, team_id)
+    if team is None:
+        raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+    rules, _, _, chosen = await load_team_rules(services, team, week)
+    if chosen is None:
+        return AlertsPage(
+            week=None,
+            applications=[],
+            rows=[],
+            page=page,
+            visible=0,
+            found=Totals(alerts=0, cycles=0, events=0),
+            omitted_folders=0,
+            rules=[],
+        )
+    filters = AlertFilters(app, fix, schema, bucket, problem, rule, (q or "").strip() or None, page)
+    access = FolderAccess(services.admin, caller, services.view_cache)
+
+    async def listed() -> AlertsPage:
+        viewable = await access.can_view_all(rules.folders)
+        return await run_in_threadpool(
+            alerts_page, services.weekly, team, rules, chosen, filters, viewable
+        )
+
+    applications, answer = await asyncio.gather(
+        run_in_threadpool(services.weekly.applications, chosen.run_id), listed()
+    )
+    log.info("[alerts] team %s, week %s: %d shown", team_id, chosen.key, answer.visible)
+    return answer.model_copy(update={"applications": applications})
 
 
 @router.get("/alerts/{alert_id}", responses=errors(404, 501))
