@@ -281,9 +281,7 @@ async def context_search(caller: CallerDep, services: ServicesDep, q: str = "") 
         rule
         for rule in snapshot.rules.values()
         if rule.folder_uid
-        and (
-            needle in rule.title.casefold() or text == rule.uid or folder_matches(rule.folder_uid)
-        )
+        and (needle in rule.title.casefold() or text == rule.uid or folder_matches(rule.folder_uid))
     ]
     matched_folders = [folder for folder in titles if folder_matches(folder)]
     access = FolderAccess(services.admin, caller, services.view_cache)
