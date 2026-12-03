@@ -102,16 +102,18 @@ def test_groups_are_counted_in_sql(pool: WebDatabasePool, reader: WeeklyReader) 
 
 def test_the_latest_and_the_chosen_week(pool: WebDatabasePool, reader: WeeklyReader) -> None:  # noqa: F811
     team_id = make_team(pool, "Icecream IT W5")
-    assert reader.latest_and_chosen_groups(team_id, None) == ([], [])
+    assert reader.latest_and_chosen_groups(team_id, None) == ([], [], None)
     with pytest.raises(WeekNotFound):
         reader.latest_and_chosen_groups(team_id, date(2026, 11, 30))
     publish(pool, team_id, "c-old", WEEK_1, alert("a", 0, n=7))
     publish(pool, team_id, "c-new", WEEK_2, alert("a", Bit.STUCK, n=2))
 
-    latest, chosen = reader.latest_and_chosen_groups(team_id, None)
+    latest, chosen, week = reader.latest_and_chosen_groups(team_id, None)
     assert latest == chosen and [g.alerts for g in latest] == [2]
-    latest, chosen = reader.latest_and_chosen_groups(team_id, date(2026, 11, 23))
+    assert week == reader.week(team_id, None)
+    latest, chosen, week = reader.latest_and_chosen_groups(team_id, date(2026, 11, 23))
     assert [g.alerts for g in latest] == [2] and [g.alerts for g in chosen] == [7]
+    assert week == reader.week(team_id, date(2026, 11, 23))  # the week the groups are of
     assert reader.latest_and_chosen_groups(team_id, date(2026, 11, 30))[1] == latest
 
 

@@ -159,19 +159,20 @@ class WeeklyReader:
 
     def latest_and_chosen_groups(
         self, team_id: str, key: date | None
-    ) -> tuple[list[RuleGroup], list[RuleGroup]]:
+    ) -> tuple[list[RuleGroup], list[RuleGroup], Week | None]:
         """The groups of the latest week, which decide today's states (RS-6), and of the week
-        chosen by `key`, whose numbers a screen shows. A team with no week has no groups; a key no
-        week has raises `WeekNotFound`."""
+        chosen by `key`, whose numbers a screen shows, with that week itself. A team with no week
+        has no groups and no week; a key no week has raises `WeekNotFound`."""
         latest = self._find(team_id, None)
         if latest is None:
             if key is not None:
                 raise WeekNotFound
-            return [], []
+            return [], [], None
         latest_groups = self.rule_groups(latest.run_id)
         if key is None or key == latest.key:
-            return latest_groups, latest_groups
-        return latest_groups, self.rule_groups(self._keyed(team_id, key).run_id)
+            return latest_groups, latest_groups, latest
+        chosen = self._keyed(team_id, key)
+        return latest_groups, self.rule_groups(chosen.run_id), chosen
 
     def rule_alerts(self, run_id: str, rule_uid: str) -> list[AlertRecord]:
         """The alerts of one rule in one week, most events first (RP-2)."""

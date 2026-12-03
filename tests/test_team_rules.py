@@ -22,7 +22,7 @@ from icecream.rules import TeamRules, rule_page, rules_page, team_uids
 from icecream.standard import sends_to_v2
 from icecream.states import STATE_ORDER, Bit, shown_rule
 from icecream.teams import TeamRecord
-from icecream.weekly import AlertRecord, RuleGroup, WeekNotFound
+from icecream.weekly import AlertRecord, RuleGroup, Week, WeekNotFound
 from tests.conftest import GRAFANA as GRAFANA_HOST
 from tests.conftest import RULES as RULES_URL
 from tests.conftest import grafana_rule, mock_permissions
@@ -816,14 +816,25 @@ class FakeTeams:
 class FakeWeekly:
     def __init__(self, groups: list[RuleGroup], error: Exception | None = None) -> None:
         self.groups, self.error, self.asked = groups, error, []
+        self.week_asked = 0
+        self.alerts_of: list[tuple[str, str]] = []
 
     def latest_and_chosen_groups(
         self, team_id: str, key: date | None
-    ) -> tuple[list[RuleGroup], ...]:
+    ) -> tuple[list[RuleGroup], list[RuleGroup], Week | None]:
         self.asked.append((team_id, key))
         if self.error:
             raise self.error
-        return self.groups, self.groups
+        return self.groups, self.groups, Week("run-chosen", AS_OF, AS_OF, AS_OF.date())
+
+    def week(self, team_id: str, key: date | None) -> Week:
+        """What a second lookup would answer: another week, as a newer run published meanwhile."""
+        self.week_asked += 1
+        return Week("run-newer", AS_OF, AS_OF, AS_OF.date())
+
+    def rule_alerts(self, run_id: str, rule_uid: str) -> list[AlertRecord]:
+        self.alerts_of.append((run_id, rule_uid))
+        return [alert_record(run_id=run_id, rule_uid=rule_uid, message=f"of {run_id}")]
 
 
 @pytest.fixture
@@ -858,6 +869,19 @@ def test_the_route_answers_the_page(
     # The registry is empty here: nothing is migrated, so no rule is a copy.
     assert page["rule_count"] == len(RULES) and page["omitted_folders"] == 0
     assert route[0].asked == [("checkout", date(2026, 11, 30))]
+
+
+def test_the_rule_page_reads_the_alerts_of_the_week_it_chose(
+    logged_in: TestClient, route: tuple[Any, Any], mock: respx.MockRouter
+) -> None:
+    """One lookup of the week: the alerts come from the run the groups came from, though a second
+    lookup of the week would answer another."""
+    mock_permissions(mock, VIEWABLE, "ckt-api")
+    uid = RULES["lat"].uid
+    response = logged_in.get(f"/api/rules/{uid}?team=checkout&week=2026-11-30")
+    assert response.status_code == 200
+    assert [a["message"] for a in response.json()["alerts"]] == ["of run-chosen"]
+    assert route[0].alerts_of == [("run-chosen", uid)] and route[0].week_asked == 0
 
 
 def test_the_route_leaves_out_what_the_caller_cannot_view(

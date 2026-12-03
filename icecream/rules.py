@@ -57,7 +57,7 @@ from icecream.states import (
 )
 from icecream.teams import TeamRecord
 from icecream.urls import folder_url, rule_view_url
-from icecream.weekly import AlertRecord, RuleGroup
+from icecream.weekly import AlertRecord, RuleGroup, Week
 
 if TYPE_CHECKING:
     from icecream.deps import Services
@@ -387,11 +387,12 @@ def rules_page(
 
 async def load_team_rules(
     services: Services, team: TeamRecord, week: date | None
-) -> tuple[TeamRules, Snapshot, list[RuleGroup]]:
+) -> tuple[TeamRules, Snapshot, list[RuleGroup], Week | None]:
     """What the Rules screen and the rule page both start from: the team's rules with today's
-    states, Grafana's snapshot, and the groups of the chosen week."""
+    states, Grafana's snapshot, and the groups of the chosen week with that week (None when the
+    team has none), so a page reads the week it was built from and no other."""
     # Grafana, the weeks' groups and the registry's own rules at once.
-    snapshot, (latest, chosen), made_here = await asyncio.gather(
+    snapshot, (latest, chosen, chosen_week), made_here = await asyncio.gather(
         services.rule_cache.snapshot(),
         run_in_threadpool(services.weekly.latest_and_chosen_groups, team.team_id, week),
         run_in_threadpool(services.registry.created_by_team, team.team_id),
@@ -408,7 +409,7 @@ async def load_team_rules(
         grafana_url=services.settings.grafana_url,
         uids=uids,
     )
-    return rules, snapshot, chosen
+    return rules, snapshot, chosen, chosen_week
 
 
 def _labels(rule: LiveRule | None) -> list[NameValue]:

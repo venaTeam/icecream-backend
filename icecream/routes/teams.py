@@ -161,7 +161,7 @@ async def team_rules(
     record = await run_in_threadpool(services.teams.get, team_id)
     if record is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
-    rules, snapshot, chosen = await load_team_rules(services, record, week)
+    rules, snapshot, chosen, _ = await load_team_rules(services, record, week)
     access = FolderAccess(services.admin, caller, services.view_cache)
     viewable = await access.can_view_all(rules.folders)
     log.info("[rules] team page: %d rule(s), %d folder(s)", len(rules.views()), len(viewable))
