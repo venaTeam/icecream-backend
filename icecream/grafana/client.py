@@ -140,6 +140,18 @@ class GrafanaClient:
         status, _body = await self._request(path, method="DELETE")
         self._check(status, path, "delete rule", uid)
 
+    async def list_folders(self) -> list[dict[str, Any]]:
+        folders: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            batch = await self._get(f"/api/folders?limit={PAGE_SIZE}&page={page}", "list folders")
+            if not isinstance(batch, list):
+                raise TypeError("Grafana returned a non-list for the folders")
+            folders.extend(batch)
+            if len(batch) < PAGE_SIZE:
+                return folders
+            page += 1
+
     async def get_folder_permissions(self, folder_uid: str) -> list[dict[str, Any]]:
         """Every grant on the folder, those a subfolder inherits from its parents included
         (`/api/folders/<uid>/permissions` leaves those out on Grafana 12)."""

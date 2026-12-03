@@ -43,6 +43,7 @@ class ErrorBody(BaseModel):
     `compliance_error` (the compliance service refused or failed: its 4xx, or 502),
     `request_failed` (502: an action failed for another reason), `schema_missing` (503: the
     database is not ready), `database_unavailable` (503: the database can't be reached),
+    `grafana_unavailable` (502: Grafana can't be reached and no earlier list is kept),
     `http_error` (any other status). A route adds its own codes.
     """
 

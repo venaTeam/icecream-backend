@@ -6,3 +6,4 @@
   - `invalid` is what `invalid_values` answers, for refusing a write: the reason when the value is not empty and breaks the standard, whether or not the field has a default, else `null`.
   - `value` is `null` or `""` for an empty field.
   - Lengths count code points, as Python's `len` does (the compliance service decides): the frontend must use `[...value].length`, not `value.length`.
+- The cases name fields only; the definitions (constraints, defaults, explanations) are the real schema, served by `GET /api/standard`.

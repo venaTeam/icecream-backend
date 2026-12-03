@@ -14,6 +14,7 @@ from icecream.compliance.client import ComplianceClient
 from icecream.config import Settings
 from icecream.errors import ApiError
 from icecream.grafana.client import GrafanaClient
+from icecream.grafana.rule_cache import RuleCache
 from icecream.registry.store import RegistryStore
 from icecream.session.middleware import STATE_KEY, SessionContext
 from icecream.session.recheck import SessionRechecker
@@ -34,6 +35,7 @@ class Services:
     admin: GrafanaClient
     grafana_http: httpx.AsyncClient
     standard_schema: StandardSchemaCache
+    rule_cache: RuleCache
     rechecker: SessionRechecker
     clock: Callable[[], float]
 

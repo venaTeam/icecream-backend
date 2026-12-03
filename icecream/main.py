@@ -24,6 +24,7 @@ from icecream.cors import CorsMiddleware, OriginCheckMiddleware
 from icecream.deps import Services
 from icecream.errors import register_error_handlers
 from icecream.grafana.client import GrafanaClient
+from icecream.grafana.rule_cache import RuleCache
 from icecream.jsonio import BodyLimitMiddleware
 from icecream.logs import configure
 from icecream.registry.store import RegistryStore, SqlRegistry
@@ -113,6 +114,7 @@ def create_app(
         admin=admin,
         grafana_http=grafana_http,
         standard_schema=StandardSchemaCache(compliance, clock=clock),
+        rule_cache=RuleCache(admin, clock=clock),
         rechecker=rechecker,
         clock=clock,
     )
