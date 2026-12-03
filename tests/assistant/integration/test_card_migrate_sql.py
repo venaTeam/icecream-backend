@@ -226,8 +226,10 @@ def test_the_card_migrates_as_the_person_and_keeps_the_original(
     ]
     assert grafana.writes() == [f"POST {RULES.removeprefix(GRAFANA)}"]
     assert grafana.delete.call_count == 0
-    # A card's values and annotations are never logged (NF-6).
-    assert SECRET_VALUE not in caplog.text
+    # A card's values and annotations, and the session cookie, are never logged (NF-5, NF-6).
+    logged = "\n".join(r.getMessage() + str(r.__dict__) for r in caplog.records)
+    assert SECRET_VALUE not in logged
+    assert not [v for v in editor.cookies.values() if v in logged]
 
 
 def test_card_on_a_changed_rule_is_409_changed(

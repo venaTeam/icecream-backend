@@ -14,6 +14,8 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import ConfigDict, Field, model_validator
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
 
 from icecream.actions.migrate import migrate
 from icecream.actions.reads import get_standard
@@ -27,11 +29,13 @@ from icecream.assistant.llm import ChatModel, ModelError, build_client
 from icecream.assistant.prompt import OpenItem, build_system_prompt
 from icecream.assistant.runtime import AssistantRuntime, RuntimeDep
 from icecream.assistant.tools import Toolbox
+from icecream.assistant.usage import Usage, migration_counts
 from icecream.contract.models import MigrateIn
 from icecream.deps import CallerDep, Services, ServicesDep, require_session
 from icecream.errors import ApiError, error_response
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.errors import failure
+from icecream.routes.status import _bearer_token_matches
 from icecream.rules import viewable
 from icecream.urls import (
     folder_url,
@@ -49,6 +53,8 @@ log = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/assistant", dependencies=[Depends(require_session)], include_in_schema=False
 )
+# Scraped by Prometheus with its own bearer token, so no session (A19).
+metrics_router = APIRouter(prefix="/api/assistant", include_in_schema=False)
 
 
 @router.get("/status")
@@ -123,7 +129,7 @@ class CardIn(StrictBody):
     team: str
     values: dict[str, str]
     policy: str
-    # None when Grafana gave the rule no `updated`: answered as changed, never sent to migrate.
+    # None or "" when Grafana gave the rule no `updated`: answered as changed, never migrated.
     updated: str | None
 
     @model_validator(mode="before")
@@ -179,14 +185,16 @@ async def chat(
             log.warning("[assistant] model error: %s", failure(exc))
             return error_response(502, "assistant_error", FAILED_MESSAGE)
 
+    seconds = time.monotonic() - started
     # No login, message or answer (NF-5, NF-6).
     log.info(
         "[assistant] steps=%d tools=%s ms=%d tokens=%s",
         len(result.steps),
         ",".join(step.tool for step in result.steps) or "-",
-        int((time.monotonic() - started) * 1000),
+        int(seconds * 1000),
         result.usage or "-",
     )
+    runtime.usage.turn(caller.login, seconds, len(toolbox.suggestions))
     return JSONResponse(
         {
             "reply": result.reply,
@@ -310,7 +318,7 @@ async def context_search(caller: CallerDep, services: ServicesDep, q: str = "") 
 
 
 @router.post("/events")
-async def record_event(request: Request, services: ServicesDep) -> Response:
+async def record_event(request: Request, services: ServicesDep, runtime: RuntimeDep) -> Response:
     """The page applied a suggestion card (usage metrics). Labels stay few: the field must
     be a standard field and the source a known evidence source, or "none"."""
     body = await parse_body(request, EventBody, EVENT_MESSAGE)
@@ -318,6 +326,7 @@ async def record_event(request: Request, services: ServicesDep) -> Response:
     fields = {str(f.get("name")) for f in schema.get("fields") or []}
     if body.field not in fields or body.source not in (SOURCES | {"none"}):
         raise ApiError(400, "bad_request", EVENT_MESSAGE)
+    runtime.usage.card_applied(body.field, body.source)
     return Response(status_code=204)
 
 
@@ -328,7 +337,7 @@ async def create_from_card(
     """The card's create: Icecream's own migrate, as the signed-in person, into the original's
     folder, keeping the original (GR-1 to GR-6). Its ApiErrors are answered unchanged."""
     card = await parse_body(request, CardIn, CARD_MESSAGE)
-    if card.updated is None:
+    if not card.updated:
         raise ApiError(409, "changed", CHANGED)
     migrated = await migrate(
         services,
@@ -347,6 +356,27 @@ async def create_from_card(
     return JSONResponse(migrated.model_dump(mode="json", by_alias=True))
 
 
+@metrics_router.get("/metrics")
+async def metrics(request: Request, services: ServicesDep, runtime: RuntimeDep) -> Response:
+    """Assistant usage for Prometheus; off (404) unless ASSISTANT_METRICS_TOKEN is set."""
+    token = runtime.settings.metrics_token
+    if token is None:
+        raise HTTPException(404)
+    if not _bearer_token_matches(request, token.get_secret_value()):
+        return error_response(401, "unauthorized", "Invalid service token.")
+    try:
+        schema = await services.standard_schema.get()
+        runtime.usage.start_applied_at_zero(str(f.get("name")) for f in schema.get("fields") or [])
+    except Exception as exc:
+        # Without the standard the applied counters still export, just not started at 0.
+        log.warning("[assistant] metrics without the standard: %s", failure(exc))
+    # The migration totals read SQL.
+    body, content_type = await run_in_threadpool(
+        runtime.usage.expose, request.headers.get("accept")
+    )
+    return Response(body, media_type=content_type)
+
+
 def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None) -> None:
     """Build the runtime and add the routes; raises ValueError for a bad assistant configuration."""
     settings = AssistantSettings.from_env(os.environ if env is None else env)
@@ -363,11 +393,13 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
         admin=True,
         timeout=BACKTEST_TIMEOUT_S,
     )
+    usage = Usage(lambda: migration_counts(services.pool), services.clock)
     runtime = AssistantRuntime(
-        settings, asyncio.Semaphore(settings.max_concurrency), model, client, grafana
+        settings, asyncio.Semaphore(settings.max_concurrency), model, client, grafana, usage
     )
     app.state.assistant = runtime
     app.include_router(router)
+    app.include_router(metrics_router)
 
     # Wrapped, not edited: Icecream's lifespan stays as it is, and the runtime closes after it.
     icecream_lifespan = app.router.lifespan_context

@@ -132,6 +132,7 @@ def mock_rule(mock: respx.MockRouter, rule: dict[str, Any] | None = None) -> Non
         ("GET", "/api/assistant/context-search?q=kafka"),
         ("POST", "/api/assistant/events"),
         ("POST", "/api/assistant/migrations/o1"),
+        ("GET", "/api/assistant/metrics"),
     ],
 )
 def test_every_route_is_404_when_off(
@@ -620,8 +621,9 @@ def test_a_null_is_400(logged_in: TestClient, field: str) -> None:
     assert logged_in.post("/api/assistant/migrations/o1", json=card).status_code == 400
 
 
+@pytest.mark.parametrize("updated", [None, ""])
 def test_a_card_without_updated_is_409_changed_and_migrate_never_runs(
-    logged_in: TestClient, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+    logged_in: TestClient, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch, updated: Any
 ) -> None:
     from icecream.assistant import routes
 
@@ -629,7 +631,7 @@ def test_a_card_without_updated_is_409_changed_and_migrate_never_runs(
         raise AssertionError("migrate ran")
 
     monkeypatch.setattr(routes, "migrate", never)
-    response = logged_in.post("/api/assistant/migrations/o1", json={**CARD, "updated": None})
+    response = logged_in.post("/api/assistant/migrations/o1", json={**CARD, "updated": updated})
     assert (response.status_code, response.json()) == (
         409,
         {"error": "changed", "message": CHANGED},

@@ -12,6 +12,7 @@ from openai import AsyncOpenAI
 from icecream.assistant.config import AssistantSettings
 from icecream.assistant.grafana import AssistantGrafana
 from icecream.assistant.llm import ChatModel
+from icecream.assistant.usage import Usage
 
 
 @dataclass
@@ -24,6 +25,8 @@ class AssistantRuntime:
     client: AsyncOpenAI
     # Icecream's service account, with the backtest's longer timeout; on Icecream's HTTP client.
     grafana: AssistantGrafana
+    # Usage metrics for /api/assistant/metrics.
+    usage: Usage
 
     async def close(self) -> None:
         """Release what the runtime holds, after Icecream's own shutdown."""
