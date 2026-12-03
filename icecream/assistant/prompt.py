@@ -73,7 +73,7 @@ How to work:
      to confirm.
   2. Build the complete V2 draft: every label and annotation the new rule should have.
   3. Check it with validate_draft and fix every problem it lists.
-  4. Call propose_migration. Then tell the user to review the card and press Create; the
+  4. Call propose_migration. Then tell the user to review the card and press Create v2 rule; the
      new rule is created as "<title>-v2" in the same folder and the V1 rule keeps running.
   You cannot create, change or delete rules yourself, so never say a rule was created.
 - **Application is the product or system; component is a part of it.** A V1 rule often names a part as its application. In V2, put the product in `application` and the part in `component`:
@@ -165,19 +165,17 @@ def _attached_section(items: list[OpenItem]) -> str:
 def _open_section(item: OpenItem) -> str:
     if item.kind == "folder":
         return (
-            "## The folder open in the migration tool\n"
-            f"The user has this folder open in the migration tool's folder overview: {item.link}\n"
+            "## The folder open beside the chat\n"
+            f"The user has this folder open in Icecream: {item.link}\n"
             'When they say "this folder" or "these rules", they mean it. Scan it with '
-            "review_folder before answering, and check single rules with check_rule. There is no "
-            "form on this screen: to change a rule they open it with Edit in the list."
+            "review_folder before answering, and check single rules with check_rule."
         )
-    link = item.link
     return (
-        "## The rule open in the migration form\n"
-        f"The user has this rule open in the migration form: {link}\n"
+        "## The rule open beside the chat\n"
+        f"The user has this rule open in Icecream: {item.link}\n"
         'When they say "this alert" or "this rule", they mean it. Read it with your tools '
-        "before judging it. Suggestions you make (suggest_changes) can be applied straight into "
-        "that form with an Apply button, and nothing reaches Grafana until they press Create."
+        "before judging it. Suggestion cards (suggest_changes) are for the user to copy; only a "
+        "migration card's Create v2 rule button writes anything, and the V1 rule is kept."
     )
 
 

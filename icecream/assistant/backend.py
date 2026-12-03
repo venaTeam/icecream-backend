@@ -37,6 +37,7 @@ from icecream.standard import (
     sends_to_v2,
 )
 from icecream.urls import (
+    parse_absolute_url,
     parse_folder_uid,
     parse_folder_url,
     parse_rule_uid,
@@ -58,6 +59,9 @@ FOLDER_NOT_FOUND_MESSAGE = (
 UPSTREAM_MESSAGE = "Could not reach Grafana or the compliance service."
 NOT_A_RULE_URL = "Not a Grafana rule URL."
 NOT_A_FOLDER_URL = "Could not parse folder UID from URL."
+OTHER_GRAFANA_FOLDER_URL = (
+    "That folder link is not on this Grafana. Send a link from {grafana} or the folder's UID."
+)
 COMPLIANCE_FAILED_MESSAGE = "Compliance check failed."
 FOLDER_LIST_LIMIT = 50
 CHECKLIST_LIMIT = 100
@@ -76,7 +80,7 @@ BACKTEST_DISABLED_MESSAGE = (
 )
 CHECKLIST_ORDER = {"needs_fields": 0, "migrated": 1, "v2": 2}
 FOLDER_NOTE = (
-    "Quick scan by the migration tool, not the compliance engine. "
+    "Quick scan by Icecream, not the compliance engine. "
     "Run check_rule for an exact verdict on a rule."
 )
 VERDICT_FIELD_KEYS = (
@@ -158,6 +162,10 @@ class IcecreamBackend:
             parse_folder_uid(value) if bare else None
         )
         if folder is None:
+            grafana = self._services.settings.grafana_url
+            link, root = parse_absolute_url(value), parse_absolute_url(grafana)
+            if not bare and link and root and link.netloc.lower() != root.netloc.lower():
+                raise ToolError(OTHER_GRAFANA_FOLDER_URL.format(grafana=grafana), "INVALID_URL")
             raise ToolError(NOT_A_FOLDER_URL, "INVALID_URL")
         try:
             allowed = await self._access.check_view(folder)

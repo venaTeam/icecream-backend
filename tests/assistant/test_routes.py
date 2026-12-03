@@ -262,7 +262,9 @@ def test_the_open_folder_reaches_the_model_as_context(
     route = mock.post(LLM).mock(return_value=llm_text("ok"))
     body = ask("Review this folder", folder_url=f"{GRAFANA}/dashboards/f/f1/kafka")
     assert logged_in.post("/api/assistant/chat", json=body).status_code == 200
-    assert f"folder overview: {GRAFANA}/dashboards/f/f1/\n" in system_prompt(route)
+    system = system_prompt(route)
+    assert f"The user has this folder open in Icecream: {GRAFANA}/dashboards/f/f1/\n" in system
+    assert "folder overview" not in system
 
 
 def test_attached_context_items_reach_the_model_in_order(
