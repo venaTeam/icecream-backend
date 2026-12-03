@@ -70,7 +70,9 @@ def test_a_whole_turn_logs_no_chat_value_or_secret(
     ]
     assert body["reply"] == ANSWER and len(body["migrations"]) == 1
     text = "\n".join(r.getMessage() + str(r.__dict__) for r in caplog.records)
-    text += capsys.readouterr().err
-    assert "[assistant] steps=3" in text, "the turn was logged"
+    stderr = capsys.readouterr().err
+    [turn] = [line for line in stderr.splitlines() if "assistant.turn" in line]
+    assert "steps=3" in turn, "the turn was logged"
+    text += stderr
     assert not [c for c in CANARIES if c in text]
     assert not [v for v in logged_in.cookies.values() if v in text]

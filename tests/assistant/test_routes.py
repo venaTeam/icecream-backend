@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from dataclasses import replace
 from typing import Any
 
@@ -339,17 +338,16 @@ def test_a_team_page_with_nothing_open_is_a_context(
 
 
 def test_the_turn_log_line_names_no_one_and_no_text(
-    logged_in: TestClient, mock: respx.MockRouter, caplog: pytest.LogCaptureFixture
+    logged_in: TestClient, mock: respx.MockRouter, capsys: pytest.CaptureFixture[str]
 ) -> None:
     mock.post(LLM).mock(return_value=llm_text("sk-ANSWER-canary"))
-    with caplog.at_level(logging.DEBUG):
-        response = logged_in.post("/api/assistant/chat", json=ask("sk-MESSAGE-canary"))
+    capsys.readouterr()
+    response = logged_in.post("/api/assistant/chat", json=ask("sk-MESSAGE-canary"))
     assert response.status_code == 200
-    [line] = [
-        r.getMessage() for r in caplog.records if r.getMessage().startswith("[assistant] steps=")
-    ]
-    assert line.startswith("[assistant] steps=0 tools=- ms=")
-    text = "\n".join(r.getMessage() for r in caplog.records)
+    text = capsys.readouterr().err
+    [line] = [line for line in text.splitlines() if "assistant.turn" in line]
+    assert "steps=0 tools=- ms=" in line
+    assert "prompt_tokens=" in line and "completion_tokens=" in line
     assert "sk-MESSAGE-canary" not in text and "sk-ANSWER-canary" not in text
     assert "alice" not in line
 

@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Any, Literal
 
+from alerts_bi_shared.logging_setup import log as shared_log
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import ConfigDict, Field, model_validator
@@ -187,12 +188,14 @@ async def chat(
 
     seconds = time.monotonic() - started
     # No login, message or answer (NF-5, NF-6).
-    log.info(
-        "[assistant] steps=%d tools=%s ms=%d tokens=%s",
-        len(result.steps),
-        ",".join(step.tool for step in result.steps) or "-",
-        int(seconds * 1000),
-        result.usage or "-",
+    shared_log.info(
+        "assistant.turn",
+        "Answered a chat message",
+        steps=len(result.steps),
+        tools=",".join(step.tool for step in result.steps) or "-",
+        ms=int(seconds * 1000),
+        prompt_tokens=result.usage.get("prompt_tokens", 0),
+        completion_tokens=result.usage.get("completion_tokens", 0),
     )
     runtime.usage.turn(caller.login, seconds, len(toolbox.suggestions))
     return JSONResponse(
