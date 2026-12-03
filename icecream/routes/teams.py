@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import date
@@ -28,8 +27,7 @@ from icecream.grafana.access import FolderAccess, may_view
 from icecream.grafana.client import GRAFANA_UNREACHABLE
 from icecream.grafana.errors import GrafanaAdminAuthError, failure
 from icecream.grafana.rule_cache import GrafanaUnavailable
-from icecream.registry.live import live_migrations
-from icecream.rules import TeamRules, rules_page, team_uids
+from icecream.rules import load_team_rules, rules_page
 from icecream.standard import OPERATOR_LABEL_PREFIX
 from icecream.teams import (
     INVALID,
@@ -163,27 +161,10 @@ async def team_rules(
     record = await run_in_threadpool(services.teams.get, team_id)
     if record is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
-    # Grafana, the weeks' groups and the registry's own rules at once.
-    snapshot, (latest, chosen), made_here = await asyncio.gather(
-        services.rule_cache.snapshot(),
-        run_in_threadpool(services.weekly.latest_and_chosen_groups, team_id, week),
-        run_in_threadpool(services.registry.created_by_team, team_id),
-    )
-    made = frozenset(made_here)
-    uids = team_uids(record, snapshot, latest, made)  # once for the registry read and the build
-    rows = await run_in_threadpool(services.registry.migrations_for, uids)
-    rules = TeamRules.build(
-        record,
-        snapshot,
-        live_migrations(rows, snapshot.rules.keys()),
-        latest,
-        made,
-        grafana_url=services.settings.grafana_url,
-        uids=uids,
-    )
+    rules, snapshot, chosen = await load_team_rules(services, record, week)
     access = FolderAccess(services.admin, caller, services.view_cache)
     viewable = await access.can_view_all(rules.folders)
-    log.info("[rules] team page: %d rule(s), %d folder(s)", len(uids), len(viewable))
+    log.info("[rules] team page: %d rule(s), %d folder(s)", len(rules.views()), len(viewable))
     return rules_page(record, rules, chosen, snapshot, viewable, state)
 
 

@@ -6,7 +6,7 @@ Reads only: a write calls `check_folder_permission` itself, so what it checks is
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -18,7 +18,7 @@ from icecream.grafana.errors import (
     GrafanaAPIError,
     failure,
 )
-from icecream.permissions import FolderPermission, check_folder_permission
+from icecream.permissions import FolderPermission, check_folder_permission, is_org_admin
 
 if TYPE_CHECKING:
     from icecream.deps import Caller
@@ -45,6 +45,15 @@ async def may_view(admin: GrafanaClient, folder_uid: str, caller: Caller) -> boo
         if exc.status_code in (403, 404):
             return False
         raise
+
+
+class FolderViews(dict[str, bool]):
+    """The folders asked and whether the caller may View each. `admin` is True for an org Admin,
+    who may View every folder, one nobody can name (an unknown folder) too."""
+
+    def __init__(self, answers: Mapping[str, bool], *, admin: bool) -> None:
+        super().__init__(answers)
+        self.admin = admin
 
 
 class ViewCache:
@@ -101,8 +110,8 @@ class FolderAccess:
         self._cache.put(login, folder_uid, viewable)
         return viewable
 
-    async def can_view_all(self, folder_uids: Iterable[str]) -> dict[str, bool]:
+    async def can_view_all(self, folder_uids: Iterable[str]) -> FolderViews:
         """Each folder once, at most 8 Grafana calls at a time."""
         uids = list(dict.fromkeys(folder_uids))
         answers = await gather_limited(partial(self.can_view, uid) for uid in uids)
-        return dict(zip(uids, answers, strict=True))
+        return FolderViews(dict(zip(uids, answers, strict=True)), admin=is_org_admin(self._caller))

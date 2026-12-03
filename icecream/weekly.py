@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
 
@@ -47,6 +47,34 @@ class RuleGroup:
     alerts: int
     cycles: int | None  # None when any alert of the group has none (WK-3)
     events: int
+
+
+@dataclass(frozen=True)
+class AlertRecord:
+    """One alert of a published week: every column of `icecream_alerts` but the team's id.
+
+    The message and the key can quote what a rule fired on, so they stay out of `repr`."""
+
+    window_start: datetime
+    window_end: datetime
+    run_id: str
+    alert_id: str  # hex
+    alert_schema: Literal["v1", "v2"]
+    application: str
+    key_field: str = field(repr=False)
+    component: str | None
+    node_name: str | None
+    message: str | None = field(repr=False)
+    severity: str | None
+    rule_uid: str | None
+    rule_url: str | None
+    problem_mask: int
+    checked: bool
+    cycles: int | None
+    events: int
+    active_seconds: int | None
+    first_seen: datetime
+    last_seen: datetime
 
 
 def _week(row: dict[str, Any]) -> Week:
@@ -144,3 +172,22 @@ class WeeklyReader:
         if key is None or key == latest.key:
             return latest_groups, latest_groups
         return latest_groups, self.rule_groups(self._keyed(team_id, key).run_id)
+
+    def rule_alerts(self, run_id: str, rule_uid: str) -> list[AlertRecord]:
+        """The alerts of one rule in one week, most events first (RP-2)."""
+        with self._db() as db:
+            rows = db.query(
+                """SELECT window_start, window_end, run_id, alert_id, alert_schema, application,
+                          key_field, component, node_name, message, severity, rule_uid, rule_url,
+                          problem_mask, checked, cycles, events, active_seconds, first_seen,
+                          last_seen
+                   FROM icecream_alerts WHERE run_id = :run_id AND rule_uid = :rule_uid
+                   ORDER BY events DESC, first_seen, alert_id""",
+                {"run_id": run_id, "rule_uid": rule_uid},
+            )
+        return [
+            AlertRecord(
+                **{**row, "alert_id": bytes(row["alert_id"]).hex(), "checked": bool(row["checked"])}
+            )
+            for row in rows
+        ]

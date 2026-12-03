@@ -13,13 +13,16 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from icecream.contract.models import FolderRef
+from icecream.errors import ApiError
+from icecream.grafana.access import FolderViews
 from icecream.grafana.rule_cache import LiveRule, Snapshot
 from icecream.registry.live import LiveMigrations, live_migrations
 from icecream.registry.store import MigrationRow
-from icecream.rules import TeamRules, rules_page, team_uids
+from icecream.rules import TeamRules, rule_page, rules_page, team_uids
+from icecream.standard import sends_to_v2
 from icecream.states import STATE_ORDER, Bit, shown_rule
 from icecream.teams import TeamRecord
-from icecream.weekly import RuleGroup, WeekNotFound
+from icecream.weekly import AlertRecord, RuleGroup, WeekNotFound
 from tests.conftest import GRAFANA as GRAFANA_HOST
 from tests.conftest import RULES as RULES_URL
 from tests.conftest import grafana_rule, mock_permissions
@@ -617,6 +620,188 @@ def test_a_gone_v2_rule_whose_copy_lives_is_not_listed() -> None:
     assert "deleted" not in result.counts
 
 
+def test_an_org_admin_may_view_an_unknown_folder_and_nobody_else_may() -> None:
+    """The Admin's answer says so (`FolderViews.admin`), not what a dict of answers holds."""
+    gone = RULES["err"].uid
+    snap = snapshot(without=(gone,))
+    old_tool = [
+        dataclasses.replace(
+            CHECKOUT_ROWS[0],
+            folder_uid=None,
+            created_via="clone-and-delete",
+            source="old tool",
+            team_id=None,
+        ),
+        *CHECKOUT_ROWS[1:],
+    ]
+    rules = build(snap, rows=old_tool)
+    answers = dict.fromkeys(rules.folders, True)
+
+    def listed(may_view: dict[str, bool]) -> dict[str, Any]:
+        result = rules_page(team(*TEAM_FOLDERS), rules, groups(), snap, may_view)
+        return {r.uid: r for s in result.sections for r in s.rules} | {"omitted": result}
+
+    for may in (answers, FolderViews(answers, admin=False)):
+        assert gone not in listed(may)
+    admin = listed(FolderViews(answers, admin=True))
+    assert admin[gone].title == f"{gone} (registry)" and admin[gone].folder is None
+    assert admin[RULES["err-v2"].uid].copy_of is not None
+    assert admin["omitted"].omitted_folders == 0
+
+
+# The rule page, pure.
+
+
+def labelled(
+    uid: str, labels: dict[str, str], annotations: dict[str, str] | None = None
+) -> LiveRule:
+    folder = FOLDER_OF.get(uid, "ckt-api")
+    schema = "v2" if sends_to_v2(labels) else "v1"
+    return LiveRule(uid, RULES["lat"].title, folder, labels, annotations or {}, "", schema)  # type: ignore[arg-type]
+
+
+def alert_record(**fields: Any) -> AlertRecord:
+    return AlertRecord(
+        **{
+            "window_start": datetime(2026, 11, 23),
+            "window_end": datetime(2026, 11, 30),
+            "run_id": "run",
+            "alert_id": "ab" * 32,
+            "alert_schema": "v1",
+            "application": "shop",
+            "key_field": "k",
+            "component": None,
+            "node_name": None,
+            "message": None,
+            "severity": None,
+            "rule_uid": RULES["lat"].uid,
+            "rule_url": None,
+            "problem_mask": 0,
+            "checked": True,
+            "cycles": 2,
+            "events": 5,
+            "active_seconds": None,
+            "first_seen": datetime(2026, 11, 24),
+            "last_seen": datetime(2026, 11, 25),
+            **fields,
+        }
+    )
+
+
+def page_of(uid: str, may: Any = MAY, *, snap: Snapshot | None = None, alerts: Any = ()) -> Any:
+    snap = snap or snapshot()
+    return rule_page(build(snap), uid, groups(), list(alerts), snap, may)
+
+
+def refusal(uid: str, may: Any = MAY, *, snap: Snapshot | None = None) -> tuple[int, str]:
+    with pytest.raises(ApiError) as caught:
+        page_of(uid, may, snap=snap)
+    return caught.value.status, caught.value.error
+
+
+def test_the_rule_page_answers_the_rule_row_and_its_migration() -> None:
+    page = page_of(RULES["err"].uid)
+    assert page.rule == build().row(RULES["err"].uid, groups(), may_view=MAY)
+    assert (page.as_of, page.stale) == (AS_OF, False)
+    assert page.migration.migrated is not None and page.migration.original is None
+    assert page.migration.migrated.copy_uid == RULES["err-v2"].uid
+    copy = page_of(RULES["err-v2"].uid)
+    assert copy.migration.original is not None and copy.migration.migrated is None
+    assert page_of(RULES["lat"].uid).what_to_fix == page_of(RULES["lat"].uid).rule.problems
+
+
+def test_the_404s_and_the_403_come_in_this_order() -> None:
+    gone = RULES["disk"].uid  # it fired
+    snap = snapshot(without=(gone,))
+    assert refusal("nothing") == (404, "not_found")
+    assert refusal(gone, snap=snap) == (404, "rule_deleted")
+    assert refusal(gone, {}, snap=snap) == (404, "rule_deleted")  # a deleted rule has no folder
+    lat = RULES["lat"].uid
+    for may in ({}, {"ckt-api": False}, {"ckt-api": None}):
+        assert refusal(lat, may) == (403, "folder_access")  # the folder is not confirmed viewable
+    # With the list stale, a rule missing from it is not called deleted (LM-3); its folder is
+    # unknown, so only an org Admin may open it.
+    stale = dataclasses.replace(snap, stale=True)
+    assert refusal(gone, snap=stale) == (403, "folder_access")
+    page = page_of(gone, FolderViews(MAY, admin=True), snap=stale)
+    assert (page.rule.state, page.stale) == ("delete_first", True)
+
+
+def test_an_org_admin_opens_a_rule_whose_folder_is_unknown() -> None:
+    gone = RULES["err"].uid
+    snap = snapshot(without=(gone,))
+    old_tool = [
+        dataclasses.replace(CHECKOUT_ROWS[0], folder_uid=None, team_id=None),
+        *CHECKOUT_ROWS[1:],
+    ]
+    rules = build(snap, rows=old_tool)
+    for admin, status in ((False, 403), (True, 200)):
+        answers = FolderViews(dict.fromkeys(rules.folders, True), admin=admin)
+        if admin:
+            assert rule_page(rules, gone, groups(), [], snap, answers).rule.title
+        else:
+            with pytest.raises(ApiError) as caught:
+                rule_page(rules, gone, groups(), [], snap, answers)
+            assert caught.value.status == status
+
+
+def test_the_labels_are_the_live_rules_in_order_and_only_those_set() -> None:
+    lat = RULES["lat"].uid
+    v1 = labelled(
+        lat,
+        {"operator": "ops", "environment": "", "object": "gw", "application": "Shop", "x": "y"},
+        {"message": '<b>{{ $labels.x }}</b> "quoted"', "runbook": "r"},
+    )
+    page = page_of(lat, snap=snapshot(v1))
+    assert [(label.name, label.value) for label in page.labels] == [
+        ("application", "Shop"),
+        ("object", "gw"),
+        ("message", '<b>{{ $labels.x }}</b> "quoted"'),
+        ("operator", "ops"),
+    ]
+    cpu = RULES["cpu"].uid
+    v2 = labelled(
+        cpu, {"Appchi - a": "false", "Appchi - b": "true", "component": "c", "object": "o"}
+    )
+    page = page_of(cpu, snap=snapshot(v2))
+    assert [(label.name, label.value) for label in page.labels] == [
+        ("component", "c"),
+        ("operator", "Appchi - b"),
+    ]
+    assert page_of(lat).labels == []  # no label set
+
+
+def test_the_labels_of_a_rule_that_is_gone_are_none() -> None:
+    gone = RULES["err"].uid
+    snap = snapshot(without=(gone,))
+    rules = build(snap, rows=clone_and_delete_rows())
+    assert rule_page(rules, gone, groups(), [], snap, MAY).labels == []
+
+
+def test_a_v1_alert_has_a_lane_and_a_v2_alert_a_category() -> None:
+    alerts = [
+        alert_record(
+            alert_schema="v1", problem_mask=int(Bit.HEARTBEAT), message="m", component="c"
+        ),
+        alert_record(alert_schema="v2", problem_mask=int(Bit.GENERIC_MESSAGE)),
+        alert_record(alert_schema="v2", checked=False),
+    ]
+    page = page_of(RULES["lat"].uid, alerts=alerts)
+    assert [(a.lane, a.category) for a in page.alerts] == [
+        ("delete_first", None),
+        (None, "better_message"),
+        (None, "not_checked"),
+    ]
+    first = page.alerts[0]
+    assert (first.alert_id, first.message, first.component, first.application) == (
+        "ab" * 32,
+        "m",
+        "c",
+        "shop",
+    )
+    assert page.alerts[1].message == "" and page.alerts[1].component == ""  # NULL: not None
+
+
 # The route, with the store and the weekly reader faked (the SQL half is in the integration tests).
 
 
@@ -695,7 +880,6 @@ def test_the_route_works_out_the_teams_rules_once_from_a_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Once for the registry read and the build, and `made_here` a set (one lookup a rule)."""
-    import icecream.routes.teams as routes
     import icecream.rules as rules
 
     for folder in FOLDER_TITLES:
@@ -708,7 +892,6 @@ def test_the_route_works_out_the_teams_rules_once_from_a_set(
         return real(team_, snap, latest, made_here)
 
     monkeypatch.setattr(rules, "team_uids", counting)
-    monkeypatch.setattr(routes, "team_uids", counting)
 
     assert logged_in.get("/api/teams/checkout/rules").status_code == 200
 

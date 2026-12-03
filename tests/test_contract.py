@@ -187,8 +187,12 @@ def test_stub_answers_501(logged_in: TestClient) -> None:
     assert (response.status_code, response.json()) == (501, NOT_BUILT)
 
 
-@pytest.mark.parametrize("path", ["/api/rules/{uid}", "/api/folders/{uid}/rules"])
-def test_rules_read_names_team(schema: dict[str, Any], logged_in: TestClient, path: str) -> None:
+@pytest.mark.parametrize(
+    ("path", "built"), [("/api/rules/{uid}", True), ("/api/folders/{uid}/rules", False)]
+)
+def test_rules_read_names_team(
+    schema: dict[str, Any], logged_in: TestClient, path: str, built: bool
+) -> None:
     parameters = schema["paths"][path]["get"]["parameters"]
     team = next(p for p in parameters if p["name"] == "team")
     assert (team["in"], team["required"]) == ("query", True)
@@ -199,7 +203,8 @@ def test_rules_read_names_team(schema: dict[str, Any], logged_in: TestClient, pa
         422,
         {"query.team": "Field required"},
     )
-    assert logged_in.get(url, params={"team": "t1"}).status_code == 501
+    if not built:  # the rule page's answers are tested in tests/integration/test_rule_page.py
+        assert logged_in.get(url, params={"team": "t1"}).status_code == 501
 
 
 @pytest.mark.parametrize(

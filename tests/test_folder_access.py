@@ -11,7 +11,7 @@ import pytest
 import respx
 
 from icecream.deps import Caller
-from icecream.grafana.access import FolderAccess, ViewCache
+from icecream.grafana.access import FolderAccess, FolderViews, ViewCache
 from icecream.grafana.client import GrafanaClient
 from icecream.session.store import SessionData
 from tests.conftest import ADMIN_TOKEN, GRAFANA, FakeClock
@@ -31,8 +31,8 @@ def permissions(mock: respx.MockRouter, folder: str, **answer: Any) -> respx.Rou
     return route.respond(**answer)
 
 
-def ask(cache: ViewCache, who: Caller, *folders: str) -> dict[str, bool]:
-    async def run() -> dict[str, bool]:
+def ask(cache: ViewCache, who: Caller, *folders: str) -> FolderViews:
+    async def run() -> FolderViews:
         async with httpx.AsyncClient() as http:
             admin = GrafanaClient(http, GRAFANA, token=ADMIN_TOKEN, admin=True)
             return await FolderAccess(admin, who, cache).can_view_all(folders)
@@ -87,6 +87,18 @@ def test_a_full_cache_of_live_answers_drops_the_oldest(clock: FakeClock) -> None
 def test_an_org_admin_is_never_asked(cache: ViewCache) -> None:
     with respx.mock():  # an unmocked call would fail the test
         assert ask(cache, caller("Admin"), "a", "b") == {"a": True, "b": True}
+
+
+@pytest.mark.parametrize(
+    ("role", "admin"), [("Admin", True), ("admin", True), ("Editor", False), ("Viewer", False)]
+)
+def test_the_answer_says_whether_the_caller_is_an_org_admin(
+    cache: ViewCache, role: str, admin: bool
+) -> None:
+    """An org Admin may View every folder, one nobody can name too: the answer carries it."""
+    with respx.mock(assert_all_called=False) as mock:  # an Admin is never asked
+        permissions(mock, "a", json=VIEWABLE)
+        assert ask(cache, caller(role), "a").admin is admin
 
 
 def test_each_folder_is_asked_once(cache: ViewCache) -> None:

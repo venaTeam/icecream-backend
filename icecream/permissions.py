@@ -25,16 +25,21 @@ class FolderPermission(IntEnum):
     EDIT = 2
 
 
+def is_org_admin(caller: Caller) -> bool:
+    """Org admins can do anything in any folder of their org, as in Grafana."""
+    org_role = caller.data.org_role
+    return isinstance(org_role, str) and org_role.lower() == "admin"
+
+
 async def check_folder_permission(
     admin: GrafanaClient, folder_uid: str, caller: Caller, level: FolderPermission
 ) -> bool:
     """True when the user holds `level` or more on the folder by role, team or user grant,
     set on the folder or inherited from a parent."""
-    org_role = caller.data.org_role
-    # Org admins can do anything in any folder of their org, as in Grafana.
-    if isinstance(org_role, str) and org_role.lower() == "admin":
+    if is_org_admin(caller):
         return True
 
+    org_role = caller.data.org_role
     items = await admin.get_folder_permissions(folder_uid)
     team_ids = {team.get("id") for team in caller.data.teams}
     for item in items:

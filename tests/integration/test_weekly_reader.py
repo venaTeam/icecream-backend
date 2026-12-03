@@ -113,3 +113,44 @@ def test_the_latest_and_the_chosen_week(pool: WebDatabasePool, reader: WeeklyRea
     latest, chosen = reader.latest_and_chosen_groups(team_id, date(2026, 11, 23))
     assert [g.alerts for g in latest] == [2] and [g.alerts for g in chosen] == [7]
     assert reader.latest_and_chosen_groups(team_id, date(2026, 11, 30))[1] == latest
+
+
+def test_a_rules_alerts_most_events_first(pool: WebDatabasePool, reader: WeeklyReader) -> None:  # noqa: F811
+    team_id = make_team(pool, "Icecream IT W6")
+    publish(
+        pool,
+        team_id,
+        "a-run",
+        WEEK_2,
+        [
+            *alert("a", 0, events=3, message="sk-MESSAGE", component="db"),
+            *alert("a", Bit.STUCK, events=9, checked=False, cycles=None, schema="v2"),
+            *alert("b", 0, events=50),
+        ],
+    )
+    publish(pool, team_id, "a-gone", WEEK_1, alert("a", 0, events=99), withdrawn=True)
+
+    found = reader.rule_alerts(f"{PREFIX}a-run", f"{PREFIX}a")
+
+    assert [a.events for a in found] == [9, 3]
+    first, second = found
+    assert (first.alert_schema, first.problem_mask, first.checked, first.cycles) == (
+        "v2",
+        int(Bit.STUCK),
+        False,
+        None,
+    )
+    assert (second.message, second.component, second.application) == ("sk-MESSAGE", "db", "app")
+    assert (
+        len(first.alert_id) == 64
+        and int(first.alert_id, 16) >= 0
+        and first.alert_id != second.alert_id
+    )
+    assert first.run_id == f"{PREFIX}a-run" and first.rule_uid == f"{PREFIX}a"
+    assert (first.window_start, first.window_end) == (datetime(2026, 11, 23), WEEK_2)
+    assert (first.active_seconds, first.node_name, first.severity, first.rule_url) == (None,) * 4
+    assert first.first_seen == datetime(2026, 12, 1, 9, 0) == first.last_seen
+    assert not hasattr(first, "team_id")
+    assert "sk-MESSAGE" not in repr(second)  # a message never reaches a log by its repr
+    assert reader.rule_alerts(f"{PREFIX}a-run", f"{PREFIX}nothing") == []
+    assert reader.rule_alerts(f"{PREFIX}a-gone", f"{PREFIX}a") == []  # withdrawn

@@ -5,20 +5,48 @@ Every read names the team: states are the team's (RS-6).
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 
 from fastapi import APIRouter, Depends
+from starlette.concurrency import run_in_threadpool
 
 from icecream.contract import errors, not_built
 from icecream.contract.models import FolderRules, Resolved, ResolveIn, RulePage
-from icecream.deps import require_session
+from icecream.deps import CallerDep, ServicesDep, require_session
+from icecream.errors import ApiError
+from icecream.grafana.access import FolderAccess
+from icecream.rules import load_team_rules
+from icecream.rules import rule_page as build_page
+from icecream.teams import TEAM_NOT_FOUND
+from icecream.weekly import AlertRecord, WeeklyReader
 
 router = APIRouter(dependencies=[Depends(require_session)])
 
 
-@router.get("/api/rules/{uid}", responses=errors(404, 501))
-async def rule_page(uid: str, team: str, week: date | None = None) -> RulePage:
-    not_built()
+def _week_alerts(
+    weekly: WeeklyReader, team_id: str, key: date | None, uid: str
+) -> list[AlertRecord]:
+    chosen = weekly.week(team_id, key)
+    return [] if chosen is None else weekly.rule_alerts(chosen.run_id, uid)
+
+
+@router.get("/api/rules/{uid}", responses=errors(404))
+async def rule_page(
+    uid: str, team: str, caller: CallerDep, services: ServicesDep, week: date | None = None
+) -> RulePage:
+    """One of the team's rules: its alerts of the week and its live labels (RP-1 to RP-4)."""
+    record = await run_in_threadpool(services.teams.get, team)
+    if record is None:
+        raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+    rules, snapshot, chosen = await load_team_rules(services, record, week)
+    access = FolderAccess(services.admin, caller, services.view_cache)
+    # The alerts are read beside the check, and only answered once it has passed.
+    viewable, alerts = await asyncio.gather(
+        access.can_view_all(rules.folders_of(uid)),
+        run_in_threadpool(_week_alerts, services.weekly, record.team_id, week, uid),
+    )
+    return build_page(rules, uid, chosen, alerts, snapshot, viewable)
 
 
 @router.post("/api/rules/resolve", responses=errors(400, 404, 501))

@@ -169,6 +169,9 @@ def alert(
     n: int = 1,
     cycles: int | None = 2,
     app: str = "app",
+    events: int = 5,
+    message: str | None = None,
+    component: str | None = None,
 ) -> list[dict[str, Any]]:
     """`n` alerts of the rule (a short name; None: an alert with no rule), as `run_icecream_alerts`."""
     return [
@@ -178,8 +181,10 @@ def alert(
             "problem_mask": int(mask),
             "checked": checked,
             "cycles": cycles,
-            "events": 5,
+            "events": events,
             "application": app,
+            "message": message,
+            "component": component,
         }
     ] * n
 
@@ -226,10 +231,12 @@ def publish(
         for i, row in enumerate(alerts):
             db.execute(
                 """INSERT INTO run_icecream_alerts (run_id, alert_id, alert_schema, application,
-                                                    key_field, rule_uid, problem_mask, checked,
-                                                    cycles, events, first_seen, last_seen)
-                   VALUES (:run_id, :alert_id, :alert_schema, :application, :key, :rule_uid,
-                           :problem_mask, :checked, :cycles, :events, :now, :now)""",
+                                                    key_field, component, message, rule_uid,
+                                                    problem_mask, checked, cycles, events,
+                                                    first_seen, last_seen)
+                   VALUES (:run_id, :alert_id, :alert_schema, :application, :key, :component,
+                           :message, :rule_uid, :problem_mask, :checked, :cycles, :events, :now,
+                           :now)""",
                 {
                     **row,
                     "run_id": run_id,
@@ -647,14 +654,9 @@ def test_a_gone_original_with_a_live_copy_is_listed_and_a_deleted_rule_is_not(
     assert response.json()["rule_count"] == 1
 
 
-def test_a_plain_clone_of_a_rule_from_a_hidden_folder_tells_a_viewer_nothing_of_it(
-    sign_in: Callable[[str], TestClient],
-    mock: respx.MockRouter,
-    pool: WebDatabasePool,
-    grafana: Grafana,
-) -> None:
-    """`secret` was in SHARED (the viewer can't View it), cloned into API (they can), then deleted.
-    A plain clone's `folder_uid` is the copy's, so it is no clue to where the original was."""
+def plain_clone(pool: WebDatabasePool, grafana: Grafana) -> str:
+    """`secret` was in SHARED, cloned plain into API, then deleted: the registry's `folder_uid` is
+    the copy's (API), so it is no clue to where the original was. Returns the team's id."""
     team_id = make_team(pool, "Icecream IT Clone", API)
     grafana.serve([v2("copy-v2", "Copy v2", API)])
     SqlRegistry(pool, FakeClock()).record_migration(
@@ -669,10 +671,23 @@ def test_a_plain_clone_of_a_rule_from_a_hidden_folder_tells_a_viewer_nothing_of_
         team_id=team_id,
     )
     publish(pool, team_id, "clone-w", WEEK_2, alert("secret", Bit.HEARTBEAT))
+    return team_id
+
+
+@pytest.mark.parametrize("role", ["Viewer", "Editor"])
+def test_a_plain_clone_of_a_rule_from_a_hidden_folder_tells_a_viewer_nothing_of_it(
+    sign_in: Callable[[str], TestClient],
+    mock: respx.MockRouter,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+    role: str,
+) -> None:
+    """The caller may View API but not SHARED, where `secret` was; nothing says it was."""
+    team_id = plain_clone(pool, grafana)
     mock_permissions(mock, [grant("View", builtInRole="Viewer")], API)
     mock_permissions(mock, [], SHARED)
 
-    response = read(sign_in("Viewer"), team_id)
+    response = read(sign_in(role), team_id)
 
     assert response.status_code == 200
     rows = rules_of(response)
@@ -684,10 +699,28 @@ def test_a_plain_clone_of_a_rule_from_a_hidden_folder_tells_a_viewer_nothing_of_
     assert response.json()["omitted_folders"] == 1
 
 
-def test_a_gone_rule_with_no_known_folder_is_left_out_and_counted_for_anyone(
+def test_an_org_admin_sees_a_gone_plain_clone_original(
     client: TestClient, pool: WebDatabasePool, grafana: Grafana
 ) -> None:
-    """A row of the old tool has no folder and no team: nobody can be shown to have View on it."""
+    """An org Admin may View every folder, so the folder nobody can name is viewable to them."""
+    team_id = plain_clone(pool, grafana)
+
+    response = read(client, team_id)  # `client` is signed in as an org Admin
+
+    rows = rules_of(response)
+    assert set(rows) == {"secret", "copy-v2"}
+    assert (rows["secret"]["title"], rows["secret"]["state"]) == (
+        "Secret payroll alert",
+        "migrated",
+    )
+    assert rows["secret"]["folder"] is None  # still unknown; the row is outside the folders
+    assert rows["copy-v2"]["copy_of"] == {"uid": f"{PREFIX}secret", "title": "Secret payroll alert"}
+    assert response.json()["counts"] == {"migrated": 1, "v2": 1}
+    assert response.json()["omitted_folders"] == 0
+
+
+def old_tool_team(pool: WebDatabasePool, grafana: Grafana) -> str:
+    """A row of the old tool has no folder and no team."""
     team_id = make_team(pool, "Icecream IT Old", API)
     grafana.serve([v2("kept-v2", "Kept v2", API)])
     SqlRegistry(pool, FakeClock()).record_migration(
@@ -701,8 +734,22 @@ def test_a_gone_rule_with_no_known_folder_is_left_out_and_counted_for_anyone(
         migrated_by="alice",
     )
     publish(pool, team_id, "old-w", WEEK_2, alert("kept", Bit.HEARTBEAT))
+    return team_id
 
-    response = read(client, team_id)  # even an org Admin
+
+@pytest.mark.parametrize("role", ["Viewer", "Editor"])
+def test_a_gone_rule_with_no_known_folder_is_left_out_and_counted_for_an_editor_or_viewer(
+    sign_in: Callable[[str], TestClient],
+    mock: respx.MockRouter,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+    role: str,
+) -> None:
+    """Nobody but an org Admin can be shown to have View on a folder that is unknown."""
+    team_id = old_tool_team(pool, grafana)
+    mock_permissions(mock, [grant("View", builtInRole="Viewer")], API)
+
+    response = read(sign_in(role), team_id)
 
     rows = rules_of(response)
     assert set(rows) == {"kept-v2"}
@@ -710,3 +757,16 @@ def test_a_gone_rule_with_no_known_folder_is_left_out_and_counted_for_anyone(
     assert "Kept rule" not in response.text
     assert response.json()["counts"] == {"migrated": 1, "v2": 1}
     assert response.json()["omitted_folders"] == 1
+
+
+def test_a_gone_rule_with_no_known_folder_is_listed_for_an_org_admin(
+    client: TestClient, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    response = read(client, old_tool_team(pool, grafana))
+
+    rows = rules_of(response)
+    assert set(rows) == {"kept", "kept-v2"}
+    assert (rows["kept"]["title"], rows["kept"]["folder"]) == ("Kept rule", None)
+    assert rows["kept-v2"]["copy_of"] == {"uid": f"{PREFIX}kept", "title": "Kept rule"}
+    assert response.json()["counts"] == {"migrated": 1, "v2": 1}
+    assert response.json()["omitted_folders"] == 0

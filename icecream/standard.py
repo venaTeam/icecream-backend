@@ -177,13 +177,22 @@ def validate_clone_payload(
 
 
 # shortcut: routing read from the operator label, ICE-2 must confirm how live Grafana shows V2 routing
-def sends_to_v2(labels: Mapping[str, str]) -> bool:
-    """Whether the rule sends to Appchi V2 (ST-1): an `Appchi - ` label whose value is `true`,
+def v2_operator(labels: Mapping[str, str]) -> str | None:
+    """The `Appchi - ` label that sends the rule to Appchi V2 (ST-1): its value is `true`,
     whatever its case and surrounding whitespace. It does not need the rest of the standard."""
-    return any(
-        key.startswith(OPERATOR_LABEL_PREFIX) and _js_trim(value).lower() == "true"
-        for key, value in labels.items()
+    return next(
+        (
+            key
+            for key, value in labels.items()
+            if key.startswith(OPERATOR_LABEL_PREFIX) and _js_trim(value).lower() == "true"
+        ),
+        None,
     )
+
+
+def sends_to_v2(labels: Mapping[str, str]) -> bool:
+    """Whether the rule sends to Appchi V2 (ST-1)."""
+    return v2_operator(labels) is not None
 
 
 def standard_fields(schema: StandardSchema) -> list[StandardField]:

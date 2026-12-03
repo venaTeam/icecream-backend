@@ -1712,6 +1712,7 @@
     "/api/rules/{uid}": {
       "get": {
         "summary": "Rule Page",
+        "description": "One of the team's rules: its alerts of the week and its live labels (RP-1 to RP-4).",
         "operationId": "rule_page_api_rules__uid__get",
         "parameters": [
           {
@@ -1800,16 +1801,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {

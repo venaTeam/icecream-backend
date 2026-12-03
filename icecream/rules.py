@@ -3,33 +3,46 @@
 `TeamRules` joins what the screens need of one team: Grafana's rules (the rule cache's snapshot),
 the registry's live migrations and the team's latest published week. It decides which rules are
 the team's and their today's state, through `states.py`, so every screen reads the same state.
-`rules_page` is the Rules screen's answer, pure: the route gathers its inputs.
+`rules_page` and `rule_page` are the Rules screen's and the rule page's answers, pure: the routes
+gather their inputs (`load_team_rules`).
 
 Visibility is an allow-list (GR-2): a rule's row, its title, a `copy_of` and any title the
 registry holds are shown only when `may_view` says True for the rule's folder. A folder that is
 unknown (None), missing from `may_view` or answered False shows its UID, never its title, its
 rules are left out of the rows, and a rule that is a copy of, or copied to, such a rule shows that
-rule by its UID (or not at all, for `copy_of`).
+rule by its UID (or not at all, for `copy_of`). An org Admin may View every folder, so for them a
+folder that is unknown (None) is viewable too.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from datetime import date
+from typing import TYPE_CHECKING, Literal
+
+from starlette.concurrency import run_in_threadpool
 
 from icecream.contract.models import (
     FolderRef,
     FolderSection,
+    MigrationInfo,
+    NameValue,
+    RuleAlert,
+    RulePage,
     RuleRef,
     RuleRow,
     RulesPage,
     State,
 )
+from icecream.errors import ApiError
+from icecream.grafana.access import FolderViews
 from icecream.grafana.rule_cache import LiveRule, Snapshot
-from icecream.registry.live import LiveMigrations, migration_ref
+from icecream.registry.live import LiveMigrations, live_migrations, migration_ref
 from icecream.registry.store import MigrationRow
+from icecream.standard import v2_operator
 from icecream.states import (
     PROBLEM_OF,
     PROBLEM_ORDER,
@@ -44,7 +57,14 @@ from icecream.states import (
 )
 from icecream.teams import TeamRecord
 from icecream.urls import folder_url, rule_view_url
-from icecream.weekly import RuleGroup
+from icecream.weekly import AlertRecord, RuleGroup
+
+if TYPE_CHECKING:
+    from icecream.deps import Services
+
+RULE_NOT_FOUND = "Rule not found."
+RULE_DELETED = "This rule was deleted."
+FOLDER_ACCESS = "Some details require Grafana folder access."
 
 
 @dataclass(frozen=True)
@@ -62,7 +82,10 @@ class RuleView:
 
 
 def _viewable(may_view: Mapping[str, bool], folder_uid: str | None) -> bool:
-    """Only a folder that is known and that Grafana said yes to. Fail closed."""
+    """Only a folder that is known and that Grafana said yes to: fail closed. An org Admin may
+    View every folder, so for them one that is unknown (None) counts as viewable too."""
+    if isinstance(may_view, FolderViews) and may_view.admin:
+        return True
     return folder_uid is not None and may_view.get(folder_uid) is True
 
 
@@ -104,12 +127,11 @@ def _alerts(facts: RuleFacts, groups: Sequence[RuleGroup]) -> list[AlertFacts]:
     ]
 
 
-def _alert_state(group: RuleGroup, facts: RuleFacts) -> State:
-    """The lane (v1) or category (v2) of each alert of the group."""
-    if group.schema == "v1":
-        return alert_lane(AlertFacts("v1", group.mask, group.checked), facts)
-    category = v2_category(group.mask & ~facts.fixed_mask, group.checked)
-    return V2_STATE_OF[category]
+def _alert_state(schema: Literal["v1", "v2"], mask: int, checked: bool, facts: RuleFacts) -> State:
+    """The lane (v1) or category (v2) of an alert, as a state."""
+    if schema == "v1":
+        return alert_lane(AlertFacts("v1", mask, checked), facts)
+    return V2_STATE_OF[v2_category(mask & ~facts.fixed_mask, checked)]
 
 
 class TeamRules:
@@ -183,6 +205,10 @@ class TeamRules:
         """Every rule of the team, deleted ones too (`shown_rule` tells which are listed)."""
         return list(self._views.values())
 
+    def view(self, uid: str) -> RuleView | None:
+        """One of the team's rules, deleted or not; None for a uid that isn't one."""
+        return self._views.get(uid)
+
     def is_copy(self, uid: str) -> bool:
         """A live copy made from another rule: the Rules tab number leaves it out."""
         return uid in self._live.copy_of
@@ -216,20 +242,27 @@ class TeamRules:
         rule = self._snapshot.rules.get(copy)
         return copy, self._title(copy, record.created_title), rule.folder_uid if rule else None
 
+    def folders_of(self, uid: str) -> set[str]:
+        """The folders whose View decides what one listed rule shows: its own, its original's and
+        its copy's. Empty for a rule that isn't the team's or is deleted."""
+        view = self._views.get(uid)
+        if view is None or view.state == "deleted":
+            return set()
+        found = [view.folder_uid]
+        if original := self._original(uid):
+            found.append(original[2])
+        if record := self._live.migrated.get(uid):
+            found.append(self._copy(record)[2])
+        return {folder for folder in found if folder}
+
     @property
     def folders(self) -> set[str]:
         """Every folder whose View decides something in the page: the team's, those of its listed
         rules, and those of the rules these refer to."""
-        found: list[str | None] = [*self._team.folder_uids]
-        for view in self._views.values():
-            if view.state == "deleted":
-                continue
-            found.append(view.folder_uid)
-            if original := self._original(view.uid):
-                found.append(original[2])
-            if record := self._live.migrated.get(view.uid):
-                found.append(self._copy(record)[2])
-        return {uid for uid in found if uid}
+        found = set(self._team.folder_uids)
+        for uid in self._views:
+            found |= self.folders_of(uid)
+        return found
 
     def row(
         self, uid: str, groups: Sequence[RuleGroup], *, may_view: Mapping[str, bool]
@@ -243,7 +276,11 @@ class TeamRules:
         open_bits = 0
         for g in mine:
             open_bits |= g.mask & ~facts.fixed_mask
-        lanes = [state for g in mine for state in [_alert_state(g, facts)] * g.alerts]
+        lanes = [
+            state
+            for g in mine
+            for state in [_alert_state(g.schema, g.mask, g.checked, facts)] * g.alerts
+        ]
 
         record = self._live.migrated.get(uid)
         migrated = None
@@ -345,4 +382,97 @@ def rules_page(
         ),
         sections=sections,
         rule_count=sum(not rules.is_copy(view.uid) for view in listed),
+    )
+
+
+async def load_team_rules(
+    services: Services, team: TeamRecord, week: date | None
+) -> tuple[TeamRules, Snapshot, list[RuleGroup]]:
+    """What the Rules screen and the rule page both start from: the team's rules with today's
+    states, Grafana's snapshot, and the groups of the chosen week."""
+    # Grafana, the weeks' groups and the registry's own rules at once.
+    snapshot, (latest, chosen), made_here = await asyncio.gather(
+        services.rule_cache.snapshot(),
+        run_in_threadpool(services.weekly.latest_and_chosen_groups, team.team_id, week),
+        run_in_threadpool(services.registry.created_by_team, team.team_id),
+    )
+    made = frozenset(made_here)
+    uids = team_uids(team, snapshot, latest, made)  # once for the registry read and the build
+    rows = await run_in_threadpool(services.registry.migrations_for, uids)
+    rules = TeamRules.build(
+        team,
+        snapshot,
+        live_migrations(rows, snapshot.rules.keys()),
+        latest,
+        made,
+        grafana_url=services.settings.grafana_url,
+        uids=uids,
+    )
+    return rules, snapshot, chosen
+
+
+def _labels(rule: LiveRule | None) -> list[NameValue]:
+    """The live rule's labels of the page, the set ones only, in this order (RP-4). A rule that is
+    gone has none. Verbatim: the page escapes them."""
+    if rule is None:
+        return []
+    v2 = rule.schema == "v2"
+    kind = "component" if v2 else "object"
+    shown = [
+        ("application", rule.labels.get("application")),
+        (kind, rule.labels.get(kind)),
+        ("severity", rule.labels.get("severity")),
+        ("site", rule.labels.get("site")),
+        ("environment", rule.labels.get("environment")),
+        ("message", rule.annotations.get("message")),
+        ("operator", v2_operator(rule.labels) if v2 else rule.labels.get("operator")),
+    ]
+    return [NameValue(name=name, value=value) for name, value in shown if value]
+
+
+def _rule_alert(alert: AlertRecord, facts: RuleFacts) -> RuleAlert:
+    """A v1 alert carries its lane, a v2 alert its category."""
+    v1, mask = alert.alert_schema == "v1", alert.problem_mask
+    return RuleAlert(
+        alert_id=alert.alert_id,
+        message=alert.message or "",
+        application=alert.application,
+        component=alert.component or "",
+        lane=alert_lane(AlertFacts("v1", mask, alert.checked), facts) if v1 else None,
+        category=None if v1 else v2_category(mask & ~facts.fixed_mask, alert.checked),
+        cycles=alert.cycles,
+        events=alert.events,
+    )
+
+
+def rule_page(
+    rules: TeamRules,
+    uid: str,
+    groups: Sequence[RuleGroup],
+    alerts: Sequence[AlertRecord],
+    snapshot: Snapshot,
+    may_view: Mapping[str, bool],
+) -> RulePage:
+    """The page of one of the team's rules. `groups` and `alerts` are the chosen week's, `alerts`
+    those of this rule, most events first; `may_view` has an answer for `rules.folders_of(uid)`.
+
+    404 `not_found` for a rule that is not the team's, 404 `rule_deleted` for one that fired and is
+    Deleted, 403 `folder_access` unless the caller may View the rule's folder (GR-2). Nothing of
+    the rule, its labels least of all, is read before that check."""
+    view = rules.view(uid)
+    if view is None:
+        raise ApiError(404, "not_found", RULE_NOT_FOUND)
+    if view.state == "deleted":
+        raise ApiError(404, "rule_deleted", RULE_DELETED)
+    if not _viewable(may_view, view.folder_uid):
+        raise ApiError(403, "folder_access", FOLDER_ACCESS)
+    row = rules.row(uid, groups, may_view=may_view)
+    return RulePage(
+        rule=row,
+        labels=_labels(view.rule),
+        alerts=[_rule_alert(alert, view.facts) for alert in alerts],
+        what_to_fix=row.problems,
+        migration=MigrationInfo(migrated=row.migrated, original=row.copy_of, new=row.new),
+        as_of=snapshot.as_of,
+        stale=snapshot.stale,
     )

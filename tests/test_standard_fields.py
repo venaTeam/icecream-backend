@@ -24,6 +24,7 @@ from icecream.standard import (
     invalid_values,
     sends_to_v2,
     standard_fields,
+    v2_operator,
 )
 from tests.conftest import COMPLIANCE, GRAFANA, FakeClock
 
@@ -138,6 +139,11 @@ FIELDS = {f.name: f for f in standard_fields(REAL_SCHEMA)}
 )
 def test_sends_to_v2(labels: dict[str, str], expected: bool) -> None:
     assert sends_to_v2(labels) is expected
+
+
+def test_v2_operator_is_the_label_that_sends_to_v2() -> None:
+    assert v2_operator({"Appchi - a": "false", "Appchi - b": " True "}) == "Appchi - b"
+    assert v2_operator({"Appchi - a": "false", "operator": "ops"}) is None
 
 
 def test_standard_fields_follow_the_schema() -> None:
