@@ -179,6 +179,15 @@ class GrafanaClient:
             raise TypeError("Grafana returned a non-list for the folder permissions")
         return grants
 
+    async def get_folder(self, folder_uid: str) -> str | None:
+        """The folder's title, or None when Grafana has no such folder."""
+        path = f"/api/folders/{quote_component(folder_uid)}"
+        status, body = await self._request(path)
+        if status == 404:
+            return None
+        self._check(status, path, "fetch folder")
+        return str(json.loads(body)["title"])
+
     async def _folder_exists(self, folder_uid: str) -> bool:
         """False only when Grafana says it has no such folder."""
         status, _body = await self._request(f"/api/folders/{quote_component(folder_uid)}")

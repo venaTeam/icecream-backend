@@ -352,6 +352,7 @@ def test_a_v2_rule_resolves_to_edit(client: TestClient, grafana: Grafana) -> Non
         "{g}/dashboards/f/{uid}",
         "{g}/dashboards/f/{uid}/checkout-api",
         "{g}/dashboards/f/{uid}/checkout-api?orgId=1",
+        "{g}/dashboards/f/{uid}?orgId=1#x",
         "{g}/folders/{uid}",
     ],
 )
@@ -359,6 +360,39 @@ def test_a_folder_url_resolves(client: TestClient, grafana: Grafana, shape: str)
     response = resolve(client, shape.format(g=GRAFANA, uid=API))
 
     assert response.json() == {"kind": "folder", "uid": API, "schema": None, "migrated": None}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://evil.test/dashboards/f/abc123/checkout-api",  # another host
+        "http://user:pw@grafana.test/dashboards/f/abc123/checkout-api",  # user info
+        f"{GRAFANA}/dashboards/f/abc123/../checkout-api",  # a dot segment
+        f"{GRAFANA}/dashboards/f/abc123/%2e%2e/checkout-api",  # the same, encoded
+        "https://evil.test/folders/abc123",
+    ],
+)
+def test_a_folder_url_that_is_not_this_grafanas_is_not_read_as_a_rule(
+    client: TestClient, grafana: Grafana, text: str
+) -> None:
+    # Its last segment is a valid UID, but the URL is a folder's: nothing is read from Grafana.
+    grafana.serve(rule("checkout-api", "Checkout API rule"))
+
+    response = resolve(client, text)
+
+    assert error(response)[:2] == (400, "not_grafana")
+    assert grafana.route("checkout-api").call_count == 0
+
+
+def test_a_rule_url_of_another_host_is_still_read_as_a_rule(
+    client: TestClient, grafana: Grafana
+) -> None:
+    # As the compliance service reads it (A14): only a folder-shaped URL is refused.
+    grafana.serve(rule("lat", "Checkout latency"))
+
+    response = resolve(client, f"https://other.test/alerting/grafana/{PREFIX}lat/view")
+
+    assert (response.status_code, response.json()["uid"]) == (200, f"{PREFIX}lat")
 
 
 @pytest.mark.parametrize("text", ["", "   ", "\n"])
@@ -455,6 +489,28 @@ def test_a_copy_that_is_gone_does_not_block(
     grafana.serve(rule("orig", "Payment errors"))
     grafana.route("orig-v2").respond(404)
     migrate(pool, "orig", "orig-v2", team_id=team_id)
+
+    assert resolve(client, f"{PREFIX}orig").status_code == 200
+
+
+def test_a_row_of_the_old_tool_with_no_known_copy_does_not_block(
+    client: TestClient,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+) -> None:
+    make_team(pool, "Icecream AR Old Tool", API)
+    grafana.serve(rule("orig", "Payment errors"))
+    SqlRegistry(pool, FakeClock()).record_migration(
+        original_uid=f"{PREFIX}orig",
+        original_title="Payment errors",
+        created_uid=None,
+        created_title="",
+        folder_uid=API,
+        deleted_original=False,
+        created_via="clone",
+        migrated_by=None,
+        team_id=None,
+    )
 
     assert resolve(client, f"{PREFIX}orig").status_code == 200
 
@@ -634,12 +690,16 @@ def test_a_folder_the_team_does_not_own_has_the_teams_states(
     grafana: Grafana,
 ) -> None:
     team_id = make_team(pool, "Icecream AR Guest", API)
+    other_team = make_team(pool, "Icecream AR Guest Two", DB)
     grafana.serve(
         rule("lat", "Checkout latency"), rule("far", "Far away", OTHER), rule("calm", "Calm", OTHER)
     )
     publish(pool, team_id, "guest-w", WEEK_2, alert("far", Bit.HEARTBEAT))
+    # Another team's week for the same rule says something else: it must not leak across.
+    publish(pool, other_team, "guest-w2", WEEK_2, alert("far", Bit.GENERIC_MESSAGE, events=7))
 
     response = folder_page(client, team_id, OTHER)
+    second = folder_page(client, other_team, OTHER)
 
     # Its rules are not the team's, yet they have states (A12): a rule that fired for the team
     # has its lane, one that never fired is quiet.
@@ -647,6 +707,10 @@ def test_a_folder_the_team_does_not_own_has_the_teams_states(
     assert [(r["uid"], r["state"], r["alerts"]) for r in response.json()["v1"]] == [
         (f"{PREFIX}calm", "ready_to_migrate", 0),
         (f"{PREFIX}far", "delete_first", 1),
+    ]
+    assert [(r["uid"], r["state"], r["alerts"]) for r in second.json()["v1"]] == [
+        (f"{PREFIX}calm", "ready_to_migrate", 0),
+        (f"{PREFIX}far", "review_first", 1),
     ]
     assert uids(folder_page(client, team_id, API).json()["v1"]) == ["lat"]
 
@@ -665,14 +729,83 @@ def test_an_unknown_team_is_404_before_anything_is_read(
     assert not grafana.list.called and grafana.route("lat").call_count == 0
 
 
-def test_an_unknown_folder_is_404(
-    client: TestClient, pool: WebDatabasePool, grafana: Grafana
+def test_an_unknown_folder_is_404_when_grafana_says_so(
+    client: TestClient, mock: respx.MockRouter, pool: WebDatabasePool, grafana: Grafana
 ) -> None:
     team_id = make_team(pool, "Icecream AR Nowhere", API)
+    asked = mock.get(f"{GRAFANA}/api/folders/{PREFIX}nowhere").respond(404)
+
+    response = folder_page(client, team_id, f"{PREFIX}nowhere")  # an org Admin may View any
+
+    assert error(response) == (404, "not_found", "Folder not found.")
+    assert asked.call_count == 1
+
+
+def test_an_unknown_folder_is_403_for_a_caller_who_may_not_view_it(
+    sign_in: Any, mock: respx.MockRouter, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    team_id = make_team(pool, "Icecream AR Nowhere 2", API)
+    # Grafana has no such folder: for a caller it is the same as a hidden one (no hint).
+    mock.get(f"{GRAFANA}/api/access-control/folders/{PREFIX}nowhere").respond(404)
+    asked = mock.get(f"{GRAFANA}/api/folders/{PREFIX}nowhere").respond(404)
+    viewer = a_viewer(sign_in, mock, viewable=(API,))
+
+    response = folder_page(viewer, team_id, f"{PREFIX}nowhere")
+
+    assert error(response) == (403, "folder_access", "This folder requires Grafana folder access.")
+    assert asked.call_count == 0
+
+
+def test_a_viewable_folder_made_after_the_list_was_read_opens(
+    sign_in: Any, mock: respx.MockRouter, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    team_id = make_team(pool, "Icecream AR Fresh Folder", API)
+    fresh = f"{PREFIX}fresh"  # not in the folder list
+    mock.get(f"{GRAFANA}/api/folders/{fresh}").respond(json={"uid": fresh, "title": "Brand New"})
+    viewer = a_viewer(sign_in, mock, viewable=(API, fresh))
+
+    response = folder_page(viewer, team_id, fresh)
+
+    assert response.status_code == 200
+    page = response.json()
+    assert page["folder"] == {
+        "uid": fresh,
+        "title": "Brand New",
+        "url": f"{GRAFANA}/dashboards/f/{fresh}/",
+    }
+    assert (page["v1"], page["v2"]) == ([], [])
+
+
+def test_a_folder_grafana_fails_to_confirm_is_502(
+    client: TestClient, mock: respx.MockRouter, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    team_id = make_team(pool, "Icecream AR Unsure Folder", API)
+    mock.get(f"{GRAFANA}/api/folders/{PREFIX}nowhere").respond(500, text="boom: detail")
 
     response = folder_page(client, team_id, f"{PREFIX}nowhere")
 
-    assert error(response) == (404, "not_found", "Folder not found.")
+    assert error(response) == (502, "grafana_unavailable", "Grafana can't be reached. Try again.")
+    assert "boom" not in response.text
+
+
+@pytest.mark.parametrize("read", ["resolve folder", "resolve rule", "folder", "form"])
+def test_a_view_check_that_cannot_be_made_is_502_not_a_refusal(
+    sign_in: Any, mock: respx.MockRouter, pool: WebDatabasePool, grafana: Grafana, read: str
+) -> None:
+    team_id = make_team(pool, "Icecream AR View Down", API)
+    grafana.serve(rule("lat", "Checkout latency"))
+    viewer = a_viewer(sign_in, mock, viewable=())
+    mock_permissions(mock, VIEWABLE, API).mock(side_effect=httpx.ConnectError("down"))
+
+    response = {
+        "resolve folder": lambda: resolve(viewer, f"{GRAFANA}/dashboards/f/{API}/x"),
+        "resolve rule": lambda: resolve(viewer, f"{PREFIX}lat"),
+        "folder": lambda: folder_page(viewer, team_id, API),
+        "form": lambda: form(viewer, team_id, "lat"),
+    }[read]()
+
+    # Not "requires Grafana folder access": Grafana did not say no.
+    assert error(response) == (502, "grafana_unavailable", "Grafana can't be reached. Try again.")
 
 
 def test_no_view_on_the_folder_shows_nothing_of_it(

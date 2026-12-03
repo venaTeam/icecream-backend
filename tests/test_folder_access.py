@@ -13,6 +13,7 @@ import respx
 from icecream.deps import Caller
 from icecream.grafana.access import FolderAccess, FolderViews, ViewCache
 from icecream.grafana.client import GrafanaClient
+from icecream.grafana.errors import GrafanaAPIError
 from icecream.session.store import SessionData
 from tests.conftest import ADMIN_TOKEN, GRAFANA, FakeClock
 from tests.test_permissions import grant
@@ -129,3 +130,21 @@ def test_unreachable_grafana_is_no(cache: ViewCache) -> None:
     with respx.mock() as mock:
         permissions(mock, "a", json=[]).mock(side_effect=httpx.ConnectError("refused"))
         assert ask(cache, caller(), "a") == {"a": False}
+
+
+def test_check_view_raises_where_can_view_fails_closed(cache: ViewCache) -> None:
+    async def run() -> tuple[bool, str]:
+        async with httpx.AsyncClient() as http:
+            admin = GrafanaClient(http, GRAFANA, token=ADMIN_TOKEN, admin=True)
+            access = FolderAccess(admin, caller(), cache)
+            closed = await access.can_view("a")
+            with pytest.raises(GrafanaAPIError) as raised:
+                await access.check_view("a")
+            return closed, type(raised.value).__name__
+
+    with respx.mock() as mock:
+        mock.get(f"{GRAFANA}/api/access-control/folders/a").mock(
+            side_effect=httpx.ConnectError("x")
+        )
+        assert asyncio.run(run()) == (False, "GrafanaAPIError")
+    assert cache.get("alice", "a") is None  # a failed check is not kept

@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from icecream.contract.models import (
     AlertRef,
+    FolderRef,
     FolderRules,
     Resolved,
     RuleForm,
@@ -33,7 +34,7 @@ from icecream.rules import RULE_DELETED, TeamRules, team_uids
 from icecream.standard import StandardSchema, resolve_field_value, v2_operator
 from icecream.states import STATE_ORDER
 from icecream.teams import TEAM_NOT_FOUND, TeamRecord
-from icecream.urls import parse_folder_url, parse_rule_uid
+from icecream.urls import folder_url, parse_folder_uid, parse_folder_url, parse_rule_uid
 from icecream.weekly import RuleGroup, Week
 
 if TYPE_CHECKING:
@@ -79,18 +80,28 @@ async def live_copy(services: Services, uid: str) -> MigrationRow | None:
     """
     rows = await run_in_threadpool(services.registry.migrations_for, [uid])
     newest_first = sorted(
-        (row for row in rows if row.original_uid == uid and row.created_uid),
+        (row for row in rows if row.original_uid == uid),
         key=lambda row: (row.migrated_at, row.id),
         reverse=True,
     )
     for row in newest_first:
-        assert row.created_uid is not None
+        if row.created_uid is None:
+            continue  # a row of the old tool whose copy is not known
         try:
             if await copy_exists(services.admin, row.created_uid):
                 return row
         except Exception as exc:
             raise _unavailable(exc) from exc
     return None
+
+
+async def _may_view(access: FolderAccess, folder_uid: str) -> bool:
+    """Whether the caller may View the folder. A check that can't be made is 502, not a refusal:
+    "no access" must mean Grafana said so."""
+    try:
+        return await access.check_view(folder_uid)
+    except Exception as exc:
+        raise _unavailable(exc) from exc
 
 
 async def _live_rule(services: Services, uid: str, *, fresh: bool) -> LiveRule:
@@ -153,14 +164,17 @@ async def resolve(services: Services, caller: Caller, url: str) -> Resolved:
         raise ApiError(400, "empty", EMPTY)
     access = FolderAccess(services.admin, caller, services.view_cache)
     if folder := parse_folder_url(value, services.settings.grafana_url):
-        if not await access.can_view(folder):
+        if not await _may_view(access, folder):
             raise ApiError(403, "folder_access", FOLDER_NEEDS_ACCESS)
         return Resolved(kind="folder", uid=folder, schema=None, migrated=None)
-    uid = parse_rule_uid(value)
+    # A URL shaped like a folder's that `parse_folder_url` refused (another host, user info, a dot
+    # segment) is no rule's: its last segment must not be read as a rule UID. A bare UID has no slash.
+    folder_shaped = ("/" in value or "\\" in value) and parse_folder_uid(value) is not None
+    uid = None if folder_shaped else parse_rule_uid(value)
     if uid is None:
         raise ApiError(400, "not_grafana", NOT_GRAFANA)
     rule = await _live_rule(services, uid, fresh=False)
-    if not await access.can_view(rule.folder_uid):
+    if not await _may_view(access, rule.folder_uid):
         raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
     if rule.schema == "v1" and (copy := await live_copy(services, uid)) is not None:
         day = copy.migrated_at
@@ -178,15 +192,22 @@ async def folder_rules(
     """MG-9: the folder's rules in two lanes, with the team's states. The folder may be any
     folder, not only the team's."""
     team = await _team(services, team_id)
+    # The View check first: for a caller who may not, an unknown folder and a hidden one answer
+    # alike (no hint which UIDs exist).
+    access = FolderAccess(services.admin, caller, services.view_cache)
+    if not await _may_view(access, folder_uid):
+        raise ApiError(403, "folder_access", FOLDER_NEEDS_ACCESS)
     snapshot = await services.rule_cache.snapshot()
     in_folder = [uid for uid, rule in snapshot.rules.items() if rule.folder_uid == folder_uid]
-    # shortcut: the folder list is up to 10 minutes old, so an empty folder made since reads as
-    # unknown; ask Grafana for it when that matters.
-    if folder_uid not in snapshot.folders and not in_folder:
-        raise ApiError(404, "not_found", FOLDER_NOT_FOUND)
-    access = FolderAccess(services.admin, caller, services.view_cache)
-    if not await access.can_view(folder_uid):
-        raise ApiError(403, "folder_access", FOLDER_NEEDS_ACCESS)
+    title = snapshot.folders.get(folder_uid)
+    if title is None and not in_folder:
+        # Not in the folder list, which may be 10 minutes old: ask Grafana, once.
+        try:
+            title = await services.admin.get_folder(folder_uid)
+        except Exception as exc:
+            raise _unavailable(exc) from exc
+        if title is None:
+            raise ApiError(404, "not_found", FOLDER_NOT_FOUND)
 
     rules, latest, _week = await _team_rules(services, team, snapshot, in_folder)
     may_view = await access.can_view_all(
@@ -207,7 +228,12 @@ async def folder_rules(
     )
     left = sum(row.state != "migrated" for row in v1)
     return FolderRules(
-        folder=rules.folder_ref(folder_uid, may_view),
+        # The caller may View it: its title, else its UID.
+        folder=FolderRef(
+            uid=folder_uid,
+            title=title or folder_uid,
+            url=folder_url(services.settings.grafana_url, folder_uid),
+        ),
         v1=v1,
         v2=v2,
         as_of=snapshot.as_of,
@@ -247,7 +273,7 @@ async def rule_form(services: Services, caller: Caller, team_id: str, uid: str) 
     team = await _team(services, team_id)
     rule = await _live_rule(services, uid, fresh=True)
     access = FolderAccess(services.admin, caller, services.view_cache)
-    if not await access.can_view(rule.folder_uid):
+    if not await _may_view(access, rule.folder_uid):
         raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
 
     schema = await _standard(services)
