@@ -10,7 +10,7 @@
 
 **Spec:** `/Users/yarin/GitProjects/alerts-bi-namespace/worktrees/alerts-bi-design-assistant/docs/superpowers/specs/2026-12-02-icecream-assistant-design.md` (rows EA-3/EA-4, "Boundary", "Who the assistant acts as", "Language", "Anti-goals", and the 2026-12-03 change under "Priority").
 
-**Mock (match it):** `/Users/yarin/GitProjects/alerts-bi-namespace/worktrees/alerts-bi-design-assistant/docs/mockups/icecream-assistant/index.html` — one file, open it in a browser and use its yellow state bar: 1 panel closed, 1b assistant off (the frame exactly as Icecream's mock), 2 the migration in the chat with the card, 3 after Create, 4 Hebrew. Its look is Icecream's `DESIGN.md` (`.../docs/mockups/icecream/DESIGN.md`).
+**Mock (match it):** `/Users/yarin/GitProjects/alerts-bi-namespace/worktrees/alerts-bi-design-assistant/docs/mockups/icecream-assistant/index.html` — one file, open it in a browser and use its yellow state bar: 1 panel closed, 1b assistant off (the frame exactly as Icecream's mock), 2 the migration in the chat with the card, 2b the "+ Context" picker open, 3 after Create, 4 Hebrew, 4b Hebrew with the picker open. Its look is Icecream's `DESIGN.md` (`.../docs/mockups/icecream/DESIGN.md`).
 
 **Backend it talks to:** EA-2 plan `docs/superpowers/plans/2026-12-03-icecream-assistant-backend-ea2.md` (Task 6 the card, Task 7 the routes) and its lane `worktrees/icecream-backend-assistant` (branch `lane/assistant`).
 
@@ -38,22 +38,26 @@
 
 ## Decisions
 
-- **D1 The setting is a build arg, not a runtime fetch.** `ASSISTANT_ENABLED` at `vite build` (and a `Dockerfile` `ARG ASSISTANT_ENABLED=""`), compiled to the literal `__ASSISTANT__`, so Rollup drops the dynamic import and the chunk is not even in an off image. Why: no request of any kind when off (a runtime flag would need a config fetch or an nginx-injected value); same mechanism as `VITE_API_BASE_URL`. Cost: turning it on is a frontend rebuild, while the backend's switch is a runtime env. A frontend on with a backend off shows "The assistant is not enabled on this server." (the source text).
+- **D1 The setting is a build arg, not a runtime fetch** (approved by Yarin, 2026-12-03). `ASSISTANT_ENABLED` at `vite build` (and a `Dockerfile` `ARG ASSISTANT_ENABLED=""`), compiled to the literal `__ASSISTANT__`, so Rollup drops the dynamic import and the chunk is not even in an off image. Why: no request of any kind when off (a runtime flag would need a config fetch or an nginx-injected value); same mechanism as `VITE_API_BASE_URL`. Cost: turning it on is a frontend rebuild, while the backend's switch is a runtime env. A frontend on with a backend off shows "The assistant is not enabled on this server." (the source text).
 - **D2 The mount point is in the top bar.** `TopBar` renders `{Assistant && <Suspense fallback={null}><Assistant /></Suspense>}` first in `.who`, before "The V2 standard". The chunk draws the "Assistant" button there (only on a team's pages, `/teams/:teamId/*`; elsewhere it renders nothing but stays mounted) and portals the `<aside>` to `document.body`, so the panel is a top-level landmark (axe) and not inside the banner. Why the top bar: the entry sits with the frame's other global control; `AppShell` stays untouched.
 - **D3 Docked, not overlaid.** The chunk's CSS: `--assistant-width: clamp(360px, 30vw, 460px)`; `body:has(#assistant-panel:not([hidden])) #main { margin-right: var(--assistant-width) }`; the aside is `position: fixed; right: 0; bottom: 0; top: var(--assistant-top)`, where `--assistant-top` is the top bar's bottom edge (clamped at 0), updated on scroll and resize. The top bar stays full width and uncovered. Icecream's CSS does not change.
-- **D4 Context comes from the address.** On `/teams/:t/rules/:uid`, `/teams/:t/migrate/rule/:uid` and `/teams/:t/edit/:uid` the panel sends `context.rule_url = ${grafana_url}/alerting/grafana/${uid}/view`; on `/teams/:t/folders/:folderUid`, `context.folder_url = ${grafana_url}/dashboards/f/${folderUid}/`; always `context.team = t`. The context chip shows the rule or folder (title from the reply's card or the uid) and can be removed for the next message. The source's "+ Context" picker and context search are not moved (pasting a Grafana link in a message still works).
+- **D4 The page's open rule or folder is pre-added as a chip.** On `/teams/:t/rules/:uid`, `/teams/:t/migrate/rule/:uid` and `/teams/:t/edit/:uid` the tray starts with the rule's chip; on `/teams/:t/folders/:folderUid`, with the folder's; elsewhere on a team's pages it starts empty. The person can remove it (it comes back only when another page opens, the source `pruneRemoved`). Its title comes from one `GET /api/assistant/context-search?q=<uid>` when the page changes while the panel is open (the backend matches a uid exactly and answers only what the person may View); until then, or if nothing comes back, the chip shows the uid.
+- **D4a Every message sends the same context shape: `{team, items?}`.** EA-2's `ChatContext` (lane/assistant `icecream/assistant/routes.py`) takes `items: [{kind: "rule" | "folder", url}]` (1 to `MAX_CONTEXT_ITEMS = 8`), exclusive with `rule_url`/`folder_url`, plus `team` (≤ 64 chars); a team page with no item sends `{team}` alone. So the panel always sends `context = {team: t, items: requestItems(tray)}` (the source function: rules and folders, in tray order, each once, at most 8), with `items` left out when the tray is empty, and never `rule_url`/`folder_url`. The page's chip is first, so the backend binds the cards to it (it takes the first item as the open rule). URLs are built from `/status`'s `grafana_url` (the source `ruleLink`/`folderLink`).
+- **D10 The context tray and "+ Context" picker move from the source** (Yarin, 2026-12-03). The tray in the composer, the picker (search through `GET /api/assistant/context-search?q=`, debounced 250 ms, an older query's answer never shown for a newer one; a pasted Grafana rule or folder link on the configured Grafana, the source `parseGrafanaLink`), up to 8 items with the source's "not sent past 8" marking, the chips on sent messages ("Sent with"), `<bdi>` names and logical properties. "From this page" lists the page's own chip when it was removed. The search answers only what the backend returns for the signed-in person; nothing of it is kept: the tray and any result are in memory, dropped on team switch (the tray is keyed by team) and on sign-out (unmount). Not moved with it: the operator chip (see D11), the rule chip's "N missing / compliant" status (the source read it from the migration form's check; Icecream's form is not the panel's to read), `answerRuleUid` (only Apply used it), the folder's rule list as "From this page" options (it came from the migration tool's folder read).
+- **D11 No operator chip.** The source showed the migration form's chosen notification policy as a chip that was never sent. In Icecream the policy lives in Icecream's own migration form (`WorkProvider`), which the panel must not read (D7, Icecream does not bend), and the card already shows the policy it will use (`card.policy`). A chip that is never sent and could disagree with the card would only mislead, so it is dropped.
 - **D5 The conversation is per person and team, in the tab.** `sessionStorage["icecream.assistant.conversation.v1"] = {login, teamId, messages}`, as the source kept it (a reload keeps it, closing the tab drops it). It is restored only when `login` is `useSession().login` and `teamId` is the open team. It is removed: when the panel unmounts (it lives in the top bar inside `RequireSession`, so it unmounts only when the session is left: Sign out, or a 401 sending the person to sign-in), on the panel's own 401, and replaced by an empty one when another team opens (also an answer that comes after the switch is dropped). Why: a card carries its team, so it must never be created from another team's page; and as the source said, the next person on this browser may be another vendor. The interface language is a preference, not data: `localStorage["icecream.assistant.lang"]`, kept across sign-outs, defaulting to Hebrew for a Hebrew browser (the source `initialLang`).
-- **D6 One click on the card is the confirmation.** The card shows every value that will be written, the policy, the folder and "the original v1 rule is kept"; **Create v2 rule** sends, **Not now** folds the card to one line with **Show the card** (no request). The source's extra Confirm step is dropped (the mock's Create / Not now).
-- **D7 What is not moved:** the stand-alone `/assistant` page and its HTML entry, the token sign-in (`AssistantSignIn`), Apply and Apply all into a form (Icecream's forms do not bend; suggestions keep Copy), `POST /api/assistant/events` (only Apply sent it), the condition and dry-run blocks (`DryRun.tsx`: EA-2's card has no condition or dry run), the context picker (D4), the folder-overview reading, `panelView.ts`, `createButtons.ts`, `FieldRenderer`/`StandardForm` changes, nginx changes.
+- **D6 One click on the card is the confirmation** (approved by Yarin, 2026-12-03). The card shows every value that will be written, the policy, the folder and "the original v1 rule is kept"; **Create v2 rule** sends, **Not now** folds the card to one line with **Show the card** (no request). The source's extra Confirm step is dropped (the mock's Create / Not now).
+- **D7 What is not moved** (approved by Yarin, 2026-12-03): the stand-alone `/assistant` page and its HTML entry, the token sign-in (`AssistantSignIn`), Apply and Apply all into a form (Icecream's forms do not bend; suggestions keep Copy), `POST /api/assistant/events` (only Apply sent it), the condition and dry-run blocks (`DryRun.tsx`: EA-2's card has no condition or dry run), the operator chip (D11), the folder-overview reading, `panelView.ts`, `createButtons.ts`, `FieldRenderer`/`StandardForm` changes, nginx changes.
 - **D8 A plain `fetch` client.** The assistant's routes are outside the contract (`include_in_schema=False`), so `src/assistant/api.ts` uses `fetch` with `credentials: "include"` on `import.meta.env.VITE_API_BASE_URL ?? ""`, reports a 401 through Icecream's `reportUnauthorized(method, path)`, and reads a card error with Icecream's `failure(response, body)` so the backend's own message and code are shown.
 - **D9 "Carried over" or "Changed" on each card value.** Evidence `source === "v1_label"`: **Carried over** (Icecream's badge text); any other evidence: **Changed**; no evidence: no badge. The evidence line under the value is the source `evidenceLine`.
+- **D12 The live check adds one week row for its throwaway team** (approved by Yarin, 2026-12-03): Task 8's `live_db.py week`, refused for any team not named `T7 live ...` and any non-local SQL host, removed with the team.
 
 ## Review Focus
 
-- **Icecream's screens beside the open panel at 1024 px.** Their breakpoints are on the window's width, so with the panel open a screen lays out for 1024 px in about 640 px. Expected: no sideways page scroll, every button of `#main` fully visible, nothing under the panel. Test in Task 6 (`beside the page at 1024 px nothing is cut off`, on Overview, Action plan, Alerts, Rules, the rule page, the migration form, History). If a screen fails, stop and report to Yarin; Icecream's CSS is not changed for the panel.
-- **An answer that arrives after the team changed** (the person switches team while a turn runs). Expected: dropped; the new team's panel is empty and stays so. Test in Task 4 (`a reply after a team switch is dropped`).
-- **Create clicked twice, or a card for a rule already migrated from another tab.** Expected: one POST; the second answer is the backend's 409 `already_migrated` message on the card, with no Retry. Test in Task 5 (`a second click sends nothing`, `already migrated shows the backend's words and no retry`).
-- **The session ends while a turn runs** (401 on `/api/assistant/chat`, or another tab signed out). Expected: the person is sent once to sign-in and no `icecream.assistant.conversation` key is left in `sessionStorage`. Test in Task 4 (`a 401 clears the conversation`) and Task 6 (`sign out leaves no conversation`).
+- **Icecream's screens beside the open panel at 1024 px.** Their breakpoints are on the window's width, so with the panel open a screen lays out for 1024 px in about 640 px. Expected: no sideways page scroll, every button of `#main` fully visible, nothing under the panel. Test in Task 7 (`beside the page at 1024 px nothing is cut off`, on Overview, Action plan, Alerts, Rules, the rule page, the migration form, History). If a screen fails, stop and report to Yarin; Icecream's CSS is not changed for the panel.
+- **An answer that arrives after the team changed** (a chat turn or a context search still running when the person switches team, or a search answer for an older query). Expected: dropped; the new team's panel, tray and picker are empty and stay so; a hidden folder never appears because the picker lists only the newest answer. Test in Task 4 (`a reply after a team switch is dropped`) and Task 5 (`a search answer after a team switch is dropped`, `a hidden folder never appears`).
+- **Create clicked twice, or a card for a rule already migrated from another tab.** Expected: one POST; the second answer is the backend's 409 `already_migrated` message on the card, with no Retry. Test in Task 6 (`a second click sends nothing`, `already migrated shows the backend's words and no retry`).
+- **The session ends while a turn runs** (401 on `/api/assistant/chat`, or another tab signed out). Expected: the person is sent once to sign-in and no `icecream.assistant.conversation` key is left in `sessionStorage`. Test in Task 4 (`a 401 clears the conversation`) and Task 7 (`sign out leaves no conversation`).
 - **Model text built from alert text** (an annotation carrying `<img onerror>` or `[click](javascript:...)` that the model repeats). Expected: shown as text; a link off the Grafana origin is plain text. Test in Task 2 (`markup in an answer is text`, `a link off the Grafana origin is not a link`).
 
 ---
@@ -119,7 +123,7 @@ test("no entry outside a team", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Assistant" })).toHaveCount(0);
 });
 ```
-`STATUS = { enabled: true, grafana_url: "https://grafana.example.com", dry_run: false }`, kept in `e2e/fixtures.ts` with the other assistant fixtures of Tasks 4–6. `settlement` below stands for the uid of the `SETTLEMENT` rule-page fixture (`src/test/fixtures/rulePage.ts`, a v1 rule in Review first with a generic message); use its real uid.
+`STATUS = { enabled: true, grafana_url: "https://grafana.example.com", dry_run: false }`, kept in `e2e/fixtures.ts` with the other assistant fixtures of Tasks 4–7. `settlement` below stands for the uid of the `SETTLEMENT` rule-page fixture (`src/test/fixtures/rulePage.ts`, a v1 rule in Review first with a generic message); use its real uid.
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -147,7 +151,7 @@ git commit -m "Add the assistant's mount point in the top bar, off unless ASSIST
 ### Task 2: Move the pure parts: texts, bidi, chat state, markdown, evidence lines
 
 **Files:**
-- Create (moved from the source, then changed as below): `src/assistant/i18n.ts`, `bidi.ts`, `chatState.ts`, `markdown.tsx`, `evidenceLine.ts`, `clipboard.ts`, `icons.tsx` (only the icons Tasks 4–5 use), `types.ts` (the assistant types, from the source `src/types.ts` "Alert Standard assistant" block)
+- Create (moved from the source, then changed as below): `src/assistant/i18n.ts`, `bidi.ts`, `chatState.ts`, `markdown.tsx`, `evidenceLine.ts`, `clipboard.ts`, `icons.tsx` (only the icons Tasks 4–6 use), `types.ts` (the assistant types, from the source `src/types.ts` "Alert Standard assistant" block)
 - Test (ported from the source tests of the same names): `src/assistant/i18n.test.ts`, `bidi.test.ts`, `chatState.test.ts`, `markdown.test.tsx`, `evidenceLine.test.ts`
 
 **Interfaces:**
@@ -155,7 +159,7 @@ git commit -m "Add the assistant's mount point in the top bar, off unless ASSIST
   `Card = { rule_uid: string; rule_title: string; folder_uid: string; rule_url: string; team: string; policy: string; values: Record<string, string>; updated: string; labels: Record<string, string>; annotations: Record<string, string>; summary: string; evidence?: Record<string, EvidenceRef> }`;
   `Reply = { reply: string; suggestions: Suggestion[]; migrations: Card[]; checklists: Checklist[]; steps: Step[] }`;
   `Created = { copyUid: string; copyTitle: string; copyUrl: string; folderTitle: string; warning: string | null }` (from Icecream's `Migrated`).
-- `i18n.ts`: `UiLang`, `t(lang, key, vars)`, `dirFor`, `initialLang(store, browserLang)`, `stepLabel(lang, step)`, `UiLangContext`, `useT`, `fillNodes`, `LANG_STORAGE_KEY = "icecream.assistant.lang"`. Drop the keys of D7's dropped parts (sign-in, token, apply, picker, condition, dry run, verdicts, timeline, form starters' "apply" hint) and add the keys under "Texts to approve" in both languages; `HE_STEP_LABELS` gains `gather_evidence`.
+- `i18n.ts`: `UiLang`, `t(lang, key, vars)`, `dirFor`, `initialLang(store, browserLang)`, `stepLabel(lang, step)`, `UiLangContext`, `useT`, `fillNodes`, `LANG_STORAGE_KEY = "icecream.assistant.lang"`. Drop the keys of D7's dropped parts (sign-in, token, apply, condition, dry run, verdicts, timeline, form starters' "apply" hint, and of D11: `contextOperatorTitle`, `chipMissing1`, `chipMissingN`, `chipCompliant`; the context and picker keys stay for Task 5) and add the keys under "Texts to approve" in both languages; `HE_STEP_LABELS` gains `gather_evidence`.
 - `chatState.ts`: the source reducer and limits (`MAX_API_MESSAGES = 40`, `MAX_API_CHARS = 32000`, `toApiMessages`, `restoredChatState`, `RESTORED_MESSAGE`), with `DisplayMessage.migrationResults: Record<string, Created>`, the `migrated` action carrying `created: Created`, and a new `teamId` on `send` and `reply` (a reply whose `teamId` is not the state's is ignored). `ChatState` gains `teamId: string`; `initialChatState(teamId)`.
 - `markdown.tsx`: the source renderer; `allowedHref(href, grafanaUrl)` unchanged (Grafana origin only).
 - `evidenceLine.ts`: the source function; `badgeFor(e?: EvidenceRef): "carried" | "changed" | null` (D9).
@@ -223,7 +227,8 @@ git commit -m "Move the assistant's texts, bidi, chat state, markdown and eviden
 - Produces:
   - `type AssistantErrorKind = "unauthorized" | "disabled" | "busy" | "timeout" | "invalid" | "failed"`; `class AssistantError extends Error { kind }` (the source's mapping: 401 unauthorized, 404 disabled, 429 busy, 504 timeout, the limits 400 invalid, anything else and no answer failed).
   - `status(): Promise<{ grafanaUrl: string; dryRun: boolean }>`
-  - `chat(messages: ChatMessage[], context: { rule_url?: string; folder_url?: string; team: string }): Promise<Reply>` (the source's reply checks; unknown keys ignored)
+  - `chat(messages: ChatMessage[], context: { team: string; items?: ContextItem[] }): Promise<Reply>` (the source's reply checks; unknown keys ignored); `ContextItem = { kind: "rule" | "folder"; url: string }` (D4a)
+  - `contextSearch(q: string, signal: AbortSignal): Promise<ContextSearchResult>`: `GET /api/assistant/context-search?q=${encodeURIComponent(q)}`; `ContextSearchResult = { rules: { uid: string; title: string; folder_uid: string; folder_title: string; url: string; v2: boolean }[]; folders: { uid: string; title: string; url: string }[] }` (EA-2's answer; the source's checks drop a malformed entry, never the whole answer)
   - `createFromCard(card: Card): Promise<{ created: Created } | { error: Failure }>`: `POST /api/assistant/migrations/${encodeURIComponent(card.rule_uid)}` with exactly `{team: card.team, values: card.values, policy: card.policy, updated: card.updated}`; maps Icecream's `Migrated` (`copy.uid`, `copy.title`, `copy_url`, `folder.title`, `warning`) to `Created`.
   - Every call: `credentials: "include"`, `Content-Type: application/json` on POST, and on 401 `reportUnauthorized(method, path)` before it throws or returns.
 
@@ -249,6 +254,12 @@ test("a 401 is reported to icecream once", async () => {
   await expect(chat([USER], CONTEXT)).rejects.toMatchObject({ kind: "unauthorized" });
   expect(reportUnauthorizedSpy).toHaveBeenCalledWith("POST", "/api/assistant/chat");
 });
+test("context search asks for exactly what was typed", async () => {
+  respond(200, { rules: [], folders: [{ uid: "kafka-consumers", title: "Kafka / Consumers", url: `${G}/dashboards/f/kafka-consumers/` }] });
+  const found = await contextSearch("kafka & co", new AbortController().signal);
+  expect(String(fetchMock.mock.calls[0][0])).toBe("http://localhost/api/assistant/context-search?q=kafka%20%26%20co");
+  expect(found.folders.map((f) => f.uid)).toEqual(["kafka-consumers"]);
+});
 test("created maps icecream's Migrated", async () => {
   respond(200, MIGRATED);
   expect(await createFromCard(CARD)).toEqual({ created: { copyUid: "r-kafka-v2", copyTitle: "Kafka broker consumer lag", copyUrl: MIGRATED.copy_url, folderTitle: "Kafka / Brokers", warning: null } });
@@ -267,34 +278,23 @@ git commit -m "Talk to the assistant's routes as the signed-in person, with icec
 
 ---
 
-### Task 4: The panel: entry, dock, chat, language, context and the conversation's life
+### Task 4: The panel: entry, dock, chat, language and the conversation's life
 
 **Files:**
 - Modify: `src/assistant/Assistant.tsx`
-- Create: `src/assistant/Panel.tsx` (header, context chip, log, composer), `src/assistant/Messages.tsx` (user and answer messages, steps, copy answer, error and retry; from the source `AssistantChat.tsx`, `StepsSummary.tsx`), `src/assistant/storage.ts` (from the source, changed per D5), `src/assistant/context.ts`, `src/assistant/assistant.css`
-- Test: `src/assistant/Panel.test.tsx`, `src/assistant/storage.test.ts` (ported), `src/assistant/context.test.ts`; `e2e/assistant-on.spec.ts` (more cases)
+- Create: `src/assistant/Panel.tsx` (header, log, composer with a slot for Task 5's tray), `src/assistant/Messages.tsx` (user and answer messages, steps, copy answer, error and retry; from the source `AssistantChat.tsx`, `StepsSummary.tsx`), `src/assistant/storage.ts` (from the source, changed per D5), `src/assistant/assistant.css`
+- Test: `src/assistant/Panel.test.tsx`, `src/assistant/storage.test.ts` (ported); `e2e/assistant-on.spec.ts` (more cases)
 
 **Interfaces:**
 - Consumes: Tasks 2–3; `useSession()` (`src/frame/RequireSession.tsx`), `useMatch`/`useLocation` (react-router), `teamPath`/`rulePath` (`src/frame/paths.ts`).
 - Produces:
   - `storage.ts`: `CONVERSATION_KEY = "icecream.assistant.conversation.v1"`; `loadConversation(store, login, teamId): DisplayMessage[]` (`[]` unless both match; the source's validation of every message); `saveConversation(store, login, teamId, messages)` (empty removes the key); `clearConversation(store)`.
-  - `context.ts`: `pageContext(pathname: string, grafanaUrl: string): { team: string; rule_url?: string; folder_url?: string; chip?: { kind: "rule" | "folder"; uid: string } } | null` (null outside `/teams/:t/*`), per D4.
   - `Assistant.tsx`: the entry button (D2), the portal, `--assistant-top` placement (D3), focus moves to the composer on open and back to the entry on close, Escape closes, `hidden` when closed (closed on every page load). Clears storage on unmount (D5).
   - `Panel.tsx` props: `{ lang: UiLang; onLang(l: UiLang): void; onClose(): void; teamId: string; login: string; pathname: string }`.
 - Header (the mock): title, the EN / עב segmented control (`role="group"`, `aria-pressed`), **Clear chat** (the source's labelled button), close icon button (`aria-label` "Close the assistant"). Log: `role="log"`; an `aria-live="polite"` region gets `answerAnnouncement(reply)` per answer (the source's). Composer: the source's textarea, Enter sends, Shift+Enter breaks a line, the length check, Send; the hint and disclaimer lines. Empty state: the source's title and body, and starters per context: a rule (Is this alert good? / **Migrate this rule**), a folder (the source's two), none (the source's four general ones).
 
 - [ ] **Step 1: Write the failing tests**
 
-```ts
-// context.test.ts
-test.each([
-  ["/teams/checkout/rules/r-kafka", { team: "checkout", rule_url: `${G}/alerting/grafana/r-kafka/view`, chip: { kind: "rule", uid: "r-kafka" } }],
-  ["/teams/checkout/migrate/rule/r-kafka", { team: "checkout", rule_url: `${G}/alerting/grafana/r-kafka/view`, chip: { kind: "rule", uid: "r-kafka" } }],
-  ["/teams/checkout/folders/kafka-brokers", { team: "checkout", folder_url: `${G}/dashboards/f/kafka-brokers/`, chip: { kind: "folder", uid: "kafka-brokers" } }],
-  ["/teams/checkout/overview", { team: "checkout" }],
-  ["/teams", null],
-])("%s", (path, expected) => expect(pageContext(path, G)).toEqual(expected));
-```
 ```ts
 // storage.test.ts, besides the ported validation cases
 test("a conversation is restored only for its person and team", () => {
@@ -315,10 +315,10 @@ test("the panel's language and direction stay inside it", async () => {
   expect(document.documentElement.lang).toBe("en");
   expect(document.documentElement.dir).toBe("");
 });
-test("the chat sends the page's rule and team", async () => {
-  await ask("Migrate this rule to v2.");
-  expect(chatSpy).toHaveBeenCalledWith([{ role: "user", content: "Migrate this rule to v2." }],
-    { team: "checkout", rule_url: `${G}/alerting/grafana/r-kafka/view` });
+test("the chat sends the team", async () => {  // Task 5 adds the items
+  renderAssistant({ at: "/teams/checkout/overview" });
+  await ask("What makes a good alert?");
+  expect(chatSpy).toHaveBeenCalledWith([{ role: "user", content: "What makes a good alert?" }], { team: "checkout" });
 });
 test("a reply after a team switch is dropped", async () => {  // Review Focus
   const answer = deferred<Reply>();
@@ -362,7 +362,7 @@ test("sign out leaves no conversation", async ({ page }) => {  // Review Focus
 
 - [ ] **Step 2: Run to verify they fail** — `npx vitest run src/assistant && npm run e2e -- e2e/assistant-on.spec.ts` → FAIL.
 
-- [ ] **Step 3: Implement the panel to match the mock (states 1, 2 and 4)**
+- [ ] **Step 3: Implement the panel to match the mock (states 1, 2 and 4, without the tray)**
 
 React's StrictMode runs the unmount cleanup once on mount in dev: the save effect also runs on mount, so it writes the conversation back. `assistant.css` holds every assistant style, scoped under `#assistant-panel` and `.assistant-entry`, on Icecream's tokens (`src/styles/tokens.css`), with logical properties (`margin-inline-start`, `text-align: start`, `border-inline-start`) so Hebrew mirrors without a second stylesheet; D3's docking rules; user messages at the end edge on `--bay`; steps in a `<details>`; `prefers-reduced-motion`. The entry button copies the top bar's `.who button` look.
 
@@ -380,7 +380,106 @@ git commit -m "Dock the assistant's chat beside the page, in English or Hebrew, 
 
 ---
 
-### Task 5: The cards: migrate (create, refresh, open the v2 rule), suggestions and checklists
+### Task 5: Context: the tray, the "+ Context" picker and the chips on sent messages
+
+**Files:**
+- Create (moved from the source, then changed per D4, D4a, D10, D11): `src/assistant/contextItems.ts`, `src/assistant/ContextChips.tsx`
+- Modify: `src/assistant/Panel.tsx` (the tray in the composer; `context.items` on send; the tray keyed by team), `src/assistant/Messages.tsx` (`SentChips` above a user message), `src/assistant/chatState.ts` and `src/assistant/storage.ts` (a user message keeps `context?: ContextChip[]`, the source's `isChip` with kinds `rule | folder` only), `src/assistant/i18n.ts` (the source's context and picker texts, unchanged), `src/assistant/assistant.css`
+- Test: `src/assistant/contextItems.test.ts`, `src/assistant/ContextChips.test.tsx` (ported, minus the operator, `missing`, `pageOptions` and `answerRuleUid` cases), `src/assistant/Panel.test.tsx`, `e2e/assistant-on.spec.ts`
+
+**Interfaces:**
+- Consumes: `contextSearch`, `ContextItem`, `ContextSearchResult` (Task 3); `status().grafanaUrl` (Task 3); the Panel (Task 4).
+- Produces in `contextItems.ts` (the source's, with these changes): `MAX_CONTEXT_ITEMS = 8`; `ContextKind = "rule" | "folder"`; `ContextChip = { kind: ContextKind; uid: string; title: string; url?: string; v2?: boolean }` (no `missing`); `ruleLink`, `folderLink`, `parseGrafanaLink`, `chipKey`, `visibleChips`, `pruneRemoved`, `canAddMore`, `addChip`, `unsentKeys`, `requestItems`, `filterOptions`, `searchSections` unchanged; new `pageChip(pathname: string, grafanaUrl: string): ContextChip | null` (D4; title = uid until the lookup answers); `pageChips`, `pageOptions`, `chipStatusText`, `missingCount`, `answerRuleUid` are not moved.
+- `ContextChips.tsx`: `ContextChipView`, `SentChips`, `ContextPicker` (props as the source's, `options` being the removed page chip, `search` = `contextSearch`), `ContextTray`; the source's search box is `role="combobox"` with `aria-expanded`, `aria-controls` → `role="listbox"`, `aria-autocomplete="list"`, `aria-activedescendant`; options `role="option"` with `aria-selected`, `aria-disabled` for one already in the tray; ArrowUp/ArrowDown move, Enter adds, Escape closes and returns focus to **+ Context**; `SEARCH_DEBOUNCE_MS = 250`; the query is cut at 100 characters (EA-2's `MAX_SEARCH_CHARS`).
+- The tray state `{ removed: string[]; added: ContextChip[] }` lives in the Panel, keyed by `teamId` (a new team starts empty); it is never written to storage.
+
+- [ ] **Step 1: Port the source tests, then add**
+
+```tsx
+test("the page's rule is pre-added, first, and removable", async () => {
+  renderAssistant({ at: "/teams/checkout/rules/r-kafka" });
+  await open();
+  const tray = screen.getByRole("group", { name: "Context for your message" });
+  expect(within(tray).getAllByText(/./, { selector: "bdi" }).map((b) => b.textContent)).toEqual(["Kafka broker consumer lag"]);  // title from context-search q=r-kafka
+  await ask("Migrate this rule to v2.");
+  expect(chatSpy.mock.calls[0][1]).toEqual({ team: "checkout", items: [{ kind: "rule", url: `${G}/alerting/grafana/r-kafka/view` }] });
+  await user.click(within(tray).getByRole("button", { name: "Remove Kafka broker consumer lag" }));
+  await ask("And in general?");
+  expect(chatSpy.mock.calls[1][1]).toEqual({ team: "checkout" });
+});
+test("an added folder goes after the page's rule", async () => {
+  await addFromPicker("kafka", "Kafka / Consumers");
+  await ask("Compare them");
+  expect(chatSpy.mock.calls[0][1].items).toEqual([
+    { kind: "rule", url: `${G}/alerting/grafana/r-kafka/view` }, { kind: "folder", url: `${G}/dashboards/f/kafka-consumers/` }]);
+});
+test("picker by keyboard: combobox and listbox", async () => {
+  await user.click(screen.getByRole("button", { name: "Context" }));
+  const box = screen.getByRole("combobox", { name: "Search rules and folders…" });
+  expect(box).toHaveFocus();
+  await user.type(box, "kafka");
+  await waitForSearch();
+  expect(box).toHaveAttribute("aria-controls", screen.getByRole("listbox").id);
+  await user.keyboard("{ArrowDown}");  // skips the option already in the tray (aria-disabled)
+  const active = document.getElementById(box.getAttribute("aria-activedescendant")!)!;
+  expect(active).toHaveAttribute("aria-selected", "true");
+  expect(active).not.toHaveAttribute("aria-disabled");
+  await user.keyboard("{Enter}");
+  expect(trayTitles()).toContain(active.querySelector("bdi")!.textContent);
+  await user.click(screen.getByRole("button", { name: "Context" }));
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("button", { name: "Context" })).toHaveFocus();
+});
+test("a hidden folder never appears", async () => {  // Review Focus: the backend left it out (no View)
+  searchSpy.mockResolvedValue({ rules: [], folders: [{ uid: "kafka-consumers", title: "Kafka / Consumers", url: "…" }] });
+  await typeInPicker("kafka");
+  expect(optionTitles()).toEqual(["Kafka / Consumers", "Grafana rule or folder link…"]);
+  searchSpy.mockResolvedValue({ rules: [], folders: [] });
+  await typeInPicker("kafka-pay");
+  expect(optionTitles()).toEqual(["Grafana rule or folder link…"]);  // nothing kept from the earlier answer
+});
+test("a search answer after a team switch is dropped", async () => {  // Review Focus
+  const answer = deferred<ContextSearchResult>();
+  searchSpy.mockReturnValue(answer.promise);
+  await typeInPicker("kafka");
+  navigateTo("/teams/data/overview");
+  answer.resolve(RESULT);
+  await settle();
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(trayTitles()).toEqual([]);
+});
+test("a link off the configured Grafana is refused with the source's words", async () => { /* pickerLinkError */ });
+test("past 8 items the rest is shown as not sent", () => { /* the ported unsentKeys case */ });
+test("a sent message keeps its chips after a reload", async () => { /* SentChips from storage */ });
+```
+```ts
+// e2e/assistant-on.spec.ts
+test("in Hebrew the tray mirrors and a Latin title keeps its order", async ({ page }) => {
+  await openOn(page, "/teams/checkout/rules/settlement");
+  await page.getByRole("button", { name: "עב" }).click();
+  const chip = page.locator("#assistant-panel .chip", { hasText: "Settlement queue backlog" });  // the fixture's title
+  const title = chip.locator("bdi");
+  await expect(title).toHaveText("Settlement queue backlog");
+  const remove = (await chip.getByRole("button").boundingBox())!;
+  expect(remove.x).toBeLessThan((await title.boundingBox())!.x);  // the × is at the inline end: left in RTL
+  const add = (await page.getByRole("button", { name: "הקשר" }).boundingBox())!;
+  expect(add.x).toBeGreaterThan((await chip.boundingBox())!.x);  // + Context starts the tray on the right
+});
+```
+
+- [ ] **Step 2: Run to verify they fail** — `npx vitest run src/assistant && npm run e2e -- e2e/assistant-on.spec.ts` → FAIL.
+- [ ] **Step 3: Move the files and wire the tray to match the mock (states 2, 2b, 4 and 4b).** Keep the source's validation and its "results of an older query are not shown for a newer one" check.
+- [ ] **Step 4: Run to verify they pass, then everything** — `npm run typecheck && npm test && npm run e2e` → PASS.
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/assistant e2e/assistant-on.spec.ts e2e/fixtures.ts
+git commit -m "Move the assistant's context tray and + Context picker, searching only what the person may open"
+```
+
+---
+
+### Task 6: The cards: migrate (create, refresh, open the v2 rule), suggestions and checklists
 
 **Files:**
 - Create: `src/assistant/MigrationCard.tsx` (from the source, changed as below), `src/assistant/SuggestionCards.tsx` and `suggestionBlock.ts` (from the source, Copy only), `src/assistant/ChecklistCard.tsx` (from the source)
@@ -469,19 +568,19 @@ git commit -m "Create the v2 copy from the assistant's card, refresh icecream an
 
 ---
 
-### Task 6: Keyboard, focus, axe and widths
+### Task 7: Keyboard, focus, axe and widths
 
 **Files:**
 - Modify: `e2e/assistant-on.spec.ts`; `src/assistant/*` only where a check below fails
 - Test: `e2e/assistant-on.spec.ts`
 
 **Interfaces:**
-- Consumes: Tasks 1–5, the mocked fixtures of `e2e/fixtures.ts` and of the tab, rule-page and migrate-rule specs (`openOn` reuses them), `AxeBuilder` as `e2e/actions.spec.ts` uses it (serious and critical violations fail).
+- Consumes: Tasks 1–6, the mocked fixtures of `e2e/fixtures.ts` and of the tab, rule-page and migrate-rule specs (`openOn` reuses them), `AxeBuilder` as `e2e/actions.spec.ts` uses it (serious and critical violations fail).
 
 - [ ] **Step 1: Write the checks**
 
 ```ts
-for (const [state, setUp] of [["English with a card", cardEn], ["Hebrew with a card", cardHe], ["after Create", created], ["an error with Retry", failed]] as const)
+for (const [state, setUp] of [["English with a card", cardEn], ["Hebrew with a card", cardHe], ["the picker open with results", pickerOpen], ["the picker open in Hebrew", pickerOpenHe], ["after Create", created], ["an error with Retry", failed]] as const)
   test(`axe at 1280 px: ${state}`, async ({ page }) => {
     await setUp(page);
     const { violations } = await new AxeBuilder({ page }).analyze();
@@ -497,13 +596,16 @@ for (const width of [1024, 1280])
       const left = (await page.locator("#assistant-panel").boundingBox())!.x;
       for (const b of await page.locator("#main").getByRole("button").all())
         if (await b.isVisible()) expect((await b.boundingBox())!.x + (await b.boundingBox())!.width).toBeLessThanOrEqual(left);
+      await page.getByRole("button", { name: "Context" }).click();  // the picker opens inside the panel, nothing of it off screen
+      const picker = (await page.getByRole("dialog", { name: "Add context" }).boundingBox())!;
+      expect(picker.x >= left && picker.x + picker.width <= width && picker.y >= 0).toBe(true);
       const bar = (await page.locator(".topbar").boundingBox())!;
       expect((await page.locator("#assistant-panel").boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1);
     });
 
 test("keyboard reaches every control of the panel in order, focus is always visible", async ({ page }) => {
-  // From Assistant: EN, עב, Clear chat, Close, the context chip's remove, the steps, Copy answer, Create v2 rule, Not now,
-  // the composer, Send. Each focused element has a non-"none" outline.
+  // From Assistant: EN, עב, Clear chat, Close, the steps, Copy answer, Create v2 rule, Not now,
+  // + Context, each chip's remove, the composer, Send. Each focused element has a non-"none" outline.
 });
 test("Hebrew stays inside the panel", async ({ page }) => {
   // עב pressed: aside lang he dir rtl; html lang en; getComputedStyle(#main).direction "ltr"; the top bar's texts unchanged;
@@ -523,14 +625,14 @@ git commit -m "Prove the assistant's panel by keyboard, axe and at laptop widths
 
 ---
 
-### Task 7: End to end on the local stack: migrate a v1 rule from the panel with a real model
+### Task 8: End to end on the local stack: migrate a v1 rule from the panel with a real model
 
 **Files:**
 - Modify: `e2e-live/helpers.ts` (`startOwnSite(grafanaUrl, opts?: { dist?: string; backendDir?: string; env?: Record<string, string> })`: `dist` defaults to `"dist"`, passed to `vite preview --outDir`; `env` is added to the backend's environment only)
 - Create: `e2e-live/assistant.spec.ts`, `e2e-live/live_db.py` (`week <backend dir> <team id>` inserts one `icecream_weeks` row for a `T7 live` team whose window holds now, copying the other columns from the newest sample week; `via <backend dir> <original uid>` prints the `created_via` of that rule's registry row; both refuse a non-local SQL host and any team not named `T7 live ...`, print no setting); `README.md` (the live assistant check: what it needs, what it writes, how it is undone)
 
 **Interfaces:**
-- Consumes: Tasks 1–6; `makeThrowaway`, `removeThrowaway`, `grafana`, `signIn`, `dropTeam`, `scan` (`e2e-live/helpers.ts`); EA-2's backend.
+- Consumes: Tasks 1–7; `makeThrowaway`, `removeThrowaway`, `grafana`, `signIn`, `dropTeam`, `scan` (`e2e-live/helpers.ts`); EA-2's backend.
 - Settings of the run (none committed):
   - `ICECREAM_BACKEND_DIR`: a backend checkout with EA-2 (`worktrees/icecream-backend-assistant` until EA-2 is on `main`).
   - The key: `ICECREAM_LLM_KEY_FILE`, default `/Users/yarin/GitProjects/alerts-bi-namespace/anthropic-key.env`; the test reads its `KEY=` line with `readFileSync` and passes it only as the backend's `LLM_API_KEY`. Never printed, logged, put in a trace or a report; the test is skipped with "No model key file" when the file is missing.
@@ -543,7 +645,7 @@ git commit -m "Prove the assistant's panel by keyboard, axe and at laptop widths
 ```ts
 // e2e-live/assistant.spec.ts (serial; beforeAll: makeThrowaway, startOwnSite, sign in through the API,
 // POST /api/teams {name: "T7 live assistant <id>", v1_operators: ["t7.live"], v2_operators: [<the first v2 policy the
-// backend's policy list offers>], folders: [made.folderUrl]}, then `live_db.py week`. afterAll, whatever happened: close the page, stop
+// backend's policy list offers>], folders: [made.folderUrl]}, then `live_db.py week` (D12). afterAll, whatever happened: close the page, stop
 // the site and backend, removeThrowaway(made) (the copy goes with the folder), dropTeam(teamId) (its week and registry rows go with it).
 
 test("ask the assistant to migrate a v1 rule and confirm its card", async () => {
@@ -603,6 +705,10 @@ git commit -m "Check the assistant's migration end to end on the local stack wit
 
 ## Texts to approve
 
+**Approved by Yarin, 2026-12-03:** the 15 texts in the table below.
+
+**Added after approval — to approve:** none. The context tray and "+ Context" picker (Task 5) use only texts moved unchanged from the source `i18n.ts` (`contextAdd`, `contextAddTitle`, `contextTray`, `contextRemove`, `contextFolder`, `contextSent`, `pickerLabel`, `pickerSearch`, `pickerFromPage`, `pickerMore`, `pickerLink*`, `pickerFull`, `contextOverLimit`, `contextUnsentTitle`, `pickerRules`, `pickerFolders`, `pickerSearching`, `pickerNoResults`, `pickerSearchFailed`, `pickerAdded`), in English and Hebrew. A new text found while building goes here first.
+
 New person-facing texts of the panel (the mock shows them). Every other text moves unchanged from the source `i18n.ts`, or is Icecream's own ("Carried over", "Open the v2 rule", "Notification policy"). Sample answers in the mock are illustrative model output, not texts.
 
 | Where | English | Hebrew |
@@ -631,17 +737,19 @@ New person-facing texts of the panel (the mock shows them). Every other text mov
 - A screen-reader pass (VoiceOver and NVDA) in English and Hebrew, including the live region and the card's reading order; this plan has only axe, keyboard and focus checks.
 - The tab order: the panel is portaled to the end of `<body>`, so from the page it comes after `#main`; EA-4 decides if a "skip to the assistant" link is needed.
 - `assistant_cards_applied` stays at zero: Apply was not moved (D7). EA-4 or the metrics owner decides whether to drop the counter or count card creates.
-- The model key file and process env on the local machine (Task 7) are local-only; production Secret handling stays with EA-2's deploy note.
-- Per-person rate limiting beyond EA-2's concurrency semaphore.
+- The model key file and process env on the local machine (Task 8) are local-only; production Secret handling stays with EA-2's deploy note.
+- Per-person rate limiting beyond EA-2's concurrency semaphore, context search included (one search per 250 ms pause while typing).
+- A pasted Grafana link to a rule or folder the person can't open is still added as a chip (the panel can't know); the backend's reads then answer as for a missing rule. EA-4 checks the answer gives nothing away.
 
-## Carries to EA-2 (check before Task 5)
+## Carries to EA-2 (check before Tasks 5 and 6)
 
 - The card's `evidence` is keyed by field name with the source's `EvidenceRef` shape (EA-2 Task 6 lists the key, not its shape). If it differs, Task 2's `types.ts` follows EA-2.
 - `GET /api/assistant/status` keeps `{enabled, grafana_url, dry_run}` (used once per page load, on first open).
+- `ChatContext` keeps `items` (1–8 `{kind, url}`) exclusive with `rule_url`/`folder_url`, plus `team`, and binds the cards to the first item; `context-search` keeps its `{rules, folders}` answer and its exact-uid match (D4, D4a). Both are in lane/assistant today; no change asked.
 
 ## Self-review
 
-- **Spec coverage.** Boundary, frontend (separate lazy chunk, one mount point, off = never requested, frame unchanged): Task 1 and D1–D2. Language (English and Hebrew, RTL inside the panel only): Tasks 2, 4 and 6. Who the assistant acts as (session, no second sign-in, card through migrate, original kept): Tasks 3 and 5, Global Constraints. EA-3 row (mount point, lazy panel restyled to DESIGN.md, RTL): Tasks 1, 4, 5 and the mock. EA-4 row: listed hand-offs plus the axe and keyboard checks it builds on (Task 6). Anti-goals: the boundary test and the off build checks (Task 1). Yarin's end-to-end ask: Task 7, with Task 5's mocked variant for CI.
-- **Tenancy.** The panel reads only `/api/assistant/*` answers; no team data is cached: the conversation is bound to login and team and removed on sign-out, 401 and team switch (D5, Task 4).
-- **Type consistency.** `Card`, `Reply`, `Created`, `ChatState.teamId`, `pageContext`, `createFromCard`, `loadConversation(store, login, teamId)`, `CONVERSATION_KEY`, `badgeFor` and `__ASSISTANT__` are named the same in every task.
+- **Spec coverage.** Boundary, frontend (separate lazy chunk, one mount point, off = never requested, frame unchanged): Task 1 and D1–D2. Language (English and Hebrew, RTL inside the panel only): Tasks 2, 4, 5 and 7. Who the assistant acts as (session, no second sign-in, card through migrate, original kept): Tasks 3 and 6, Global Constraints. EA-3 row (mount point, lazy panel restyled to DESIGN.md, RTL): Tasks 1, 4, 5, 6 and the mock. EA-4 row: listed hand-offs plus the axe and keyboard checks it builds on (Task 7). Anti-goals: the boundary test and the off build checks (Task 1). Yarin's end-to-end ask: Task 8, with Task 6's mocked variant for CI. The "+ Context" picker (Yarin, 2026-12-03): Task 5.
+- **Tenancy.** The panel reads only `/api/assistant/*` answers; no team data is cached: the conversation is bound to login and team and removed on sign-out, 401 and team switch (D5, Task 4); the tray and search answers live in memory, keyed by team, and the picker lists only the backend's newest answer (D10, Task 5).
+- **Type consistency.** `Card`, `Reply`, `Created`, `ChatState.teamId`, `ContextChip`, `ContextItem`, `ContextSearchResult`, `pageChip`, `requestItems`, `contextSearch`, `createFromCard`, `loadConversation(store, login, teamId)`, `CONVERSATION_KEY`, `badgeFor` and `__ASSISTANT__` are named the same in every task.
 - **Proportion.** Signatures, decisions, test names and assertions; no component bodies. The views are specified by the mock.
