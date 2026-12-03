@@ -524,7 +524,8 @@ def test_a_viewer_who_cannot_be_checked_sees_no_rows(
     response = read(sign_in("Viewer"), checkout)
     assert response.status_code == 200
     assert rules_of(response) == {}
-    assert response.json()["omitted_folders"] == 3  # db, api and shared hold rules
+    # db, api and shared hold rules; the empty folder shows a UID too, and the note explains it.
+    assert response.json()["omitted_folders"] == 4
     for title in (*FOLDER_TITLES.values(), "Postgres disk", "Node memory"):
         assert title not in response.text
 
@@ -644,3 +645,68 @@ def test_a_gone_original_with_a_live_copy_is_listed_and_a_deleted_rule_is_not(
     assert rows["kept"]["folder"]["uid"] == API  # the registry's
     assert response.json()["counts"] == {"migrated": 1, "v2": 1}
     assert response.json()["rule_count"] == 1
+
+
+def test_a_plain_clone_of_a_rule_from_a_hidden_folder_tells_a_viewer_nothing_of_it(
+    sign_in: Callable[[str], TestClient],
+    mock: respx.MockRouter,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+) -> None:
+    """`secret` was in SHARED (the viewer can't View it), cloned into API (they can), then deleted.
+    A plain clone's `folder_uid` is the copy's, so it is no clue to where the original was."""
+    team_id = make_team(pool, "Icecream IT Clone", API)
+    grafana.serve([v2("copy-v2", "Copy v2", API)])
+    SqlRegistry(pool, FakeClock()).record_migration(
+        original_uid=f"{PREFIX}secret",
+        original_title="Secret payroll alert",
+        created_uid=f"{PREFIX}copy-v2",
+        created_title="Copy v2",
+        folder_uid=API,
+        deleted_original=False,
+        created_via="clone",
+        migrated_by="alice",
+        team_id=team_id,
+    )
+    publish(pool, team_id, "clone-w", WEEK_2, alert("secret", Bit.HEARTBEAT))
+    mock_permissions(mock, [grant("View", builtInRole="Viewer")], API)
+    mock_permissions(mock, [], SHARED)
+
+    response = read(sign_in("Viewer"), team_id)
+
+    assert response.status_code == 200
+    rows = rules_of(response)
+    assert set(rows) == {"copy-v2"}  # `secret` is in no section, API's included
+    assert rows["copy-v2"]["copy_of"] is None
+    assert "Secret payroll alert" not in response.text
+    # Its numbers stay and the page says a row was left out.
+    assert response.json()["counts"] == {"migrated": 1, "v2": 1}
+    assert response.json()["omitted_folders"] == 1
+
+
+def test_a_gone_rule_with_no_known_folder_is_left_out_and_counted_for_anyone(
+    client: TestClient, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    """A row of the old tool has no folder and no team: nobody can be shown to have View on it."""
+    team_id = make_team(pool, "Icecream IT Old", API)
+    grafana.serve([v2("kept-v2", "Kept v2", API)])
+    SqlRegistry(pool, FakeClock()).record_migration(
+        original_uid=f"{PREFIX}kept",
+        original_title="Kept rule",
+        created_uid=f"{PREFIX}kept-v2",
+        created_title="Kept v2",
+        folder_uid=None,
+        deleted_original=True,
+        created_via="clone-and-delete",
+        migrated_by="alice",
+    )
+    publish(pool, team_id, "old-w", WEEK_2, alert("kept", Bit.HEARTBEAT))
+
+    response = read(client, team_id)  # even an org Admin
+
+    rows = rules_of(response)
+    assert set(rows) == {"kept-v2"}
+    assert rows["kept-v2"]["copy_of"] is None
+    assert "Kept rule" not in response.text
+    assert response.json()["counts"] == {"migrated": 1, "v2": 1}
+    assert response.json()["omitted_folders"] == 1

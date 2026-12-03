@@ -80,9 +80,7 @@ class WeeklyReader:
             )
         return [_week(row) for row in rows]
 
-    def week(self, team_id: str, key: date | None) -> Week | None:
-        """The week with this key, or the latest for None (None when the team has no week).
-        A key no week has raises `WeekNotFound`."""
+    def _find(self, team_id: str, key: date | None) -> Week | None:
         with self._db() as db:
             row = db.query_one(
                 """SELECT TOP 1 run_id, window_start, window_end FROM icecream_weeks
@@ -91,11 +89,18 @@ class WeeklyReader:
                    ORDER BY window_end DESC, window_start DESC""",
                 {"team_id": team_id, "key": None if key is None else key.isoformat()},
             )
-        if row is None:
-            if key is not None:
-                raise WeekNotFound
-            return None
-        return _week(row)
+        return None if row is None else _week(row)
+
+    def _keyed(self, team_id: str, key: date) -> Week:
+        found = self._find(team_id, key)
+        if found is None:
+            raise WeekNotFound
+        return found
+
+    def week(self, team_id: str, key: date | None) -> Week | None:
+        """The week with this key, or the latest for None (None when the team has no week).
+        A key no week has raises `WeekNotFound`."""
+        return self._find(team_id, None) if key is None else self._keyed(team_id, key)
 
     def rule_groups(self, run_id: str, app: str | None = None) -> list[RuleGroup]:
         """One read, grouped in SQL (NF-3): never a row for each alert."""
@@ -130,7 +135,7 @@ class WeeklyReader:
         """The groups of the latest week, which decide today's states (RS-6), and of the week
         chosen by `key`, whose numbers a screen shows. A team with no week has no groups; a key no
         week has raises `WeekNotFound`."""
-        latest = self.week(team_id, None)
+        latest = self._find(team_id, None)
         if latest is None:
             if key is not None:
                 raise WeekNotFound
@@ -138,7 +143,4 @@ class WeeklyReader:
         latest_groups = self.rule_groups(latest.run_id)
         if key is None or key == latest.key:
             return latest_groups, latest_groups
-        chosen = self.week(team_id, key)
-        if chosen is None:  # not reached: `week` raises for a key no week has
-            raise WeekNotFound
-        return latest_groups, self.rule_groups(chosen.run_id)
+        return latest_groups, self.rule_groups(self._keyed(team_id, key).run_id)

@@ -53,6 +53,7 @@ FOLDER_TITLES = {
     "shared-infra": "Shared / Infrastructure",
     "pay-core": "Payments / Core",
 }
+MAY = dict.fromkeys(FOLDER_TITLES, True)  # the caller may View every folder
 EXPECTED = {
     "disk": "delete_first",
     "restarts": "fix_noise_first",
@@ -127,6 +128,12 @@ CHECKOUT_ROWS = [
         for i, key in enumerate(["q4", "q8", "q13"])
     ),
 ]
+
+
+def clone_and_delete_rows() -> list[MigrationRow]:
+    """The mock's rows, with the record of `err` a clone-and-delete (it holds the original's folder)."""
+    first = dataclasses.replace(CHECKOUT_ROWS[0], created_via="clone-and-delete")
+    return [first, *CHECKOUT_ROWS[1:]]
 
 
 def groups(*, only: tuple[str, ...] | None = None) -> list[RuleGroup]:
@@ -206,7 +213,7 @@ def test_a_new_rule_made_here_is_outside_before_it_fires() -> None:
     assert without.facts("new-v2") is None  # not recorded with this team, not in its folders
     (view,) = (v for v in rules.views() if v.uid == "new-v2")
     assert (view.in_team_folder, view.folder_uid, view.state) == (False, "pay-core", "v2")
-    assert rules.row("new-v2", []).new is True
+    assert rules.row("new-v2", [], may_view=MAY).new is True
     # The registry read the route makes asks for it, too.
     assert "new-v2" in team_uids(team(*TEAM_FOLDERS), snap, groups(), ["new-v2"])
 
@@ -232,12 +239,12 @@ def test_with_the_snapshot_stale_a_missing_rule_is_not_called_deleted() -> None:
 def test_a_deleted_original_with_a_live_copy_is_migrated_and_listed() -> None:
     gone = RULES["err"].uid
     snap = snapshot(without=(gone,))
-    rules = build(snap)
+    rules = build(snap, rows=clone_and_delete_rows())
     (view,) = (v for v in rules.views() if v.uid == gone)
     assert (view.rule, view.state, shown_rule(view.facts)) == (None, "migrated", True)
-    # The registry's folder, as the live rule is gone (ruling 4).
+    # The registry's folder, as the live rule is gone and the record says it was the original's.
     assert view.folder_uid == "ckt-api" and view.in_team_folder
-    row = rules.row(gone, groups())
+    row = rules.row(gone, groups(), may_view=MAY)
     assert (row.title, row.state, row.alerts) == (f"{gone} (registry)", "migrated", 1)
     assert row.migrated is not None and row.migrated.copy_uid == RULES["err-v2"].uid
 
@@ -250,9 +257,35 @@ def test_a_deleted_original_with_its_copy_gone_too_is_deleted() -> None:
 
 def test_a_gone_rule_without_a_known_folder_has_none() -> None:
     gone = RULES["err"].uid
-    rows = [record(1, gone, RULES["err-v2"].uid, folder_uid=None)]
+    # An old-tool row: no folder at all.
+    rows = [
+        record(
+            1,
+            gone,
+            RULES["err-v2"].uid,
+            folder_uid=None,
+            created_via="clone-and-delete",
+            source="old tool",
+            team_id=None,
+        )
+    ]
     rules = build(snapshot(without=(gone,)), rows=rows)
-    assert rules.row(gone, groups()).folder is None
+    row = rules.row(gone, groups(), may_view=MAY)
+    assert row.folder is None
+    (view,) = (v for v in rules.views() if v.uid == gone)
+    assert (view.folder_uid, view.in_team_folder) == (None, False)
+
+
+@pytest.mark.parametrize(
+    ("via", "known"),
+    [("clone-and-delete", True), ("seed", True), ("clone", False), ("create", False), ("x", False)],
+)
+def test_only_some_records_say_where_the_original_was(via: str, known: bool) -> None:
+    """`folder_uid` is the original's for a clone-and-delete and a seed, the copy's otherwise."""
+    gone = RULES["err"].uid
+    rows = [record(1, gone, RULES["err-v2"].uid, folder_uid="ckt-api", created_via=via)]
+    (view,) = (v for v in build(snapshot(without=(gone,)), rows=rows).views() if v.uid == gone)
+    assert view.folder_uid == ("ckt-api" if known else None)
 
 
 def test_an_alert_without_a_rule_makes_no_rule() -> None:
@@ -273,10 +306,11 @@ def test_a_row_counts_the_given_week_and_keeps_todays_state() -> None:
     rules = build()
     uid = RULES["disk"].uid
     older = [RuleGroup(uid, "v1", 0, True, 4, 8, 100)]
-    row = rules.row(uid, [*older, *groups(only=("lat",))])  # other rules' groups are ignored
+    # Other rules' groups are ignored.
+    row = rules.row(uid, [*older, *groups(only=("lat",))], may_view=MAY)
     assert (row.alerts, row.problems, row.checked) == (4, [], True)
     assert row.state == "delete_first"  # today's, whatever the week shows
-    current = rules.row(uid, groups())
+    current = rules.row(uid, groups(), may_view=MAY)
     assert (current.alerts, current.problems, current.checked) == (
         3,
         ["heartbeat", "hidden_in_panel", "stuck"],
@@ -291,16 +325,16 @@ def test_a_row_counts_the_given_week_and_keeps_todays_state() -> None:
 def test_elsewhere_counts_the_alerts_in_other_lanes() -> None:
     rules = build()
     # `disk` has alerts c1, c2 (Delete first) and c8 (Ready to migrate); c1 also Stuck.
-    assert rules.row(RULES["disk"].uid, groups()).elsewhere == {"ready_to_migrate": 1}
-    assert rules.row(RULES["lat"].uid, groups()).elsewhere == {}
+    assert rules.row(RULES["disk"].uid, groups(), may_view=MAY).elsewhere == {"ready_to_migrate": 1}
+    assert rules.row(RULES["lat"].uid, groups(), may_view=MAY).elsewhere == {}
 
 
 def test_copy_of_and_migrated_and_titles_never_blank() -> None:
     rules = build()
-    copy = rules.row(RULES["err-v2"].uid, [])
+    copy = rules.row(RULES["err-v2"].uid, [], may_view=MAY)
     assert copy.copy_of is not None
     assert (copy.copy_of.uid, copy.copy_of.title) == (RULES["err"].uid, "Payment error rate")
-    original = rules.row(RULES["err"].uid, [])
+    original = rules.row(RULES["err"].uid, [], may_view=MAY)
     assert original.migrated is not None
     assert original.migrated.copy_title == "Payment error rate-v2"  # the live rule's title
     assert original.migrated.migrated_at == datetime(2026, 11, 12, 9, 30, tzinfo=UTC)
@@ -308,25 +342,37 @@ def test_copy_of_and_migrated_and_titles_never_blank() -> None:
     # The live copy gone from the snapshot's titles: the registry's, then the uid.
     blank = record(1, RULES["err"].uid, RULES["err-v2"].uid, created_title=None)
     assert blank.created_title is None
-    only = build(rows=[blank]).row(RULES["err"].uid, [])
+    only = build(rows=[blank]).row(RULES["err"].uid, [], may_view=MAY)
     assert only.migrated is not None and only.migrated.copy_title == "Payment error rate-v2"
     snap = snapshot()
     snap.rules[RULES["err-v2"].uid] = live_rule(RULES["err-v2"].uid, "", "ckt-api", "v2")
     assert (
-        build(snap, rows=[blank]).row(RULES["err"].uid, []).migrated.copy_title
-        == RULES[  # type: ignore[union-attr]
-            "err-v2"
-        ].uid
+        build(snap, rows=[blank]).row(RULES["err"].uid, [], may_view=MAY).migrated.copy_title
+        == RULES["err-v2"].uid  # type: ignore[union-attr]
     )
 
 
 def test_a_copy_of_a_rule_behind_a_hidden_folder_names_it_by_uid_only() -> None:
     rules = build()
     # The original of `err-v2` is in ckt-api; hide it: no "copy of <title>" and no copy title.
-    assert rules.row(RULES["err-v2"].uid, [], hidden={"ckt-api"}).copy_of is None
-    hidden_copy = rules.row(RULES["err"].uid, [], hidden={"ckt-api"})
+    assert rules.row(RULES["err-v2"].uid, [], may_view=MAY | {"ckt-api": False}).copy_of is None
+    hidden_copy = rules.row(RULES["err"].uid, [], may_view=MAY | {"ckt-api": False})
     assert hidden_copy.migrated is not None
     assert hidden_copy.migrated.copy_title == RULES["err-v2"].uid
+
+
+@pytest.mark.parametrize(
+    "may_view", [{}, {"ckt-api": False}, {"ckt-api": None}], ids=["no answer", "no", "unknown"]
+)
+def test_only_a_yes_shows_a_title_or_a_copy_of(may_view: dict[str, Any]) -> None:
+    """An allow-list: a folder with no answer is as hidden as one that was refused."""
+    rules = build()
+    copy = rules.row(RULES["err-v2"].uid, [], may_view=may_view)
+    assert (copy.title, copy.copy_of) == (RULES["err-v2"].uid, None)
+    assert copy.folder is not None and copy.folder.title == "ckt-api"  # the UID, not the title
+    original = rules.row(RULES["err"].uid, [], may_view=may_view)
+    assert original.title == RULES["err"].uid
+    assert original.migrated is not None and original.migrated.copy_title == RULES["err-v2"].uid
 
 
 # The page.
@@ -458,8 +504,23 @@ def test_a_folder_that_cannot_be_viewed() -> None:
     assert "Checkout / API" in dump  # the viewable ones keep their titles
 
 
-def test_an_unviewable_folder_with_no_rules_is_not_counted_as_omitted() -> None:
-    assert page({"ckt-api": True}, week=[]).omitted_folders == 0
+def test_a_hidden_team_folder_with_no_rules_is_counted_as_omitted() -> None:
+    """Its section shows a UID: the access note has to say why."""
+    snap, empty = snapshot(), team("empty", "ckt-api")
+    rules = TeamRules.build(empty, snap, live_of(snap), [], [], grafana_url=GRAFANA)
+    seen = MAY | {"empty": True}
+
+    allowed = rules_page(empty, rules, [], snap, seen)
+    refused = rules_page(empty, rules, [], snap, seen | {"empty": False})
+    unasked = rules_page(empty, rules, [], snap, MAY)
+
+    assert allowed.omitted_folders == 0
+    assert (refused.omitted_folders, unasked.omitted_folders) == (1, 1)
+    section = next(s for s in refused.sections if s.folder and s.folder.uid == "empty")
+    assert section.rules == [] and section.folder is not None
+
+
+def test_a_hidden_folder_outside_the_team_with_no_listed_rule_is_not_counted() -> None:
     snap = snapshot(without=(RULES["nodemem"].uid,))
     result = page({"shared-infra": False}, snap=snap, rules=build(snap))
     assert result.omitted_folders == 0
@@ -482,10 +543,66 @@ def test_a_row_is_checked_when_every_group_was() -> None:
 def test_a_gone_rule_keeps_its_row_with_the_registry_title() -> None:
     gone = RULES["err"].uid
     snap = snapshot(without=(gone,))
-    result = page(snap=snap, rules=build(snap))
+    result = page(snap=snap, rules=build(snap, rows=clone_and_delete_rows()))
     rows = {r.uid: r for s in result.sections for r in s.rules}
     assert rows[gone].title == f"{gone} (registry)" and rows[gone].state == "migrated"
     assert result.counts["migrated"] == 4
+
+
+def test_a_plain_clone_leaks_nothing_of_an_original_from_a_hidden_folder() -> None:
+    """A was in a folder X the caller can't View; it was cloned (plain) into Y, which they can,
+    then A was deleted. The record's folder is Y, the copy's: it says nothing of where A was."""
+    gone = RULES["err"].uid
+    snap = snapshot(without=(gone,))
+    plain = [dataclasses.replace(CHECKOUT_ROWS[0], created_via="clone", folder_uid="ckt-api")]
+    result = page(snap=snap, rules=build(snap, rows=[*plain, *CHECKOUT_ROWS[1:]]))
+
+    api = next(s for s in result.sections if s.folder and s.folder.uid == "ckt-api")
+    assert gone not in {r.uid for s in result.sections for r in s.rules}  # not in Y's section
+    assert f"{gone} (registry)" not in result.model_dump_json()  # and its title nowhere
+    copy = next(r for r in api.rules if r.uid == RULES["err-v2"].uid)
+    assert copy.copy_of is None  # the copy does not name it either
+    # It is counted, and the page says some rows are left out.
+    assert result.counts["migrated"] == 4 and result.omitted_folders == 1
+
+
+def test_a_rule_with_no_known_folder_is_left_out_whoever_asks() -> None:
+    gone = RULES["err"].uid
+    snap = snapshot(without=(gone,))
+    old_tool = [
+        dataclasses.replace(
+            CHECKOUT_ROWS[0],
+            folder_uid=None,
+            created_via="clone-and-delete",
+            source="old tool",
+            team_id=None,
+        )
+    ]
+    result = page(snap=snap, rules=build(snap, rows=[*old_tool, *CHECKOUT_ROWS[1:]]))
+    assert gone not in {r.uid for s in result.sections for r in s.rules}
+    assert result.counts["migrated"] == 4 and result.omitted_folders == 1
+    # It has no folder, so it is outside; that section lists nothing here but is not hidden.
+    assert result.sections[0].folder is None
+    assert [r.uid for r in result.sections[0].rules] == [RULES["nodemem"].uid]
+
+
+def test_a_folder_with_no_answer_is_as_hidden_as_one_refused() -> None:
+    rules = build()
+    answers = dict.fromkeys(rules.folders, True)
+    refused = rules_page(
+        team(*TEAM_FOLDERS), rules, groups(), snapshot(), answers | {"ckt-db": False}
+    )
+    unasked = rules_page(
+        team(*TEAM_FOLDERS),
+        rules,
+        groups(),
+        snapshot(),
+        {k: v for k, v in answers.items() if k != "ckt-db"},
+    )
+    assert unasked == refused
+    db = next(s for s in unasked.sections if s.folder and s.folder.uid == "ckt-db")
+    assert db.rules == [] and db.folder is not None and db.folder.title == "ckt-db"
+    assert unasked.omitted_folders == 1
 
 
 def test_a_gone_v2_rule_whose_copy_lives_is_not_listed() -> None:
@@ -569,6 +686,33 @@ def test_the_route_leaves_out_what_the_caller_cannot_view(
     assert page["omitted_folders"] == 1
     assert RULES["disk"].uid not in {r["uid"] for s in page["sections"] for r in s["rules"]}
     assert "Checkout / Databases" not in response.text
+
+
+def test_the_route_works_out_the_teams_rules_once_from_a_set(
+    logged_in: TestClient,
+    route: tuple[Any, Any],
+    mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once for the registry read and the build, and `made_here` a set (one lookup a rule)."""
+    import icecream.routes.teams as routes
+    import icecream.rules as rules
+
+    for folder in FOLDER_TITLES:
+        mock_permissions(mock, VIEWABLE, folder)
+    seen: list[Any] = []
+    real = rules.team_uids
+
+    def counting(team_: Any, snap: Any, latest: Any, made_here: Any) -> list[str]:
+        seen.append(made_here)
+        return real(team_, snap, latest, made_here)
+
+    monkeypatch.setattr(rules, "team_uids", counting)
+    monkeypatch.setattr(routes, "team_uids", counting)
+
+    assert logged_in.get("/api/teams/checkout/rules").status_code == 200
+
+    assert len(seen) == 1 and isinstance(seen[0], (set, frozenset))
 
 
 def test_the_route_404s_an_unknown_team_or_week(

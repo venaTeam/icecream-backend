@@ -5,9 +5,11 @@ the registry's live migrations and the team's latest published week. It decides 
 the team's and their today's state, through `states.py`, so every screen reads the same state.
 `rules_page` is the Rules screen's answer, pure: the route gathers its inputs.
 
-A folder the caller can't View shows its UID, never its title, and its rules are left out of the
-rows (and a rule that is a copy of, or copied to, a rule behind such a folder shows that rule by
-its UID): `hidden` names those folders.
+Visibility is an allow-list (GR-2): a rule's row, its title, a `copy_of` and any title the
+registry holds are shown only when `may_view` says True for the rule's folder. A folder that is
+unknown (None), missing from `may_view` or answered False shows its UID, never its title, its
+rules are left out of the rows, and a rule that is a copy of, or copied to, such a rule shows that
+rule by its UID (or not at all, for `copy_of`).
 """
 
 from __future__ import annotations
@@ -48,7 +50,8 @@ from icecream.weekly import RuleGroup
 @dataclass(frozen=True)
 class RuleView:
     """One of the team's rules. `rule` is None for a rule Grafana no longer has (or, with a stale
-    snapshot, doesn't list); `folder_uid` is then the registry's, if it has one."""
+    snapshot, doesn't list); `folder_uid` is then the registry's, when the record says where the
+    original was (`_original_folder`), else None."""
 
     rule: LiveRule | None
     uid: str
@@ -56,6 +59,21 @@ class RuleView:
     state: State
     in_team_folder: bool
     folder_uid: str | None = None
+
+
+def _viewable(may_view: Mapping[str, bool], folder_uid: str | None) -> bool:
+    """Only a folder that is known and that Grafana said yes to. Fail closed."""
+    return folder_uid is not None and may_view.get(folder_uid) is True
+
+
+# A registry row's `folder_uid` is the original's folder for a clone-and-delete (its source) and a
+# seed (the folder scanned), but the copy's for a plain clone and a create (the destination).
+_ORIGINAL_FOLDER_VIA = ("clone-and-delete", "seed")
+
+
+def _original_folder(record: MigrationRow) -> str | None:
+    """Where the original of this record was, when the record says: else unknown (None)."""
+    return record.folder_uid if record.created_via in _ORIGINAL_FOLDER_VIA else None
 
 
 def team_uids(
@@ -67,12 +85,12 @@ def team_uids(
     """The uids of the team's rules (RU-1, RU-2): the live rules in its folders, those that fired
     in its latest week, those recorded with its id (also before they fire), and the rules that
     fired and are gone. An alert without a rule uid has no rule (WK-11)."""
-    folders = set(team.folder_uids)
+    folders, made = set(team.folder_uids), frozenset(made_here)
     fired = {g.rule_uid for g in latest if g.rule_uid is not None}
     uids = [
         uid
         for uid, rule in snapshot.rules.items()
-        if rule.folder_uid in folders or uid in fired or uid in made_here
+        if rule.folder_uid in folders or uid in fired or uid in made
     ]
     return [*uids, *sorted(uid for uid in fired if uid not in snapshot.rules)]
 
@@ -121,16 +139,18 @@ class TeamRules:
         made_here: Collection[str],
         *,
         grafana_url: str,
+        uids: Sequence[str] | None = None,
     ) -> TeamRules:
         """`latest` is the latest published week's groups: they decide the state (none: no alerts).
-        `grafana_url` makes the rules' and folders' links."""
+        `grafana_url` makes the rules' and folders' links. `uids` is `team_uids(...)` when the
+        caller has it already."""
         fired: defaultdict[str, list[RuleGroup]] = defaultdict(list)
         for group in latest:
             if group.rule_uid is not None:
                 fired[group.rule_uid].append(group)
         folders = set(team.folder_uids)
         views: dict[str, RuleView] = {}
-        for uid in team_uids(team, snapshot, latest, made_here):
+        for uid in team_uids(team, snapshot, latest, made_here) if uids is None else uids:
             rule, registry, groups = snapshot.rules.get(uid), live.migrated.get(uid), fired[uid]
             facts = RuleFacts(
                 schema=rule.schema if rule else _schema_of(groups),
@@ -138,7 +158,9 @@ class TeamRules:
                 # With the list stale, a missing rule may just be newer than it (LM-3).
                 deleted=rule is None and not snapshot.stale,
             )
-            folder_uid = rule.folder_uid if rule else registry.folder_uid if registry else None
+            folder_uid = (
+                rule.folder_uid if rule else _original_folder(registry) if registry else None
+            )
             views[uid] = RuleView(
                 rule,
                 uid,
@@ -165,8 +187,9 @@ class TeamRules:
         """A live copy made from another rule: the Rules tab number leaves it out."""
         return uid in self._live.copy_of
 
-    def folder_ref(self, uid: str, hidden: Collection[str] = ()) -> FolderRef:
-        title = uid if uid in hidden else self._snapshot.folders.get(uid, uid)
+    def folder_ref(self, uid: str, may_view: Mapping[str, bool]) -> FolderRef:
+        """The folder; its title only when the caller may View it, else its UID."""
+        title = self._snapshot.folders.get(uid, uid) if _viewable(may_view, uid) else uid
         return FolderRef(uid=uid, title=title, url=folder_url(self._grafana_url, uid))
 
     def _title(self, uid: str, registry_title: str | None) -> str:
@@ -184,7 +207,7 @@ class TeamRules:
         return (
             original,
             self._title(original, record.original_title),
-            rule.folder_uid if rule else record.folder_uid,
+            rule.folder_uid if rule else _original_folder(record),
         )
 
     def _copy(self, record: MigrationRow) -> tuple[str, str, str | None]:
@@ -209,10 +232,11 @@ class TeamRules:
         return {uid for uid in found if uid}
 
     def row(
-        self, uid: str, groups: Sequence[RuleGroup], *, hidden: Collection[str] = ()
+        self, uid: str, groups: Sequence[RuleGroup], *, may_view: Mapping[str, bool]
     ) -> RuleRow:
         """The rule as a row. Alerts and problems are those of `groups` (any week's); the state
-        is today's whatever the week (RS-6)."""
+        is today's whatever the week (RS-6). A title, here or in a reference to another rule, is
+        given only for a rule whose folder `may_view` allows; else it is the rule's UID."""
         view = self._views[uid]
         facts = view.facts
         mine = [g for g in groups if g.rule_uid == uid]
@@ -225,22 +249,24 @@ class TeamRules:
         migrated = None
         if record is not None and view.state == "migrated":
             copy, title, folder = self._copy(record)
-            migrated = migration_ref(record, copy if folder in hidden else title)
+            migrated = migration_ref(record, title if _viewable(may_view, folder) else copy)
         original = self._original(uid)
         copy_of = None
-        if original and original[2] not in hidden:
+        if original and _viewable(may_view, original[2]):
             copy_of = RuleRef(uid=original[0], title=original[1])
 
         return RuleRow(
             uid=uid,
-            title=self._title(uid, record.original_title if record else None),
+            title=self._title(uid, record.original_title if record else None)
+            if _viewable(may_view, view.folder_uid)
+            else uid,
             schema=facts.schema,
             state=view.state,
             problems=[PROBLEM_OF[bit] for bit in PROBLEM_ORDER if open_bits & bit],
             alerts=sum(g.alerts for g in mine),
             url=rule_view_url(self._grafana_url, uid),
             migrated=migrated,
-            folder=self.folder_ref(view.folder_uid, hidden) if view.folder_uid else None,
+            folder=self.folder_ref(view.folder_uid, may_view) if view.folder_uid else None,
             copy_of=copy_of,
             new=uid in self._live.created_new,
             elsewhere=elsewhere(view.state, lanes),
@@ -267,8 +293,10 @@ def rules_page(
 
     The counts, the tab number and the section numbers cover every listed rule, the ones behind a
     folder the caller can't View too (GR-2); only the rows leave out that folder and the `state`
-    filter. Copies are listed but not counted in the tab number or the section numbers."""
-    hidden = {uid for uid, viewable in may_view.items() if not viewable}
+    filter. Copies are listed but not counted in the tab number or the section numbers. A rule
+    whose folder is unknown (None) or has no answer is as good as hidden. `omitted_folders` counts
+    each such folder (the unknown one once), and every hidden folder of the team even with no
+    rule, so the page's access note explains a section that shows a UID."""
     # A deleted rule is not listed (WK-10); its state says so, for a v2 rule too.
     listed = [view for view in rules.views() if view.state != "deleted"]
 
@@ -280,9 +308,9 @@ def rules_page(
     def section(folder: FolderRef | None, members: list[RuleView]) -> FolderSection:
         board = [view for view in members if not rules.is_copy(view.uid)]
         rows = [
-            rules.row(view.uid, by_rule[view.uid], hidden=hidden)
+            rules.row(view.uid, by_rule[view.uid], may_view=may_view)
             for view in members
-            if view.folder_uid not in hidden and state in (None, "all", view.state)
+            if _viewable(may_view, view.folder_uid) and state in (None, "all", view.state)
         ]
         rows.sort(
             key=lambda row: (STATE_ORDER.index(row.state), row.title.casefold(), row.title, row.uid)
@@ -299,7 +327,7 @@ def rules_page(
     sections = [section(None, outside)] if outside else []
     sections += [
         section(
-            rules.folder_ref(folder.uid, hidden),
+            rules.folder_ref(folder.uid, may_view),
             [view for view in listed if view.folder_uid == folder.uid],
         )
         for folder in team.folders
@@ -308,7 +336,13 @@ def rules_page(
         as_of=snapshot.as_of,
         stale=snapshot.stale,
         counts=dict(Counter(view.state for view in listed)),
-        omitted_folders=len({view.folder_uid for view in listed if view.folder_uid in hidden}),
+        omitted_folders=len(
+            {
+                folder_uid
+                for folder_uid in (*team.folder_uids, *(view.folder_uid for view in listed))
+                if not _viewable(may_view, folder_uid)
+            }
+        ),
         sections=sections,
         rule_count=sum(not rules.is_copy(view.uid) for view in listed),
     )

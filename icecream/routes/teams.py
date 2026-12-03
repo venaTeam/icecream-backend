@@ -169,15 +169,17 @@ async def team_rules(
         run_in_threadpool(services.weekly.latest_and_chosen_groups, team_id, week),
         run_in_threadpool(services.registry.created_by_team, team_id),
     )
-    uids = team_uids(record, snapshot, latest, made_here)
+    made = frozenset(made_here)
+    uids = team_uids(record, snapshot, latest, made)  # once for the registry read and the build
     rows = await run_in_threadpool(services.registry.migrations_for, uids)
     rules = TeamRules.build(
         record,
         snapshot,
         live_migrations(rows, snapshot.rules.keys()),
         latest,
-        made_here,
+        made,
         grafana_url=services.settings.grafana_url,
+        uids=uids,
     )
     access = FolderAccess(services.admin, caller, services.view_cache)
     viewable = await access.can_view_all(rules.folders)

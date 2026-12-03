@@ -72,6 +72,18 @@ def test_a_no_is_kept_too_and_each_login_has_its_own(cache: ViewCache) -> None:
         assert route.call_count == 2
 
 
+def test_a_full_cache_of_live_answers_drops_the_oldest(clock: FakeClock) -> None:
+    """Bounded even when no answer has expired: the oldest goes, a new one is always kept."""
+    small = ViewCache(clock, max_answers=3)
+    for n in range(5):
+        small.put("alice", f"f{n}", n % 2 == 0)
+        clock.advance(1)  # all alive (30 s)
+    assert len(small._answers) == 3
+    assert [small.get("alice", f"f{n}") for n in range(5)] == [None, None, True, False, True]
+    small.put("alice", "f4", False)  # an answer renewed is not a second entry
+    assert (len(small._answers), small.get("alice", "f4")) == (3, False)
+
+
 def test_an_org_admin_is_never_asked(cache: ViewCache) -> None:
     with respx.mock():  # an unmocked call would fail the test
         assert ask(cache, caller("Admin"), "a", "b") == {"a": True, "b": True}

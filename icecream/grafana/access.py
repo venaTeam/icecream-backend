@@ -48,11 +48,19 @@ async def may_view(admin: GrafanaClient, folder_uid: str, caller: Caller) -> boo
 
 
 class ViewCache:
-    """What each login may View, kept 30 s per (login, folder). One for the whole app."""
+    """What each login may View, kept 30 s per (login, folder). One for the whole app; at most
+    `max_answers` are kept, the oldest going first."""
 
-    def __init__(self, clock: Callable[[], float], ttl: float = VIEW_TTL_SECONDS) -> None:
+    def __init__(
+        self,
+        clock: Callable[[], float],
+        ttl: float = VIEW_TTL_SECONDS,
+        max_answers: int = _MAX_ANSWERS,
+    ) -> None:
         self._clock = clock
         self._ttl = ttl
+        self._max = max_answers
+        # In the order put, which is the order they expire in.
         self._answers: dict[tuple[str, str], tuple[float, bool]] = {}
 
     def get(self, login: str, folder_uid: str) -> bool | None:
@@ -63,8 +71,11 @@ class ViewCache:
 
     def put(self, login: str, folder_uid: str, viewable: bool) -> None:
         now = self._clock()
-        if len(self._answers) >= _MAX_ANSWERS:
+        self._answers.pop((login, folder_uid), None)  # a new answer goes last
+        if len(self._answers) >= self._max:
             self._answers = {key: kept for key, kept in self._answers.items() if now < kept[0]}
+        while len(self._answers) >= self._max:  # all alive: the oldest goes
+            del self._answers[next(iter(self._answers))]
         self._answers[(login, folder_uid)] = (now + self._ttl, viewable)
 
 
