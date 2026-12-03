@@ -13,7 +13,8 @@ finds it again on the next folder load.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+import json
+from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -82,7 +83,7 @@ class RegistryTx(Protocol):
 class RegistryStore(Protocol):
     """Which Grafana rule became which. Uids are compared exactly: "Abc" and "abc" differ.
 
-    The four reads raise RegistryUnavailableError when the database can't answer; the writes
+    The five reads raise RegistryUnavailableError when the database can't answer; the writes
     that don't return a transaction log that and carry on.
     """
 
@@ -126,6 +127,10 @@ class RegistryStore(Protocol):
 
     def latest_migrations_for_originals(self, original_uids: list[str]) -> dict[str, MigrationRow]:
         """Latest row per original uid."""
+        ...
+
+    def migrations_for(self, uids: Collection[str]) -> list[MigrationRow]:
+        """The rows whose original or copy is one of `uids`, oldest first. Any number of uids."""
         ...
 
 
@@ -236,6 +241,25 @@ class SqlRegistryTx:
         )
         latest = [_row(row) for row in rows]
         return {row.original_uid: row for row in latest if row.original_uid is not None}
+
+    def migrations_for(self, uids: Collection[str]) -> list[MigrationRow]:
+        # The uids go in as one JSON parameter, not an IN list, so SQL Server's 2100-parameter cap
+        # never applies. The binary collation is the column's (migration 026): "Abc" is not "abc".
+        # OPENJSON cuts a value to its declared width, so the width is more than the column's 64:
+        # a uid that is too long for the column then matches nothing, instead of matching its
+        # first 64 characters. OPENJSON needs database compatibility level 130 or more.
+        rows = self._db.query(
+            f"""WITH wanted AS (
+                    SELECT uid COLLATE Latin1_General_100_BIN2 AS uid
+                    FROM OPENJSON(:uids) WITH (uid NVARCHAR(256) '$')
+                )
+                SELECT {COLUMNS} FROM rule_migrations
+                WHERE original_uid IN (SELECT uid FROM wanted)
+                   OR created_uid IN (SELECT uid FROM wanted)
+                ORDER BY id""",
+            {"uids": json.dumps(list(uids))},
+        )
+        return [_row(row) for row in rows]
 
 
 class SqlRegistry:
@@ -350,3 +374,9 @@ class SqlRegistry:
             return {}
         with self._reader() as tx:
             return tx.latest_migrations_for_originals(original_uids)
+
+    def migrations_for(self, uids: Collection[str]) -> list[MigrationRow]:
+        if not uids:
+            return []
+        with self._reader() as tx:
+            return tx.migrations_for(uids)

@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import secrets
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 
 from icecream.config import Settings
@@ -183,3 +183,7 @@ class MemoryRegistry:
     def latest_migrations_for_originals(self, original_uids: list[str]) -> dict[str, MigrationRow]:
         latest = (self.latest_migration_for_original(uid) for uid in original_uids)
         return {row.original_uid: row for row in latest if row and row.original_uid is not None}
+
+    def migrations_for(self, uids: Collection[str]) -> list[MigrationRow]:
+        wanted = set(uids)
+        return [row for row in self._rows if {row.original_uid, row.created_uid} & wanted]

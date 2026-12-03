@@ -136,6 +136,52 @@ class RegistryContract:
         assert pairs(registry.migrations_for_folder(uid("f2"))) == [(uid("b"), uid("b1"))]
         assert registry.migrations_for_folder(uid("f3")) == []
 
+    def test_migrations_for_finds_a_row_by_its_original_or_its_copy(
+        self, registry: RegistryStore
+    ) -> None:
+        record(registry, "a", "a1")
+        record(registry, "b", "b1")
+        record(registry, None, "n", via="create", by=None)
+        record(registry, "c", "c1")
+        # Written order, whichever column matched; a row matched twice comes once.
+        assert pairs(registry.migrations_for([uid("c1"), uid("a"), uid("n"), uid("a1")])) == [
+            (uid("a"), uid("a1")),
+            (None, uid("n")),
+            (uid("c"), uid("c1")),
+        ]
+        assert registry.migrations_for([uid("nobody")]) == []
+        assert registry.migrations_for([]) == []
+        assert pairs(registry.migrations_for({uid("b")})) == [(uid("b"), uid("b1"))]
+
+    def test_migrations_for_takes_thousands_of_uids(self, registry: RegistryStore) -> None:
+        record(registry, "a", "a1")
+        record(registry, "b", "b1")
+        record(registry, "c", "c1")
+        wanted = [uid("a"), *(uid(f"none-{i}") for i in range(3000)), uid("b1")]
+        assert pairs(registry.migrations_for(wanted)) == [
+            (uid("a"), uid("a1")),
+            (uid("b"), uid("b1")),
+        ]
+
+    def test_migrations_for_compares_uids_exactly(self, registry: RegistryStore) -> None:
+        record(registry, "Abc", "c-upper")
+        record(registry, "abc", "c-lower")
+        assert registry.migrations_for([uid("ABC")]) == []
+        assert pairs(registry.migrations_for([uid("abc")])) == [(uid("abc"), uid("c-lower"))]
+
+    def test_migrations_for_does_not_cut_a_uid_to_the_column(self, registry: RegistryStore) -> None:
+        full = "p" * (64 - len(UID_PREFIX))  # a uid as long as the column
+        record(registry, full, "c1")
+        assert registry.migrations_for([uid(full) + "x", uid(full) + "x" * 300]) == []
+        assert pairs(registry.migrations_for([uid(full)])) == [(uid(full), uid("c1"))]
+
+    def test_migrations_for_finds_a_uid_with_quotes_and_non_ascii(
+        self, registry: RegistryStore
+    ) -> None:
+        odd = "o'\"\\é"
+        record(registry, odd, "c1")
+        assert pairs(registry.migrations_for([uid(odd), "'; --"])) == [(uid(odd), uid("c1"))]
+
     def test_a_folder_is_seeded_once(self, registry: RegistryStore) -> None:
         assert not registry.is_folder_seeded(uid("f1"))
         registry.mark_folder_seeded(uid("f1"), 2)

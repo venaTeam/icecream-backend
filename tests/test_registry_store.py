@@ -56,6 +56,7 @@ class TestWhenTheDatabaseIsDown:
             lambda: down_registry.latest_migration_for_original("o1"),
             lambda: down_registry.latest_migrations_for_originals(["o1"]),
             lambda: down_registry.migrations_for_folder("f1"),
+            lambda: down_registry.migrations_for(["o1"]),
             lambda: down_registry.is_folder_seeded("f1"),
         ):
             with pytest.raises(RegistryUnavailableError):
