@@ -4,8 +4,9 @@ The rule is read fresh, then Edit is asked on its own folder (A6), then the form
 compared with Grafana's (GR-6). The PUT sends that fresh rule with only the labels and annotations
 that changed, so what the form never showed stays byte for byte; values are saved as sent after
 the form's trim (`js_trim`). The audit names the fields, never their values (NF-6). Once Grafana
-has the change the answer is 200 whatever the audit does (A11). Logs name uids and outcomes, never
-a value (NF-5, NF-6).
+has the change the answer is 200 whatever the audit does (A11), and when the answer itself can't
+be built it says the change was saved (GR-5). Logs name uids and outcomes, never a value (NF-5,
+NF-6).
 
 shortcut: no lock between the read and the PUT, so two saves at the same moment can both pass
 GR-6 (Grafana's PUT checks no version); take the rule's application lock (`icecream.actions.lock`)
@@ -14,6 +15,7 @@ if it is ever seen.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
@@ -52,6 +54,7 @@ EMPTY_MESSAGE = "The message can't be empty."
 WOULD_BE_V2 = "This change would send the rule to Appchi V2. Migrate it instead."
 NOT_A_V1_FIELD = "A v1 rule's edit changes only: " + ", ".join(V1_FIELDS) + "."
 NOT_SAVED = "The change could not be saved in Grafana. Load the rule again to see what is there."
+SAVED_NOT_SHOWN = "Saved in Grafana, but the rule could not be reloaded here. Load it again."
 
 type Pair = tuple[Mapping[str, str], Mapping[str, str]]  # a rule's labels and annotations
 
@@ -166,8 +169,9 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
 
     # 1. The rule, fresh, and Edit on the folder it is in now (A6).
     original = await _fresh_rule(services, uid)
-    folder_uid: str = original["folderUID"]
-    if not await allowed(services, caller, folder_uid, FolderPermission.EDIT):
+    folder_uid: str = original.get("folderUID") or ""
+    # A rule with no folder grants nothing, as a folder Grafana doesn't have (`allowed`).
+    if not folder_uid or not await allowed(services, caller, folder_uid, FolderPermission.EDIT):
         raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
     # 2. The form is of this rule as it is (GR-6).
     if original.get("updated") != body.updated:
@@ -189,11 +193,15 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
 
     # 4. The PUT: the fresh rule with its changed labels and annotations only.
     sent = {**original, "labels": labels, "annotations": annotations}
+    answer: Any = None
     try:
         answer = await services.admin.update_rule(uid, sent)
     except RuleNotFoundError:
         services.rule_cache.drop(uid)
         raise ApiError(404, "rule_deleted", RULE_DELETED) from None
+    except json.JSONDecodeError:
+        # Only the answer's body: the client read it after a 2xx, so Grafana has the change.
+        log.warning("[edit] the answer to the save of %s was not JSON", uid)
     except Exception as exc:
         log.warning("[edit] the rule %s was not saved: %s", uid, failure(exc))
         raise ApiError(502, "save_failed", NOT_SAVED) from exc
@@ -216,6 +224,10 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
         log.error("[edit] the saved change of %s was not recorded: %s", uid, failure(exc))
     log.info("[edit] %s saved", uid)
 
-    # 6. The state after.
-    row = await _row(services, caller, team, uid, folder_uid)
+    # 6. The state after. Grafana, the cache and the audit have the change: a failure here says so.
+    try:
+        row = await _row(services, caller, team, uid, folder_uid)
+    except Exception as exc:
+        log.error("[edit] the saved change of %s could not be reloaded: %s", uid, failure(exc))
+        raise ApiError(503, "saved_not_shown", SAVED_NOT_SHOWN) from exc
     return Saved(rule=row, state=row.state, previous=before)

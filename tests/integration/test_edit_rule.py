@@ -20,6 +20,7 @@ import respx
 from alerts_bi_shared.db.connection import WebDatabasePool
 from fastapi.testclient import TestClient
 
+from icecream.actions import edit as edit_action
 from icecream.errors import DatabaseUnavailableError
 from tests.conftest import GRAFANA, RULES, mock_permissions
 from tests.integration import test_migrate as base
@@ -637,3 +638,76 @@ def test_rule_deleted_before_the_put(
         "rule_deleted",
         "This rule was deleted.",
     )
+
+
+# Fix round 1: what fails once Grafana has the change, and a rule with no folder.
+
+
+def test_answer_fails_after_the_put_says_it_was_saved(
+    client: TestClient,
+    grafana: Grafana,
+    puts: Puts,
+    team_id: str,
+    audited: Callable[[], list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """GR-5: the first state read (before the PUT) works; the one for the answer raises."""
+    serve(grafana, v1_rule())
+    real, builds = edit_action._team_rules, []
+
+    async def second_fails(*args: Any, **kwargs: Any) -> Any:
+        builds.append(1)
+        if len(builds) > 1:
+            raise DatabaseUnavailableError
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(edit_action, "_team_rules", second_fails)
+    caplog.set_level(logging.DEBUG)
+
+    response = edit_v1(client, team_id, message=SECRET_VALUE, severity="critical")
+
+    assert error(response) == (
+        503,
+        "saved_not_shown",
+        "Saved in Grafana, but the rule could not be reloaded here. Load it again.",
+    )
+    assert len(puts.sent) == 1  # Grafana has the change ...
+    [change] = audited()  # ... and so has the audit
+    assert (change["action"], json.loads(change["fields"])) == ("edit_v1", ["message", "severity"])
+    assert any(
+        ORIGINAL in r.getMessage() and "could not be reloaded" in r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.ERROR
+    ), caplog.text
+    assert SECRET_VALUE not in caplog.text + response.text
+
+
+def test_a_save_answered_with_no_json_is_saved(
+    client: TestClient,
+    grafana: Grafana,
+    puts: Puts,
+    team_id: str,
+    audited: Callable[[], list[dict[str, Any]]],
+) -> None:
+    """A 2xx whose body is not JSON: Grafana has the change, so it is no `save_failed`."""
+    serve(grafana, v1_rule())
+    puts.route.mock(side_effect=None).respond(200, text="OK")
+
+    response = edit_v1(client, team_id, severity="critical")
+
+    assert response.status_code == 200, response.text
+    assert [json.loads(row["fields"]) for row in audited()] == [["severity"]]
+    page = client.get(f"/api/rules/{ORIGINAL}", params={"team": team_id}).json()
+    assert {"name": "severity", "value": "critical"} in page["labels"]  # what was sent is cached
+
+
+def test_a_rule_with_no_folder_grants_nothing(
+    client: TestClient, grafana: Grafana, puts: Puts, team_id: str
+) -> None:
+    grafana.original.respond(json={k: v for k, v in v1_rule().items() if k != "folderUID"})
+
+    response = edit_v1(client, team_id, severity="critical")
+
+    assert error(response) == (403, "folder_access", NEEDS_ACCESS)
+    assert puts.sent == []
