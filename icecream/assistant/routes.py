@@ -163,6 +163,9 @@ async def chat(
                 dry_run=settings.dry_run_enabled,
                 user_texts=[m.content for m in body.messages if m.role == "user"],
                 open_rule_url=next((i.link for i in context_items[:1] if i.kind == "rule"), None),
+                open_folder_url=next(
+                    (i.link for i in context_items[:1] if i.kind == "folder"), None
+                ),
             )
             started = time.monotonic()
             turn = asyncio.ensure_future(

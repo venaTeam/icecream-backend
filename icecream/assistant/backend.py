@@ -175,9 +175,10 @@ class IcecreamBackend:
     async def _may_query(self, rule: dict[str, Any]) -> bool:
         """Whether the caller may query every data source the rule's queries read (A8, EA-4).
 
-        Grafana OSS has no per-data-source permissions (the API is 404): there every org
-        Viewer can query every data source in Explore, so the folder View check already made
-        is the answer. A check that fails any other way is False (fail closed), not kept.
+        Grafana OSS has no per-data-source permissions (the API is 404, and Grafana's edition
+        says Open Source): there every org Viewer can query every data source in Explore, so
+        the folder View check already made is the answer. A check that fails any other way,
+        a 404 from anything but OSS included, is False (fail closed), not kept.
         """
         login = self._caller.login
         sources = {

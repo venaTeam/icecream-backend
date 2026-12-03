@@ -863,3 +863,22 @@ def test_mount_says_the_assistant_is_on_and_names_only_the_model(
     [line] = [line for line in text.splitlines() if "assistant.on" in line]
     assert "Assistant on: model test-model, dry run off, metrics on" in line
     assert "sk-LLMKEY-canary" not in text and "llm.test" not in text
+
+
+def test_with_a_folder_open_a_card_for_a_rule_elsewhere_is_refused(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    """N2: o1 is in folder f1; on folder f2's page its card is refused."""
+    mock_rule(mock)
+    mock.post(LLM).mock(
+        side_effect=[llm_tool_call("propose_migration", DRAFT), llm_text("Review the card.")]
+    )
+    body = logged_in.post(
+        "/api/assistant/chat",
+        json=ask(
+            "Migrate o1, component broker, operator Appchi - ops",
+            folder_url=f"{GRAFANA}/dashboards/f/f2/",
+            team="t1",
+        ),
+    ).json()
+    assert body["migrations"] == []

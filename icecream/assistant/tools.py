@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -22,7 +23,7 @@ from icecream.assistant.tool_types import TOOL_LABELS, ToolOutcome
 from icecream.errors import ApiError
 from icecream.grafana.errors import failure
 from icecream.standard import OPERATOR_FIELD, OPERATOR_LABEL_PREFIX, StandardSchema
-from icecream.urls import parse_rule_uid
+from icecream.urls import parse_folder_uid, parse_rule_uid
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +32,10 @@ MAX_TOOL_RESULT_CHARS = 12000
 NO_TEAM = "Open this rule from your team's page to migrate it."
 # A card is for the rule open beside the chat, never one named by the rule's own text (D4a).
 OTHER_RULE = "cards are for the rule open beside the chat; propose a migration only for that rule"
+OTHER_FOLDER = (
+    "cards are for the rules in the folder open beside the chat; propose a migration only for "
+    "one of them"
+)
 DRY_RUN_SAMPLE = 10
 # Each dry run replays a week of the rule twice in Grafana: a few per answer at most.
 MAX_DRY_RUNS_PER_TURN = 3
@@ -183,6 +188,7 @@ class Toolbox:
         dry_run: bool = False,
         user_texts: list[str] | None = None,
         open_rule_url: str | None = None,
+        open_folder_url: str | None = None,
     ) -> None:
         self._backend = backend
         self._schema = schema
@@ -197,6 +203,8 @@ class Toolbox:
         # its own (a value from another rule would be applied to this one).
         self._open_rule_url = open_rule_url
         self._open_rule_uid = parse_rule_uid(open_rule_url) if open_rule_url else None
+        # With a folder open instead, cards are for that folder's own rules.
+        self._open_folder_uid = parse_folder_uid(open_folder_url) if open_folder_url else None
         # ASSISTANT_DRY_RUN_ENABLED: the dry_run tool, advice only (a card never changes the
         # condition, because migrate can't).
         self._dry_runs_left = MAX_DRY_RUNS_PER_TURN
@@ -461,6 +469,8 @@ class Toolbox:
         target = await self._backend.migration_target(rule_url)
         if self._open_rule_uid and target["rule_uid"] != self._open_rule_uid:
             return _refused(OTHER_RULE)
+        if self._open_folder_uid and target["folder_uid"] != self._open_folder_uid:
+            return _refused(OTHER_FOLDER)
         if target["migrated"]:
             return _refused("This rule is already migrated; its V2 copy exists.")
         if target["is_v2"]:
@@ -525,8 +535,10 @@ class Toolbox:
             return {"proposed": False, "problems": problems}
         # An operator that exists but is on none of the person's rules pages someone else's
         # on-call: only when the person named it themselves (EA-4 M1).
+        # The whole name, so "Appchi - opsx" never stands for "Appchi - ops".
+        named = re.compile(rf"(?<![\w-]){re.escape(policy.casefold())}(?![\w-])")
         said = [text.casefold() for text in self.turn.user_texts]
-        if policy not in shown and not any(policy.casefold() in text for text in said):
+        if policy not in shown and not any(named.search(text) for text in said):
             problem = (
                 f"'{policy}' is not on any rule the user can see; ask the user which operator "
                 "(notification policy) their team uses"

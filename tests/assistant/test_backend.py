@@ -575,6 +575,13 @@ async def test_migration_target_a_copy_check_that_fails_is_upstream(
 
 
 DATASOURCE_PERMISSIONS = f"{GRAFANA}/api/access-control/datasources"
+FRONTEND_SETTINGS = f"{GRAFANA}/api/frontend/settings"
+
+
+def mock_edition(mock: respx.MockRouter, edition: str = "Open Source") -> respx.Route:
+    """Grafana's edition, as `/api/frontend/settings` gives it (12.3.0 OSS: "Open Source")."""
+    return mock.get(FRONTEND_SETTINGS).respond(json={"buildInfo": {"edition": edition}})
+
 
 # The dry run (behind ASSISTANT_DRY_RUN_ENABLED; with the service account, Yarin 2026-12-03)
 
@@ -613,6 +620,7 @@ def mock_dry_run_rule(mock: respx.MockRouter) -> None:
     mock.get(f"{RULES}/t1").respond(json=THRESHOLD_RULE)
     mock_permissions(mock, VIEW)
     mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(404)  # Grafana OSS
+    mock_edition(mock)
     mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(
         json={"interval": 60}
     )
@@ -672,6 +680,7 @@ async def test_an_unreadable_rule_group_falls_back_to_60_s_and_says_so(
     mock.get(f"{RULES}/t1").respond(json=THRESHOLD_RULE)
     mock_permissions(mock, VIEW)
     mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(404)
+    mock_edition(mock)
     mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(
         500, text="sk-BODY-canary"
     )
@@ -798,14 +807,17 @@ def mock_evidence_rule(mock: respx.MockRouter) -> respx.Route:
 
 
 async def test_on_grafana_oss_the_folder_view_check_is_enough(
-    backend: IcecreamBackend, mock: respx.MockRouter
+    app: FastAPI, caller: Caller, backend: IcecreamBackend, mock: respx.MockRouter
 ) -> None:
     preview = mock_evidence_rule(mock)
     checks = mock.get(url__startswith=DATASOURCE_PERMISSIONS).respond(404)  # OSS: no such API
+    edition = mock_edition(mock)
     evidence = await backend.evidence("t1")
+    await fresh(app, caller).evidence("t1")  # the next turn: asks the API again, not the edition
+    assert edition.call_count == 1
     assert preview.called and evidence.query_unavailable == "no_series"
     # Only the real data source is asked about: never the expression engine.
-    assert [c.request.url.path for c in checks.calls] == ["/api/access-control/datasources/prom"]
+    assert {c.request.url.path for c in checks.calls} == {"/api/access-control/datasources/prom"}
 
 
 async def test_a_data_source_the_person_may_not_query_is_never_previewed_or_backtested(
@@ -850,3 +862,30 @@ async def test_the_data_source_answer_is_kept_per_login(
         backend = IcecreamBackend(app.state.services, caller, app.state.assistant.grafana, kept)
         await backend.evidence("t1")
     assert check.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "edition",
+    [
+        pytest.param(lambda mock: mock_edition(mock, "Enterprise"), id="enterprise"),
+        pytest.param(lambda mock: mock.get(FRONTEND_SETTINGS).respond(500), id="unreadable"),
+        pytest.param(lambda mock: mock.get(FRONTEND_SETTINGS).respond(json={}), id="unnamed"),
+    ],
+)
+async def test_a_404_that_is_not_grafana_oss_is_forbidden(
+    backend: IcecreamBackend, mock: respx.MockRouter, edition: Any
+) -> None:
+    """N1 (the review's probe): a proxy's HTML 404 on the permissions API, on a Grafana that
+    isn't confirmed OSS, never lets the preview or a backtest run."""
+    preview = mock_evidence_rule(mock)
+    mock.get(url__startswith=DATASOURCE_PERMISSIONS).respond(
+        404,
+        text="<html><body><h1>404 Not Found</h1>nginx</body></html>",
+        headers={"content-type": "text/html"},
+    )
+    edition(mock)
+    backtest = mock.post(BACKTEST).respond(json=backtest_frame(["Normal"]))
+    evidence = await backend.evidence("t1")
+    assert (evidence.query, evidence.query_unavailable) == (None, "forbidden")
+    assert (await failure_of(backend.dry_run("t1", threshold=90, for_=None))).code == "FORBIDDEN"
+    assert not preview.called and not backtest.called

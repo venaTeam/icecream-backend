@@ -1,7 +1,8 @@
 """One chat turn: let the model call tools in rounds, then return its answer.
 
 Limits: at most `max_steps` tool rounds, `max_tool_calls` tool runs over the whole turn (the
-rest of a reply's calls are answered TOOL_LIMIT without running), and the whole turn inside
+rest of a reply's calls are answered TOOL_LIMIT without running, and the model then answers
+without tools), and the whole turn inside
 `deadline_s`. When
 either runs out, the model is asked once more without tools so it has to answer, as long
 as FINAL_ANSWER_MIN_S remain; otherwise the turn times out.
@@ -161,6 +162,8 @@ async def run_turn(
             )
             name = tool_call.name if tool_call.name in known else UNKNOWN_TOOL
             result.steps.append(Step(name, outcome.label, outcome.ok))
+        if len(result.steps) >= max_tool_calls:
+            break  # no more tools this turn: the model answers with what it has
 
     if remaining() < FINAL_ANSWER_MIN_S:
         raise TurnTimeoutError

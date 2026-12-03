@@ -75,6 +75,15 @@ annotation.
 The per-person limits (one answer in flight, 20 context searches per 10 s) are kept in the
 process: they hold for one replica only. An answer stops when the person disconnects.
 
+When switching it on: each model call now sends a token limit (4096) by default, in
+`max_tokens`. OpenAI's reasoning models refuse that field and count their reasoning in the
+limit: for them set `LLM_MAX_TOKENS_FIELD=max_completion_tokens` (and a larger
+`LLM_MAX_COMPLETION_TOKENS` if answers come back cut).
+
+The data-source check before a rule preview or dry run allows Grafana OSS by its edition
+(`/api/frontend/settings`, "Open Source"), where the permissions API is 404. On any other
+edition the person needs Query on each of the rule's data sources.
+
 ### The model server
 
 The assistant works with any server that speaks OpenAI's `/v1/chat/completions` with tool calling:

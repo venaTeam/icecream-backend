@@ -15,6 +15,9 @@ from icecream.urls import quote_component
 
 BACKTEST_PATH = "/api/v1/rule/backtest"
 EVAL_PATH = "/api/v1/eval"
+SETTINGS_PATH = "/api/frontend/settings"
+# `buildInfo.edition` on Grafana OSS (12.3.0 locally); Enterprise says "Enterprise".
+OPEN_SOURCE = "Open Source"
 
 
 class BacktestDisabledError(GrafanaError):
@@ -58,12 +61,24 @@ class AssistantGrafana(GrafanaClient):
         self._check(status, BACKTEST_PATH, "backtest rule")
         return json.loads(text)  # type: ignore[no-any-return]
 
+    # Read once per process (the runtime's client): an edition doesn't change while it runs.
+    _open_source: bool | None = None
+
+    async def is_open_source(self) -> bool:
+        """Whether Grafana says it is the Open Source edition. Raises when it can't be read; only
+        a successful answer is kept."""
+        if self._open_source is None:
+            settings = await self._get(SETTINGS_PATH, "read Grafana's edition")
+            self._open_source = (settings.get("buildInfo") or {}).get("edition") == OPEN_SOURCE
+        return self._open_source
+
     async def datasource_permissions(self, uid: str) -> list[dict[str, Any]] | None:
-        """Every grant on a data source, or None when Grafana has no such API: Grafana OSS
-        (404) has no per-data-source permissions."""
+        """Every grant on a data source, or None on Grafana OSS, which has no per-data-source
+        permissions (the API is 404 there). A 404 from anything else (Enterprise without this
+        route, a proxy) raises: the caller treats it as forbidden."""
         path = f"/api/access-control/datasources/{quote_component(uid)}"
         status, text = await self._request(path)
-        if status == 404:
+        if status == 404 and await self.is_open_source():
             return None
         self._check(status, path, "fetch data source permissions")
         grants = json.loads(text)

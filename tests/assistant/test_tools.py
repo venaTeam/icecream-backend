@@ -777,3 +777,36 @@ async def test_an_operator_only_another_team_uses_needs_the_users_own_words() ->
     assert "ask the user which operator" in outcome.content["problems"][0]["problem"]
     named = toolbox_for(user_texts=["Send it to appchi - other-team please"])
     assert (await named.run("propose_migration", proposal(labels=labels))).content["proposed"]
+
+
+@pytest.mark.parametrize(
+    ("folder", "proposed"),
+    [
+        ("http://grafana.test/dashboards/f/f1/", True),
+        ("http://grafana.test/dashboards/f/f2/", False),
+    ],
+)
+async def test_with_a_folder_open_a_card_is_only_for_its_rules(folder: str, proposed: bool) -> None:
+    """N2: rule o1 is in folder f1; with f2 open beside the chat, its card is refused."""
+    toolbox = toolbox_for(team="t1", open_folder_url=folder)
+    outcome = await toolbox.run("propose_migration", proposal())
+    assert outcome.content["proposed"] is proposed
+    assert bool(toolbox.migrations) is proposed
+
+
+@pytest.mark.parametrize(
+    ("said", "proposed"),
+    [
+        ("Use Appchi - other-team.", True),
+        ("use appchi - other-team please", True),
+        ("Use Appchi - other-teamx", False),
+        ("Use Appchi - other-team-eu", False),
+    ],
+)
+async def test_the_users_operator_must_be_named_whole(said: str, proposed: bool) -> None:
+    """N6: "Appchi - other-teamx" never stands for "Appchi - other-team"."""
+    labels = {**GOOD_DRAFT["labels"], "Appchi - other-team": "true"}
+    labels.pop("Appchi - ops")
+    toolbox = toolbox_for(user_texts=[said])
+    outcome = await toolbox.run("propose_migration", proposal(labels=labels))
+    assert outcome.content["proposed"] is proposed

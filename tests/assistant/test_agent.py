@@ -424,3 +424,14 @@ async def test_tool_calls_stop_at_the_cap_across_rounds() -> None:
     assert [s.ok for s in result.steps] == [True] * 4 + [False] * 2
     refused = json.loads(model.calls[2]["messages"][-1]["content"])
     assert refused["code"] == "TOOL_LIMIT"
+
+
+async def test_after_the_cap_the_model_answers_without_tools() -> None:
+    """N4: once the cap is reached the turn offers no more tools, so it ends in one more call."""
+    model = ScriptedModel([calls(*["check_rule"] * 5), text("Done")])
+    tools = FakeTools()
+    result = await turn(model, tools, Clock(), max_tool_calls=2, max_steps=6)
+    assert result.reply == "Done"
+    assert len(tools.ran) == 2 and len(result.steps) == 5
+    assert [call["tools"] for call in model.calls][1] is None
+    assert len(model.calls) == 2
