@@ -28,6 +28,7 @@ from icecream.states import (
     start_here,
     to_fix,
     todo,
+    v1_alerts_migrated,
     v2_category,
 )
 from tests.fixtures.mock_checkout import ALERTS, RULES
@@ -121,6 +122,18 @@ def test_alert_lane_follows_the_rule() -> None:
     assert alert_lane(v1(Bit.STUCK | Bit.GENERIC_MESSAGE), fixed) == "review_first"
     ready = RuleFacts("v1", migrated=False, deleted=False, ready=True)
     assert alert_lane(v1(Bit.HEARTBEAT), ready) == "ready_to_migrate"
+
+
+def test_v1_alerts_of_a_rule_that_is_v2_now_are_migrated() -> None:
+    """ST-1: one rule for the lane and for To fix (and for the SQL facts of Alerts, which call it)."""
+    now_v2 = RuleFacts("v2", migrated=False, deleted=False)
+    assert v1_alerts_migrated(now_v2) and v1_alerts_migrated(RuleFacts("v1", True, False))
+    assert not v1_alerts_migrated(QUIET_V1)
+    heartbeat = v1(Bit.HEARTBEAT)
+    assert alert_lane(heartbeat, now_v2) == "migrated"
+    assert alert_lane(heartbeat, QUIET_V1) == "delete_first"
+    # Not in To fix for want of a v1 rule to migrate; a v1 alert of a v1 rule is.
+    assert not to_fix(v1(), now_v2) and to_fix(v1(), QUIET_V1)
 
 
 def test_a_v2_alert_has_no_lane() -> None:

@@ -8,8 +8,9 @@ log line has the exception's class only: SQL Server's own text can quote a value
 
 from __future__ import annotations
 
+import json
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -18,7 +19,7 @@ from typing import Any, Literal
 from alerts_bi_shared.db.connection import Database, WebDatabasePool
 from alerts_bi_shared.logging_setup import log
 
-from icecream.contract.models import HistoryRow, WeekRef
+from icecream.contract.models import HistoryRow, Loudest, Phase, WeekRef
 from icecream.errors import ApiError, DatabaseUnavailableError
 from icecream.states import v2_category
 
@@ -242,11 +243,12 @@ class WeeklyReader:
         ]
 
     def latest_and_chosen_groups(
-        self, team_id: str, key: date | None
+        self, team_id: str, key: date | None, app: str | None = None
     ) -> tuple[list[RuleGroup], list[RuleGroup], Week | None]:
         """The groups of the latest week, which decide today's states (RS-6), and of the week
-        chosen by `key`, whose numbers a screen shows, with that week itself. A team with no week
-        has no groups and no week; a key no week has raises `WeekNotFound`."""
+        chosen by `key`, whose numbers a screen shows, with that week itself. `app` filters the
+        chosen week's groups only, never the latest's (the state doesn't depend on it). A team
+        with no week has no groups and no week; a key no week has raises `WeekNotFound`."""
         latest = self._find(team_id, None)
         if latest is None:
             if key is not None:
@@ -254,9 +256,53 @@ class WeeklyReader:
             return [], [], None
         latest_groups = self.rule_groups(latest.run_id)
         if key is None or key == latest.key:
-            return latest_groups, latest_groups, latest
-        chosen = self._keyed(team_id, key)
-        return latest_groups, self.rule_groups(chosen.run_id), chosen
+            chosen = latest_groups if app is None else self.rule_groups(latest.run_id, app)
+            return latest_groups, chosen, latest
+        chosen_week = self._keyed(team_id, key)
+        return latest_groups, self.rule_groups(chosen_week.run_id, app), chosen_week
+
+    def applications(self, run_id: str) -> list[str]:
+        """The week's distinct applications, sorted: the filter's choices."""
+        with self._db() as db:
+            rows = db.query(
+                "SELECT DISTINCT application FROM icecream_alerts WHERE run_id = :run_id"
+                " ORDER BY application",
+                {"run_id": run_id},
+            )
+        return [row["application"] for row in rows]
+
+    def phase(self, team_id: str, run_id: str) -> Phase:
+        """The review phase of the week (admin's `phase_derived`); `no_data` when it has none."""
+        with self._db() as db:
+            row = db.query_one(
+                "SELECT phase_derived AS phase FROM portal_reviews"
+                " WHERE team_id = :team_id AND run_id = :run_id",
+                {"team_id": team_id, "run_id": run_id},
+            )
+        return "no_data" if row is None else row["phase"]
+
+    def loudest(self, run_id: str, app: str | None, visible: Collection[str]) -> Loudest | None:
+        """The alert with the most events (OV-5), among those with no rule and those of the
+        rules in `visible`: an allow-list, so a rule the caller may not View never answers (GR-2).
+        Ties go to the earliest seen, then the lowest id."""
+        with self._db() as db:
+            row = db.query_one(
+                """SELECT TOP 1 alert_id, application, component, events FROM icecream_alerts
+                   WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
+                     AND (rule_uid IS NULL OR rule_uid IN
+                          (SELECT uid COLLATE Latin1_General_100_BIN2
+                           FROM OPENJSON(:visible) WITH (uid NVARCHAR(256) '$')))
+                   ORDER BY events DESC, first_seen, alert_id""",
+                {"run_id": run_id, "app": app, "visible": json.dumps(list(visible))},
+            )
+        if row is None:
+            return None
+        return Loudest(
+            alert_id=bytes(row["alert_id"]).hex(),
+            application=row["application"],
+            component=row["component"] or "",
+            events=int(row["events"]),
+        )
 
     def rule_alerts(self, run_id: str, rule_uid: str) -> list[AlertRecord]:
         """The alerts of one rule in one week, most events first (RP-2)."""

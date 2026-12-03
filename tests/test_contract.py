@@ -313,7 +313,7 @@ def test_contract_routes_need_a_session(client: TestClient, method: str, path: s
 
 
 def test_stub_answers_501(logged_in: TestClient) -> None:
-    response = logged_in.get("/api/teams/x/overview")
+    response = logged_in.get("/api/rules/x/fixed-checks/y", params={"team": "t1"})
     assert (response.status_code, response.json()) == (501, NOT_BUILT)
 
 

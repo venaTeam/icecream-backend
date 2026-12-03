@@ -192,3 +192,16 @@ class MemoryRegistry:
     def created_by_team(self, team_id: str) -> list[str]:
         made = (row.created_uid for row in self._rows if row.team_id == team_id)
         return list(dict.fromkeys(uid for uid in made if uid is not None))
+
+    def originals_of_team(self, team_id: str, folder_uids: Collection[str]) -> list[MigrationRow]:
+        folders = set(folder_uids)
+        return [
+            row
+            for row in self._rows
+            if row.original_uid is not None
+            and row.created_uid is not None
+            and (
+                row.team_id == team_id
+                or (row.created_via == "clone-and-delete" and row.folder_uid in folders)
+            )
+        ]

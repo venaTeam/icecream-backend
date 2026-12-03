@@ -106,13 +106,19 @@ def review_lane(mask: int) -> State:
     return "ready_to_migrate"
 
 
+def v1_alerts_migrated(rule: RuleFacts) -> bool:
+    """Whether the v1 alerts of this rule are Already migrated: the rule was migrated, or it
+    sends to Appchi V2 now (ST-1). The SQL facts of the Alerts filter use this one rule too."""
+    return rule.migrated or rule.schema == "v2"
+
+
 def alert_lane(alert: AlertFacts, rule: RuleFacts | None) -> State:
     """The lane of a v1 alert. A v2 alert has categories, not lanes, and raises `ValueError`."""
     if alert.schema != "v1":
         raise ValueError("only a v1 alert has a lane; use v2_category for a v2 alert")
     mask = alert.mask
     if rule is not None:
-        if rule.migrated:
+        if v1_alerts_migrated(rule):
             return "migrated"
         if rule.deleted:
             return "deleted"
@@ -158,11 +164,13 @@ def rule_state(rule: RuleFacts, alerts: Iterable[AlertFacts]) -> State:
 def to_fix(alert: AlertFacts, rule: RuleFacts | None) -> bool:
     """Whether the alert counts in To fix (FR-5): its rule is not deleted, and it has an open
     Heartbeat, Hidden in panel, Generic message or Critical no runbook, or it is a v1 alert of
-    a rule not migrated."""
+    a rule not migrated (one that is v2 now counts as migrated, ST-1)."""
     if rule is not None and rule.deleted:
         return False
     open_bits = alert.mask & ~(rule.fixed_mask if rule else 0)
-    return bool(open_bits & _TO_FIX) or (alert.schema == "v1" and not (rule and rule.migrated))
+    return bool(open_bits & _TO_FIX) or (
+        alert.schema == "v1" and not (rule and v1_alerts_migrated(rule))
+    )
 
 
 def shown_rule(rule: RuleFacts | None) -> bool:

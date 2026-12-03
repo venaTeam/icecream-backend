@@ -976,6 +976,7 @@
     "/api/teams/{team_id}/overview": {
       "get": {
         "summary": "Overview",
+        "description": "Where every alert of the week stands (OV-1 to OV-6): the chosen week's alerts, the rules'\nstates of today. No week and no key is the empty form (`week` None); an unknown key is 404\n`week_not_found`.",
         "operationId": "overview_api_teams__team_id__overview_get",
         "parameters": [
           {
@@ -1071,16 +1072,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {

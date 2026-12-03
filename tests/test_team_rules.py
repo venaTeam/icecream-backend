@@ -3,9 +3,11 @@ rules in Grafana's snapshot, its registry rows and its 13 alerts as the latest w
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from datetime import UTC, date, datetime
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 import respx
@@ -13,19 +15,21 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from icecream.contract.models import FolderRef
+from icecream.deps import Services
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderViews
 from icecream.grafana.rule_cache import LiveRule, Snapshot
 from icecream.registry.live import LiveMigrations, live_migrations
 from icecream.registry.store import MigrationRow
-from icecream.rules import TeamRules, rule_page, rules_page, team_uids
+from icecream.rules import TeamRules, load_team_rules, rule_page, rules_page, team_uids
 from icecream.standard import sends_to_v2
 from icecream.states import STATE_ORDER, Bit, shown_rule
 from icecream.teams import TeamRecord
 from icecream.weekly import AlertRecord, RuleGroup, Week, WeekNotFound
 from tests.conftest import GRAFANA as GRAFANA_HOST
 from tests.conftest import RULES as RULES_URL
-from tests.conftest import grafana_rule, mock_permissions
+from tests.conftest import FakeClock, grafana_rule, mock_permissions
+from tests.fakes import MemoryRegistry
 from tests.fixtures.mock_checkout import ALERTS, RULES
 from tests.test_permissions import grant
 
@@ -833,7 +837,7 @@ class FakeWeekly:
         self.alerts_of: list[tuple[str, str]] = []
 
     def latest_and_chosen_groups(
-        self, team_id: str, key: date | None
+        self, team_id: str, key: date | None, app: str | None = None
     ) -> tuple[list[RuleGroup], list[RuleGroup], Week | None]:
         self.asked.append((team_id, key))
         if self.error:
@@ -924,9 +928,9 @@ def test_the_route_works_out_the_teams_rules_once_from_a_set(
     seen: list[Any] = []
     real = rules.team_uids
 
-    def counting(team_: Any, snap: Any, latest: Any, made_here: Any) -> list[str]:
+    def counting(team_: Any, snap: Any, latest: Any, made_here: Any, extra: Any) -> list[str]:
         seen.append(made_here)
-        return real(team_, snap, latest, made_here)
+        return real(team_, snap, latest, made_here, extra)
 
     monkeypatch.setattr(rules, "team_uids", counting)
 
@@ -952,3 +956,92 @@ def test_the_route_is_502_with_no_list_from_grafana(
     mock.get(RULES_URL).respond(500)
     response = logged_in.get("/api/teams/checkout/rules")
     assert (response.status_code, response.json()["error"]) == (502, "grafana_unavailable")
+
+
+# The rules a week or a migration makes the team's (W6, X5), and the application filter (W7).
+
+
+def test_extra_uids_are_the_teams_whether_live_or_gone() -> None:
+    elsewhere = live_rule("kafka-lag", "Kafka lag", "kafka")
+    snap = snapshot(elsewhere)
+
+    plain = team_uids(team(*TEAM_FOLDERS), snap, groups(), [])
+    more = team_uids(team(*TEAM_FOLDERS), snap, groups(), [], ["kafka-lag", "gone-b", "gone-a"])
+
+    assert "kafka-lag" not in plain and "kafka-lag" in more
+    assert more[-2:] == ["gone-a", "gone-b"]  # gone rules last, sorted
+    assert set(more) - set(plain) == {"kafka-lag", "gone-a", "gone-b"}
+
+
+class TwoWeeks:
+    """The latest week and an older chosen one, and the application asked for."""
+
+    def __init__(self, latest: list[RuleGroup], chosen: list[RuleGroup]) -> None:
+        self.latest, self.chosen, self.asked = latest, chosen, []
+
+    def latest_and_chosen_groups(
+        self, team_id: str, key: date | None, app: str | None = None
+    ) -> tuple[list[RuleGroup], list[RuleGroup], Week | None]:
+        self.asked.append((key, app))
+        return self.latest, self.chosen, Week("run-old", AS_OF, AS_OF, AS_OF.date())
+
+
+def test_the_chosen_weeks_rules_and_live_originals_are_the_teams() -> None:
+    """A rule that fired only in the chosen week is the team's (deleted, if Grafana lost it); the
+    original of a live migration is, though its rule is gone and it fired in no week (WK-10, RS-3):
+    a row of the team's (any folder), or a clone-and-delete from one of its folders. States come
+    from the latest week, which the chosen week's groups do not touch."""
+    registry = MemoryRegistry(FakeClock())
+
+    def migrated(original: str, copy: str, via: str, folder: str, team_id: str | None) -> None:
+        registry.record_migration(
+            original_uid=original,
+            original_title=original,
+            created_uid=copy,
+            created_title=copy,
+            folder_uid=folder,
+            deleted_original=via == "clone-and-delete",
+            created_via=via,
+            migrated_by="alice",
+            team_id=team_id,
+        )
+
+    migrated("old-tool-orig", "old-tool-copy", "clone-and-delete", "ckt-api", None)  # its folder
+    migrated("team-orig", "team-copy", "clone", "elsewhere", "checkout")  # its own row
+    migrated("other-orig", "other-copy", "clone", "elsewhere", "payments")  # another team's
+    migrated("dead-orig", "dead-copy", "clone-and-delete", "ckt-api", None)  # its copy is gone
+    snap = snapshot(
+        live_rule("old-tool-copy", "Copy", "ckt-api", "v2"),
+        live_rule("team-orig", "Original", "elsewhere"),
+        live_rule("team-copy", "Copy", "elsewhere", "v2"),
+        live_rule("other-orig", "Not ours", "elsewhere"),
+        live_rule("other-copy", "Not ours", "elsewhere", "v2"),
+        live_rule("older", "Fired once", "elsewhere"),
+    )
+    old = [
+        RuleGroup("older", "v1", int(Bit.HEARTBEAT), True, 1, 1, 9),
+        RuleGroup("lost", "v1", int(Bit.HEARTBEAT), True, 2, 1, 9),
+    ]
+    weekly = TwoWeeks(groups(only=("cpu",)), old)
+    services = SimpleNamespace(
+        rule_cache=SimpleNamespace(snapshot=lambda: _done(snap)),
+        weekly=weekly,
+        registry=registry,
+        settings=SimpleNamespace(grafana_url=GRAFANA),
+    )
+
+    rules, _, chosen, week = asyncio.run(
+        load_team_rules(cast(Services, services), team(*TEAM_FOLDERS), date(2026, 11, 23), "shop")
+    )
+
+    assert (chosen, week) == (old, Week("run-old", AS_OF, AS_OF, AS_OF.date()))
+    assert weekly.asked == [(date(2026, 11, 23), "shop")]
+    # The state is the latest week's: no alerts there for `older`, so it is quiet; `lost` is gone.
+    assert (rules.state("older"), rules.state("lost")) == ("ready_to_migrate", "deleted")
+    assert rules.state("old-tool-orig") == "migrated" and rules.view("old-tool-orig").rule is None  # type: ignore[union-attr]
+    assert rules.state("team-orig") == "migrated"
+    assert rules.view("other-orig") is None and rules.view("dead-orig") is None
+
+
+async def _done(snap: Snapshot) -> Snapshot:
+    return snap

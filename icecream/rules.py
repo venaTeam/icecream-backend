@@ -105,12 +105,15 @@ def team_uids(
     snapshot: Snapshot,
     latest: Sequence[RuleGroup],
     made_here: Collection[str],
+    extra: Collection[str] = (),
 ) -> list[str]:
     """The uids of the team's rules (RU-1, RU-2): the live rules in its folders, those that fired
-    in its latest week, those recorded with its id (also before they fire), and the rules that
-    fired and are gone. An alert without a rule uid has no rule (WK-11)."""
+    in its latest week or are in `extra`, those recorded with its id (also before they fire), and
+    the rules that fired or are in `extra` and are gone. An alert without a rule uid has no rule
+    (WK-11). `load_team_rules` puts the chosen week's fired uids and the originals of the team's
+    live migrations in `extra`; the states still come from the latest week only."""
     folders, made = set(team.folder_uids), frozenset(made_here)
-    fired = {g.rule_uid for g in latest if g.rule_uid is not None}
+    fired = {g.rule_uid for g in latest if g.rule_uid is not None} | set(extra)
     uids = [
         uid
         for uid, rule in snapshot.rules.items()
@@ -317,6 +320,28 @@ def _schema_of(groups: Sequence[RuleGroup]) -> Literal["v1", "v2"]:
     return "v2" if groups and all(g.schema == "v2" for g in groups) else "v1"
 
 
+def listed(rules: TeamRules) -> list[RuleView]:
+    """The rules a screen lists: a deleted rule is not (WK-10), a v2 rule whose copy lives too."""
+    return [view for view in rules.views() if shown_rule(view.facts)]
+
+
+def rule_count(rules: TeamRules) -> int:
+    """The Rules tab number: every listed rule but the copies."""
+    return sum(not rules.is_copy(view.uid) for view in listed(rules))
+
+
+def state_counts(rules: TeamRules) -> dict[State, int]:
+    """How many listed rules are in each state today: the Rules counts and the Overview's
+    "rules in this state now". Copies are counted, as the mock does."""
+    return dict(Counter(view.state for view in listed(rules)))
+
+
+def viewable_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> list[str]:
+    """The team's rules the caller may View: an allow-list (GR-2), the one a screen leaves the
+    other rules' alerts out by."""
+    return [view.uid for view in rules.views() if _viewable(may_view, view.folder_uid)]
+
+
 def rules_page(
     team: TeamRecord,
     rules: TeamRules,
@@ -335,8 +360,7 @@ def rules_page(
     whose folder is unknown (None) or has no answer is as good as hidden. `omitted_folders` counts
     each such folder (the unknown one once), and every hidden folder of the team even with no
     rule, so the page's access note explains a section that shows a UID."""
-    # A deleted rule is not listed (WK-10), for a v2 rule whose copy lives too.
-    listed = [view for view in rules.views() if shown_rule(view.facts)]
+    shown = listed(rules)
 
     by_rule: defaultdict[str, list[RuleGroup]] = defaultdict(list)  # one pass, not one a row
     for group in groups:
@@ -361,45 +385,57 @@ def rules_page(
             rules=rows,
         )
 
-    outside = [view for view in listed if not view.in_team_folder]
+    outside = [view for view in shown if not view.in_team_folder]
     sections = [section(None, outside)] if outside else []
     sections += [
         section(
             rules.folder_ref(folder.uid, may_view),
-            [view for view in listed if view.folder_uid == folder.uid],
+            [view for view in shown if view.folder_uid == folder.uid],
         )
         for folder in team.folders
     ]
     return RulesPage(
         as_of=snapshot.as_of,
         stale=snapshot.stale,
-        counts=dict(Counter(view.state for view in listed)),
+        counts=state_counts(rules),
         omitted_folders=len(
             {
                 folder_uid
-                for folder_uid in (*team.folder_uids, *(view.folder_uid for view in listed))
+                for folder_uid in (*team.folder_uids, *(view.folder_uid for view in shown))
                 if not _viewable(may_view, folder_uid)
             }
         ),
         sections=sections,
-        rule_count=sum(not rules.is_copy(view.uid) for view in listed),
+        rule_count=rule_count(rules),
     )
 
 
 async def load_team_rules(
-    services: Services, team: TeamRecord, week: date | None
+    services: Services, team: TeamRecord, week: date | None, app: str | None = None
 ) -> tuple[TeamRules, Snapshot, list[RuleGroup], Week | None]:
-    """What the Rules screen and the rule page both start from: the team's rules with today's
-    states, Grafana's snapshot, and the groups of the chosen week with that week (None when the
-    team has none), so a page reads the week it was built from and no other."""
+    """What the Rules screen, the rule page and the Overview all start from: the team's rules with
+    today's states, Grafana's snapshot, and the groups of the chosen week with that week (None
+    when the team has none), so a page reads the week it was built from and no other.
+
+    `app` filters the chosen week's groups only: the states stay those of the unfiltered latest
+    week (RS-6). A rule of the chosen week is the team's though it fired in no later week or sits
+    in no folder of the team, and so is the original of one of its live migrations, even deleted
+    with it (WK-10, RS-3)."""
     # Grafana, the weeks' groups and the registry's own rules at once.
-    snapshot, (latest, chosen, chosen_week), made_here = await asyncio.gather(
+    snapshot, (latest, chosen, chosen_week), made_here, migrations = await asyncio.gather(
         services.rule_cache.snapshot(),
-        run_in_threadpool(services.weekly.latest_and_chosen_groups, team.team_id, week),
+        run_in_threadpool(services.weekly.latest_and_chosen_groups, team.team_id, week, app),
         run_in_threadpool(services.registry.created_by_team, team.team_id),
+        run_in_threadpool(services.registry.originals_of_team, team.team_id, team.folder_uids),
     )
     made = frozenset(made_here)
-    uids = team_uids(team, snapshot, latest, made)  # once for the registry read and the build
+    extra = {g.rule_uid for g in chosen if g.rule_uid is not None} | {
+        row.original_uid
+        for row in migrations
+        if row.original_uid is not None and row.created_uid in snapshot.rules
+    }
+    # Once, for the registry read and the build.
+    uids = team_uids(team, snapshot, latest, made, extra)
     rows = await run_in_threadpool(services.registry.migrations_for, uids)
     rules = TeamRules.build(
         team,

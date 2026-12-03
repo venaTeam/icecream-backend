@@ -137,6 +137,12 @@ class RegistryStore(Protocol):
         """The uids of the rules recorded with this team (copies and new rules), each once."""
         ...
 
+    def originals_of_team(self, team_id: str, folder_uids: Collection[str]) -> list[MigrationRow]:
+        """The rows with an original and a copy that are the team's: recorded with its id, or a
+        clone-and-delete whose `folder_uid` is one of `folder_uids` (only for that `created_via`
+        does the column hold the original's folder). In the order written."""
+        ...
+
 
 def _row(row: dict[str, Any]) -> MigrationRow:
     return MigrationRow(**{**row, "deleted_original": bool(row["deleted_original"])})
@@ -276,6 +282,23 @@ class SqlRegistryTx:
         )
         return [row["created_uid"] for row in rows]
 
+    def originals_of_team(self, team_id: str, folder_uids: Collection[str]) -> list[MigrationRow]:
+        # The folders go in as one JSON parameter, as in `migrations_for`.
+        rows = self._db.query(
+            f"""WITH folders AS (
+                    SELECT uid COLLATE Latin1_General_100_BIN2 AS uid
+                    FROM OPENJSON(:folders) WITH (uid NVARCHAR(256) '$')
+                )
+                SELECT {COLUMNS} FROM rule_migrations
+                WHERE original_uid IS NOT NULL AND created_uid IS NOT NULL
+                  AND (team_id = :team_id
+                       OR (created_via = N'clone-and-delete'
+                           AND folder_uid IN (SELECT uid FROM folders)))
+                ORDER BY id""",
+            {"team_id": team_id, "folders": json.dumps(list(folder_uids))},
+        )
+        return [_row(row) for row in rows]
+
 
 class SqlRegistry:
     """The registry in `rule_migrations`; a read that can't be answered is RegistryUnavailableError."""
@@ -399,3 +422,7 @@ class SqlRegistry:
     def created_by_team(self, team_id: str) -> list[str]:
         with self._reader() as tx:
             return tx.created_by_team(team_id)
+
+    def originals_of_team(self, team_id: str, folder_uids: Collection[str]) -> list[MigrationRow]:
+        with self._reader() as tx:
+            return tx.originals_of_team(team_id, folder_uids)

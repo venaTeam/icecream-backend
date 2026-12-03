@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import date
 from typing import Annotated
 
@@ -20,10 +22,14 @@ from icecream.contract.models import (
     TabCounts,
     Weeks,
 )
-from icecream.deps import ServicesDep, require_session
+from icecream.deps import CallerDep, ServicesDep, require_session
 from icecream.errors import ApiError
+from icecream.grafana.access import FolderAccess
+from icecream.overview import build_overview
+from icecream.rules import load_team_rules, viewable_uids
 from icecream.teams import TEAM_NOT_FOUND
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/teams/{team_id}", dependencies=[Depends(require_session)])
 
 
@@ -36,9 +42,39 @@ async def weeks(team_id: str, services: ServicesDep) -> Weeks:
     return Weeks(weeks=rows, phase=rows[0].phase if rows else "no_data")
 
 
-@router.get("/overview", responses=errors(404, 501))
-async def overview(team_id: str, week: date | None = None, app: str | None = None) -> Overview:
-    not_built()
+@router.get("/overview", responses=errors(404))
+async def overview(
+    team_id: str,
+    caller: CallerDep,
+    services: ServicesDep,
+    week: date | None = None,
+    app: str | None = None,
+) -> Overview:
+    """Where every alert of the week stands (OV-1 to OV-6): the chosen week's alerts, the rules'
+    states of today. No week and no key is the empty form (`week` None); an unknown key is 404
+    `week_not_found`."""
+    team = await run_in_threadpool(services.teams.get, team_id)
+    if team is None:
+        raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+    rules, _, groups, chosen = await load_team_rules(services, team, week, app)
+    if chosen is None:
+        return build_overview(team, rules, None, [], "no_data", None, False)
+    weekly = services.weekly
+    # Only the loudest alert needs the caller's View; every total counts every alert (GR-2).
+    viewable = await FolderAccess(services.admin, caller, services.view_cache).can_view_all(
+        rules.folders
+    )
+    applications, phase, loudest = await asyncio.gather(
+        run_in_threadpool(weekly.applications, chosen.run_id),
+        run_in_threadpool(weekly.phase, team_id, chosen.run_id),
+        run_in_threadpool(weekly.loudest, chosen.run_id, app, viewable_uids(rules, viewable)),
+    )
+    # With no key the chosen week is the latest; with one, ask which that is.
+    newest = chosen if week is None else await run_in_threadpool(weekly.week, team_id, None)
+    latest = newest is not None and newest.run_id == chosen.run_id
+    answer = build_overview(team, rules, chosen, groups, phase, loudest, latest, applications)
+    log.info("[overview] team %s, week %s: %d alert(s)", team_id, chosen.key, answer.alerts)
+    return answer
 
 
 @router.get("/plan", responses=errors(404, 501))

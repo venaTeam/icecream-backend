@@ -219,6 +219,24 @@ class RegistryContract:
         assert registry.created_by_team(uid("T1")) == []  # compared exactly
         assert registry.created_by_team(uid("nobody")) == []
 
+    def test_originals_of_team_are_its_rows_and_clone_and_delete_of_its_folders(
+        self, registry: RegistryStore
+    ) -> None:
+        record(registry, "a", "a1", team=uid("t1"))
+        record(registry, "b", "b1", team=uid("t2"))
+        record(registry, "c", "c1", via="clone-and-delete", folder="f1")  # the old tool's, no team
+        record(registry, "d", "d1", folder="f1")  # a plain clone: f1 is the copy's folder
+        record(registry, "e", "e1", via="clone-and-delete", folder="f2")  # another team's folder
+        record(registry, "g", "g1", via="seed", folder="f1")  # a seed's folder is no proof
+        record(registry, None, "n", via="create", team=uid("t1"))  # no original
+        folders = [uid("f1"), uid("f3")]
+        assert pairs(registry.originals_of_team(uid("t1"), folders)) == [
+            (uid("a"), uid("a1")),
+            (uid("c"), uid("c1")),
+        ]
+        assert pairs(registry.originals_of_team(uid("t2"), [])) == [(uid("b"), uid("b1"))]
+        assert registry.originals_of_team(uid("T1"), [uid("F1")]) == []  # compared exactly
+
     def test_a_folder_is_seeded_once(self, registry: RegistryStore) -> None:
         assert not registry.is_folder_seeded(uid("f1"))
         registry.mark_folder_seeded(uid("f1"), 2)
