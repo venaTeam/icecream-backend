@@ -1832,12 +1832,24 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditIn"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Saved"
+                }
               }
             }
           },
@@ -1961,7 +1973,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
               }
             }
           },
@@ -2293,7 +2307,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/RuleForm"
+                }
               }
             }
           },
@@ -2385,12 +2401,24 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrateIn"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Migrated"
+                }
               }
             }
           },
@@ -2491,12 +2519,24 @@
       "post": {
         "summary": "Create Rule",
         "operationId": "create_rule_api_rules_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateIn"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
               }
             }
           },
@@ -3267,6 +3307,153 @@
           "not_checked"
         ]
       },
+      "CreateIn": {
+        "properties": {
+          "team": {
+            "type": "string",
+            "title": "Team"
+          },
+          "folder_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Url"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "team",
+          "values"
+        ],
+        "title": "CreateIn"
+      },
+      "Created": {
+        "properties": {
+          "rule": {
+            "$ref": "#/components/schemas/RuleRef"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "folder": {
+            "$ref": "#/components/schemas/FolderRef"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "url",
+          "folder"
+        ],
+        "title": "Created"
+      },
+      "Deleted": {
+        "properties": {
+          "deleted": {
+            "$ref": "#/components/schemas/RuleRef"
+          },
+          "folder": {
+            "$ref": "#/components/schemas/FolderRef"
+          },
+          "alerts": {
+            "type": "integer",
+            "title": "Alerts",
+            "description": "The rule's alerts of the latest week; they now say deleted."
+          },
+          "reopened_original": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The original that is migratable again, when a copy was deleted."
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted",
+          "folder",
+          "alerts",
+          "reopened_original"
+        ],
+        "title": "Deleted"
+      },
+      "EditIn": {
+        "properties": {
+          "team": {
+            "type": "string",
+            "title": "Team"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy"
+          },
+          "updated": {
+            "type": "string",
+            "title": "Updated",
+            "description": "The `updated` of the form the values came from."
+          }
+        },
+        "type": "object",
+        "required": [
+          "team",
+          "values",
+          "updated"
+        ],
+        "title": "EditIn"
+      },
       "ErrorBody": {
         "properties": {
           "error": {
@@ -3562,6 +3749,94 @@
           "login"
         ],
         "title": "Me"
+      },
+      "MigrateIn": {
+        "properties": {
+          "team": {
+            "type": "string",
+            "title": "Team"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "policy": {
+            "type": "string",
+            "title": "Policy"
+          },
+          "folder_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Url",
+            "description": "The copy's folder. None is the original's folder."
+          },
+          "delete_original": {
+            "type": "boolean",
+            "title": "Delete Original",
+            "default": false
+          },
+          "updated": {
+            "type": "string",
+            "title": "Updated",
+            "description": "The `updated` of the form the values came from."
+          }
+        },
+        "type": "object",
+        "required": [
+          "team",
+          "values",
+          "policy",
+          "updated"
+        ],
+        "title": "MigrateIn"
+      },
+      "Migrated": {
+        "properties": {
+          "copy": {
+            "$ref": "#/components/schemas/RuleRef"
+          },
+          "copy_url": {
+            "type": "string",
+            "title": "Copy Url"
+          },
+          "folder": {
+            "$ref": "#/components/schemas/FolderRef"
+          },
+          "original_deleted": {
+            "type": "boolean",
+            "title": "Original Deleted"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning",
+            "description": "What went wrong after the copy was made, for example that the original was not deleted."
+          }
+        },
+        "type": "object",
+        "required": [
+          "copy",
+          "copy_url",
+          "folder",
+          "original_deleted",
+          "warning"
+        ],
+        "title": "Migrated"
       },
       "MigrationInfo": {
         "properties": {
@@ -4029,6 +4304,75 @@
         ],
         "title": "RuleAlert"
       },
+      "RuleForm": {
+        "properties": {
+          "rule": {
+            "$ref": "#/components/schemas/RuleRow"
+          },
+          "folder": {
+            "$ref": "#/components/schemas/FolderRef"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Values",
+            "description": "Each field of the standard: the rule's value, or None when it has none."
+          },
+          "carried": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Carried",
+            "description": "The names of the fields that keep the rule's value."
+          },
+          "updated": {
+            "type": "string",
+            "title": "Updated",
+            "description": "The rule's `updated` in Grafana: sent back with the action."
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AlertRef"
+            },
+            "type": "array",
+            "title": "Alerts",
+            "description": "The rule's alerts of the week."
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy",
+            "description": "The rule's notification policy, if it has one."
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "folder",
+          "values",
+          "carried",
+          "updated",
+          "alerts",
+          "policy"
+        ],
+        "title": "RuleForm"
+      },
       "RulePage": {
         "properties": {
           "rule": {
@@ -4246,6 +4590,26 @@
           "rule_count"
         ],
         "title": "RulesPage"
+      },
+      "Saved": {
+        "properties": {
+          "rule": {
+            "$ref": "#/components/schemas/RuleRow"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/State"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "state",
+          "previous"
+        ],
+        "title": "Saved"
       },
       "SchemaVersion": {
         "type": "string",

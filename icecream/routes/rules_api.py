@@ -12,7 +12,20 @@ from fastapi import APIRouter, Depends
 from starlette.concurrency import run_in_threadpool
 
 from icecream.contract import errors, not_built
-from icecream.contract.models import FolderRules, Resolved, ResolveIn, RulePage
+from icecream.contract.models import (
+    Created,
+    CreateIn,
+    Deleted,
+    EditIn,
+    FolderRules,
+    Migrated,
+    MigrateIn,
+    Resolved,
+    ResolveIn,
+    RuleForm,
+    RulePage,
+    Saved,
+)
 from icecream.deps import CallerDep, ServicesDep, require_session
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
@@ -58,25 +71,25 @@ async def folder_rules(uid: str, team: str) -> FolderRules:
 
 
 @router.get("/api/rules/{uid}/form", responses=errors(404, 501))
-async def rule_form(uid: str, team: str) -> None:
+async def rule_form(uid: str, team: str) -> RuleForm:
     not_built()
 
 
 @router.post("/api/rules/{uid}/migrate", responses=errors(400, 404, 409, 501))
-async def migrate(uid: str) -> None:
+async def migrate(uid: str, body: MigrateIn) -> Migrated:
     not_built()
 
 
 @router.post("/api/rules", responses=errors(400, 409, 501))
-async def create_rule() -> None:
+async def create_rule(body: CreateIn) -> Created:
     not_built()
 
 
 @router.put("/api/rules/{uid}", responses=errors(400, 404, 409, 501))
-async def edit_rule(uid: str) -> None:
+async def edit_rule(uid: str, body: EditIn) -> Saved:
     not_built()
 
 
 @router.delete("/api/rules/{uid}", responses=errors(404, 409, 501))
-async def delete_rule(uid: str, team: str) -> None:
+async def delete_rule(uid: str, team: str) -> Deleted:
     not_built()

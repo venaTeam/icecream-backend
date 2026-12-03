@@ -388,3 +388,76 @@ class AlertPage(BaseModel):
 class TabCounts(BaseModel):
     to_fix: int
     rules: int
+
+
+class RuleForm(BaseModel):
+    rule: RuleRow
+    folder: FolderRef
+    values: dict[str, str | None] = Field(
+        description="Each field of the standard: the rule's value, or None when it has none."
+    )
+    carried: list[str] = Field(description="The names of the fields that keep the rule's value.")
+    updated: str = Field(description="The rule's `updated` in Grafana: sent back with the action.")
+    alerts: list[AlertRef] = Field(description="The rule's alerts of the week.")
+    policy: str | None = Field(description="The rule's notification policy, if it has one.")
+
+
+class MigrateIn(BaseModel):
+    team: str
+    values: dict[str, str]
+    policy: str
+    folder_url: str | None = Field(
+        default=None, description="The copy's folder. None is the original's folder."
+    )
+    delete_original: bool = False
+    updated: str = Field(description="The `updated` of the form the values came from.")
+
+
+class Migrated(BaseModel):
+    # `copy` would shadow a BaseModel method; it is the name on the wire.
+    model_config = ConfigDict(populate_by_name=True)
+
+    copy_: RuleRef = Field(alias="copy")
+    copy_url: str
+    folder: FolderRef
+    original_deleted: bool
+    warning: str | None = Field(
+        description="What went wrong after the copy was made, for example that the original "
+        "was not deleted."
+    )
+
+
+class CreateIn(BaseModel):
+    team: str
+    folder_url: str | None = None
+    title: str | None = None
+    values: dict[str, str]
+    policy: str | None = None
+
+
+class Created(BaseModel):
+    rule: RuleRef
+    url: str
+    folder: FolderRef
+
+
+class EditIn(BaseModel):
+    team: str
+    values: dict[str, str]
+    policy: str | None = None
+    updated: str = Field(description="The `updated` of the form the values came from.")
+
+
+class Saved(BaseModel):
+    rule: RuleRow
+    state: State
+    previous: State
+
+
+class Deleted(BaseModel):
+    deleted: RuleRef
+    folder: FolderRef
+    alerts: int = Field(description="The rule's alerts of the latest week; they now say deleted.")
+    reopened_original: RuleRef | None = Field(
+        description="The original that is migratable again, when a copy was deleted."
+    )

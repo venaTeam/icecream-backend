@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from icecream.actions.payloads import build_cloned_rule, build_skeleton_rule
 from icecream.aio import gather_limited
 from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
 from icecream.errors import (
@@ -434,52 +435,6 @@ async def update_rule_view(
         )
     except Exception as exc:
         return _rule_error(exc, "view-update")
-
-
-def build_cloned_rule(
-    original: dict[str, Any],
-    labels: dict[str, str],
-    annotations: dict[str, str],
-    folder_uid: str | None,
-) -> dict[str, Any]:
-    new_title = f"{original.get('title') or 'Alert rule'}-v2"
-    # Labels come only from the form (the standard fields); annotations are merged
-    # so an existing message or summary is kept unless overridden.
-    merged_annotations = {**(original.get("annotations") or {}), **annotations}
-    # Without its identifiers Grafana treats the rule as new.
-    rule = {
-        key: value
-        for key, value in original.items()
-        if key not in ("uid", "id", "updated", "updatedBy", "provenance")
-    }
-    if folder_uid:
-        rule["folderUID"] = folder_uid
-    return {**rule, "title": new_title, "labels": labels, "annotations": merged_annotations}
-
-
-def build_skeleton_rule(
-    folder_uid: str, title: str, labels: dict[str, str], annotations: dict[str, str]
-) -> dict[str, Any]:
-    return {
-        "title": title,
-        "folderUID": folder_uid,
-        "ruleGroup": "default",
-        "condition": "A",
-        "data": [
-            {
-                "refId": "A",
-                "queryType": "",
-                "relativeTimeRange": {"from": 300, "to": 0},
-                "datasourceUid": "__expr__",
-                "model": {"type": "math", "expression": "vector(0) == 1", "refId": "A"},
-            }
-        ],
-        "noDataState": "NoData",
-        "execErrState": "Alerting",
-        "for": "0",
-        "labels": labels,
-        "annotations": annotations,
-    }
 
 
 async def _perform_clone(

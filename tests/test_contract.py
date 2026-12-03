@@ -304,6 +304,64 @@ def test_weekly_route_parameters(schema: dict[str, Any]) -> None:
     assert {"$ref": "#/components/schemas/State"} in parameters["bucket"]["schema"]["anyOf"]
 
 
+# Stage 4: what the rule actions take and answer. An input's optional fields have a default.
+STAGE4_PROPERTIES = {
+    "RuleForm": {"rule", "folder", "values", "carried", "updated", "alerts", "policy"},
+    "MigrateIn": {"team", "values", "policy", "folder_url", "delete_original", "updated"},
+    "Migrated": {"copy", "copy_url", "folder", "original_deleted", "warning"},
+    "CreateIn": {"team", "folder_url", "title", "values", "policy"},
+    "Created": {"rule", "url", "folder"},
+    "EditIn": {"team", "values", "policy", "updated"},
+    "Saved": {"rule", "state", "previous"},
+    "Deleted": {"deleted", "folder", "alerts", "reopened_original"},
+}
+STAGE4_OPTIONAL = {
+    "MigrateIn": {"folder_url", "delete_original"},
+    "CreateIn": {"folder_url", "title", "policy"},
+    "EditIn": {"policy"},
+}
+# Each action's route: the body it takes, and the schema it answers.
+STAGE4_ROUTES = {
+    ("get", "/api/rules/{uid}/form"): (None, "RuleForm"),
+    ("post", "/api/rules/{uid}/migrate"): ("MigrateIn", "Migrated"),
+    ("post", "/api/rules"): ("CreateIn", "Created"),
+    ("put", "/api/rules/{uid}"): ("EditIn", "Saved"),
+    ("delete", "/api/rules/{uid}"): (None, "Deleted"),
+}
+
+
+def test_stage4_models(schema: dict[str, Any]) -> None:
+    schemas = schema["components"]["schemas"]
+    for name, properties in STAGE4_PROPERTIES.items():
+        assert set(schemas[name]["properties"]) == properties, name
+        optional = STAGE4_OPTIONAL.get(name, set())
+        assert set(schemas[name]["required"]) == properties - optional, name
+    # A nullable answer is `T | null`, never missing.
+    for name, field in (
+        ("RuleForm", "policy"),
+        ("Migrated", "warning"),
+        ("Deleted", "reopened_original"),
+    ):
+        assert {"type": "null"} in schemas[name]["properties"][field]["anyOf"], (name, field)
+    assert schemas["RuleForm"]["properties"]["alerts"]["items"] == {
+        "$ref": "#/components/schemas/AlertRef"
+    }
+
+
+@pytest.mark.parametrize(("route", "models"), STAGE4_ROUTES.items(), ids=str)
+def test_stage4_routes_name_their_models(
+    schema: dict[str, Any], route: tuple[str, str], models: tuple[str | None, str]
+) -> None:
+    method, path = route
+    body, answer = models
+    operation = schema["paths"][path][method]
+    ok = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert ok == {"$ref": f"#/components/schemas/{answer}"}
+    if body is not None:
+        sent = operation["requestBody"]["content"]["application/json"]["schema"]
+        assert sent == {"$ref": f"#/components/schemas/{body}"}
+
+
 @pytest.mark.parametrize(
     ("method", "path"), [route for route in PLANNED if route not in OPEN], ids=str
 )

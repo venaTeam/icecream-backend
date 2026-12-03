@@ -10,6 +10,7 @@ import httpx
 from alerts_bi_shared.db.connection import WebDatabasePool
 from fastapi import Depends, Request
 
+from icecream.audit import RuleChanges
 from icecream.compliance.client import ComplianceClient
 from icecream.config import Settings
 from icecream.errors import ApiError
@@ -32,6 +33,7 @@ class Services:
     settings: Settings
     pool: WebDatabasePool
     registry: RegistryStore
+    rule_changes: RuleChanges
     teams: TeamStore
     weekly: WeeklyReader
     sessions: SessionStore

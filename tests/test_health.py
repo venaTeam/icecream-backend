@@ -57,6 +57,7 @@ def test_schema_tables_are_the_agreed_nine() -> None:
         "icecream_alerts",
         "icecream_weeks",
         "portal_reviews",
+        "rule_changes",
     ]
     # `schema` is a reserved word: every column is bracketed in the probe.
     db = FakeDb()
