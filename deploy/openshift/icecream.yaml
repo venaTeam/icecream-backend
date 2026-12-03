@@ -1,0 +1,213 @@
+# OpenShift Template for Icecream: the backend, the frontend (nginx) and the Route for HOST.
+#
+# Do not edit values here. Fill a copy of values.example.env and render with:
+#   oc process --local -f icecream.yaml --param-file <values.env> --ignore-unknown-parameters -o yaml | oc apply -n <NAMESPACE> -f -
+# README.md is the complete procedure. It also creates what this Template reads but does not
+# hold: the Secret icecream-secrets (made from secrets.example.env) and, with legacy-route.yaml,
+# one Route for each host of LEGACY_HOSTS (a Template cannot repeat an object).
+#
+# Why the Secret is not an object here: applying a Secret with no values would blank the real
+# one on every upgrade. The backend reads each key below from it by name; a key that is missing
+# stops the pod with "couldn't find key", before it serves anything.
+#
+# Deploy into the project that holds the log collector (alerts-bi-admin README, "Ship logs to
+# Elasticsearch"): the collector's NetworkPolicy admits pods labelled app=icecream-backend in
+# its own project, and LOG_FORWARD_URL below names its Service without a project.
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: icecream
+  annotations:
+    description: Icecream, the weekly alert review and rule migration site (backend and nginx frontend).
+objects:
+  # The non-secret settings. The names are the ones the backend reads, so a parameter name
+  # can differ (COMPLIANCE_URL feeds COMPLIANCE_SERVICE_URL, ORIGIN feeds CORS_ORIGIN, SQL_SERVER
+  # feeds SQL_HOST). Credentials never go here: they are in the Secret icecream-secrets.
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: icecream-config
+      labels: {app: icecream-backend, app.kubernetes.io/part-of: icecream}
+    data:
+      GRAFANA_URL: "${GRAFANA_URL}"
+      COMPLIANCE_SERVICE_URL: "${COMPLIANCE_URL}"
+      CORS_ORIGIN: "${ORIGIN}"
+      SQL_HOST: "${SQL_SERVER}"
+      SQL_PORT: "${SQL_PORT}"
+      SQL_DATABASE: "${SQL_DATABASE}"
+      LOG_LEVEL: "${LOG_LEVEL}"
+      # The Route ends TLS, so the cookie is Secure.
+      SESSION_COOKIE_SECURE: "true"
+      # The log collector's Service, in this project: every record also goes to Elasticsearch.
+      LOG_FORWARD_URL: "http://alerts-bi-logs:9880"
+
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: icecream-backend
+      labels: {app: icecream-backend, app.kubernetes.io/part-of: icecream}
+    spec:
+      # One replica, replaced with Recreate: the rule cache lives in the process, and two
+      # copies would each ask Grafana for every rule.
+      replicas: 1
+      strategy: {type: Recreate}
+      selector: {matchLabels: {app: icecream-backend}}
+      template:
+        metadata:
+          labels: {app: icecream-backend, app.kubernetes.io/part-of: icecream}
+        spec:
+          # Nothing in the pod calls the OpenShift API.
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: icecream-backend
+              image: "${BACKEND_IMAGE}"
+              env:
+                - name: GRAFANA_ADMIN_TOKEN
+                  valueFrom: {secretKeyRef: {name: icecream-secrets, key: GRAFANA_ADMIN_TOKEN}}
+                - name: SESSION_SECRET
+                  valueFrom: {secretKeyRef: {name: icecream-secrets, key: SESSION_SECRET}}
+                - name: SQL_USER
+                  valueFrom: {secretKeyRef: {name: icecream-secrets, key: SQL_USER}}
+                - name: SQL_PASSWORD
+                  valueFrom: {secretKeyRef: {name: icecream-secrets, key: SQL_PASSWORD}}
+                # Empty: the route /api/rules/migration-status stays off.
+                - name: MIGRATION_STATUS_TOKEN
+                  valueFrom: {secretKeyRef: {name: icecream-secrets, key: MIGRATION_STATUS_TOKEN, optional: true}}
+              envFrom:
+                - configMapRef: {name: icecream-config}
+              # python -m icecream serves on UI_BACKEND_PORT, 3000 by default; the image's
+              # EXPOSE, the Service and the frontend's BACKEND_URL say the same (a test checks).
+              ports: [{name: http, containerPort: 3000}]
+              volumeMounts:
+                # The root filesystem is read-only; /tmp is where the cutover copies the old
+                # registry file (README.md).
+                - {name: tmp, mountPath: /tmp}
+              # /healthz needs SQL Server and admin's migrations. It is the readiness check, so a
+              # missing schema keeps the pod out of the Service; as liveness it restarts the pod
+              # only after two minutes of failures, so a short SQL outage does not.
+              readinessProbe:
+                httpGet: {path: /healthz, port: http}
+                initialDelaySeconds: 5
+                periodSeconds: 10
+                timeoutSeconds: 5
+              livenessProbe:
+                httpGet: {path: /healthz, port: http}
+                initialDelaySeconds: 30
+                periodSeconds: 20
+                timeoutSeconds: 5
+                failureThreshold: 6
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+          volumes:
+            - {name: tmp, emptyDir: {}}
+
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: icecream-backend
+      labels: {app: icecream-backend, app.kubernetes.io/part-of: icecream}
+    spec:
+      selector: {app: icecream-backend}
+      ports:
+        - {name: http, port: 3000, targetPort: http}
+
+  # nginx-unprivileged: serves the built app, sends /api/ to the backend, and answers
+  # index.html for every other path (deep links, and the old portal and migration-tool
+  # addresses, which the app redirects itself).
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: icecream-frontend
+      labels: {app: icecream-frontend, app.kubernetes.io/part-of: icecream}
+    spec:
+      replicas: 1
+      selector: {matchLabels: {app: icecream-frontend}}
+      template:
+        metadata:
+          labels: {app: icecream-frontend, app.kubernetes.io/part-of: icecream}
+        spec:
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: icecream-frontend
+              image: "${FRONTEND_IMAGE}"
+              env:
+                - {name: BACKEND_URL, value: "http://icecream-backend:3000"}
+              ports: [{name: http, containerPort: 8080}]
+              # nginx writes its pid and temporary files under /tmp, and its entrypoint writes
+              # the rendered site file into /etc/nginx/conf.d.
+              volumeMounts:
+                - {name: tmp, mountPath: /tmp}
+                - {name: conf, mountPath: /etc/nginx/conf.d}
+              readinessProbe:
+                httpGet: {path: /, port: http}
+                initialDelaySeconds: 3
+                periodSeconds: 10
+              livenessProbe:
+                httpGet: {path: /, port: http}
+                initialDelaySeconds: 15
+                periodSeconds: 20
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+          volumes:
+            - {name: tmp, emptyDir: {}}
+            - {name: conf, emptyDir: {}}
+
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: icecream-frontend
+      labels: {app: icecream-frontend, app.kubernetes.io/part-of: icecream}
+    spec:
+      selector: {app: icecream-frontend}
+      ports:
+        - {name: http, port: 8080, targetPort: http}
+
+  # The address people use. The old hosts are Routes to this same Service (legacy-route.yaml).
+  - apiVersion: route.openshift.io/v1
+    kind: Route
+    metadata:
+      name: icecream
+      labels: {app: icecream-frontend, app.kubernetes.io/part-of: icecream}
+    spec:
+      host: "${HOST}"
+      to: {kind: Service, name: icecream-frontend}
+      port: {targetPort: http}
+      tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}
+
+parameters:
+  - name: BACKEND_IMAGE
+    description: icecream-backend image by digest, <registry>/<repository>@sha256:<64 hex>.
+    required: true
+  - name: FRONTEND_IMAGE
+    description: icecream-frontend image by digest, <registry>/<repository>@sha256:<64 hex>.
+    required: true
+  - name: HOST
+    description: The address of Icecream, a host name without a scheme. The Route for it ends TLS.
+    required: true
+  - name: GRAFANA_URL
+    description: Grafana's base URL, which the backend calls for every sign-in and rule.
+    required: true
+  - name: COMPLIANCE_URL
+    description: The compliance service's base URL (the backend reads it as COMPLIANCE_SERVICE_URL).
+    required: true
+  - name: ORIGIN
+    description: The origin the browser sees, https://<HOST> (the backend reads it as CORS_ORIGIN, a comma list). The old hosts need no entry, because a request from a host is accepted by that host.
+    required: true
+  - name: SQL_SERVER
+    description: SQL Server's host name, reachable from the cluster (the backend reads it as SQL_HOST).
+    required: true
+  - name: SQL_PORT
+    description: SQL Server's port.
+    value: "1433"
+  - name: SQL_DATABASE
+    description: The database alerts-bi-admin's migrations have been applied to.
+    required: true
+  - name: LOG_LEVEL
+    description: debug, info, warn or error.
+    value: info

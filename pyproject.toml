@@ -23,6 +23,7 @@ pytest = "8.4.2"
 respx = "0.22.0"
 ruff = "0.15.14"
 mypy = "2.3.0"
+pyyaml = "6.0.4"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
