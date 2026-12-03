@@ -141,15 +141,21 @@ class GrafanaClient:
         self._check(status, path, "delete rule", uid)
 
     async def list_folders(self) -> list[dict[str, Any]]:
-        folders: list[dict[str, Any]] = []
+        """Every folder, nested ones too, as `{uid, title, ...}`. Grafana 12's `/api/folders`
+        lists only the root's children, so this pages through the search."""
+        folders: dict[str, dict[str, Any]] = {}
         page = 1
         while True:
-            batch = await self._get(f"/api/folders?limit={PAGE_SIZE}&page={page}", "list folders")
+            batch = await self._get(
+                f"/api/search?type=dash-folder&limit={PAGE_SIZE}&page={page}", "list folders"
+            )
             if not isinstance(batch, list):
                 raise TypeError("Grafana returned a non-list for the folders")
-            folders.extend(batch)
-            if len(batch) < PAGE_SIZE:
-                return folders
+            added = {folder["uid"]: folder for folder in batch if folder["uid"] not in folders}
+            folders.update(added)
+            # A page with nothing new: the server ignores `page`, so there is no end to wait for.
+            if len(batch) < PAGE_SIZE or not added:
+                return list(folders.values())
             page += 1
 
     async def get_folder_permissions(self, folder_uid: str) -> list[dict[str, Any]]:

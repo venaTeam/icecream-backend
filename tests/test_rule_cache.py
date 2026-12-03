@@ -15,7 +15,7 @@ from icecream.grafana.client import GrafanaClient
 from icecream.grafana.rule_cache import GrafanaUnavailable, RuleCache
 from tests.conftest import ADMIN_TOKEN, GRAFANA, RULES, FakeClock, grafana_rule
 
-FOLDERS = f"{GRAFANA}/api/folders"
+FOLDERS = f"{GRAFANA}/api/search"  # nested folders too; /api/folders lists the root only
 FOLDER_LIST = [{"uid": "f1", "title": "Ops"}]
 SECRET_BODY = "sk-SECRET rule payload"
 
@@ -24,6 +24,11 @@ SECRET_BODY = "sk-SECRET rule payload"
 def cache(clock: FakeClock) -> RuleCache:
     admin = GrafanaClient(httpx.AsyncClient(), GRAFANA, token=ADMIN_TOKEN, admin=True)
     return RuleCache(admin, clock=clock)
+
+
+async def list_folders() -> list[dict[str, Any]]:
+    admin = GrafanaClient(httpx.AsyncClient(), GRAFANA, token=ADMIN_TOKEN, admin=True)
+    return await admin.list_folders()
 
 
 @pytest.fixture
@@ -98,8 +103,14 @@ def test_failure_keeps_last_list(
         stale = await cache.snapshot()
         assert (stale.rules, stale.as_of, stale.stale) == (old.rules, old.as_of, True)
         assert stale.folders == {"f1": "Ops"}
-        # The next caller tries again, and a good answer clears the mark.
+        assert rules.call_count == 2
+        # Backed off: for 30 s the stale list is served with no new request.
+        clock.advance(29)
+        assert (await cache.snapshot()).stale
+        assert rules.call_count == 2
+        # Then one caller tries again, and a good answer clears the mark.
         rules.respond(json=[grafana_rule("r1", "One")])
+        clock.advance(2)
         fresh = await cache.snapshot()
         assert (set(fresh.rules), fresh.stale) == ({"r1"}, False)
         assert fresh.as_of > old.as_of
@@ -108,6 +119,28 @@ def test_failure_keeps_last_list(
 
     assert "refresh failed" in caplog.text
     assert SECRET_BODY not in caplog.text
+
+
+def test_put_and_drop_during_a_failed_refresh_survive(
+    cache: RuleCache, clock: FakeClock, rules: respx.Route
+) -> None:
+    async def slow_failure(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.01)
+        return httpx.Response(500)
+
+    async def scenario() -> None:
+        await cache.snapshot()
+        rules.mock(side_effect=slow_failure)
+        clock.advance(31)
+        refresh = asyncio.create_task(cache.snapshot())
+        await asyncio.sleep(0)
+        cache.put(grafana_rule("r3", "Three"))
+        cache.drop("r1")
+        stale = await refresh
+        assert (set(stale.rules), stale.stale) == ({"r2", "r3"}, True)
+        assert set((await cache.snapshot()).rules) == {"r2", "r3"}
+
+    asyncio.run(scenario())
 
 
 def test_no_list_yet_is_502(cache: RuleCache, rules: respx.Route) -> None:
@@ -215,14 +248,38 @@ def test_v2_by_routing(cache: RuleCache, rules: respx.Route) -> None:
 
 
 def test_list_folders_reads_pages_until_a_short_one(folders: respx.Route) -> None:
-    pages = {"1": [{"uid": f"f{i}", "title": "t"} for i in range(1000)], "2": FOLDER_LIST}
+    nested = {"uid": "sub", "title": "Sub", "folderUid": "f0"}
+    pages = {"1": [{"uid": f"f{i}", "title": "t"} for i in range(1000)], "2": [nested]}
     route = folders.mock(
         side_effect=lambda request: httpx.Response(200, json=pages[request.url.params["page"]])
     )
 
-    async def run() -> list[dict[str, Any]]:
-        admin = GrafanaClient(httpx.AsyncClient(), GRAFANA, token=ADMIN_TOKEN, admin=True)
-        return await admin.list_folders()
+    found = asyncio.run(list_folders())
 
-    assert len(asyncio.run(run())) == 1001
-    assert [call.request.url.params["limit"] for call in route.calls] == ["1000", "1000"]
+    assert len(found) == 1001
+    assert nested in found
+    params = [call.request.url.params for call in route.calls]
+    assert [(p["type"], p["limit"], p["page"]) for p in params] == [
+        ("dash-folder", "1000", "1"),
+        ("dash-folder", "1000", "2"),
+    ]
+
+
+def test_list_folders_stops_when_a_page_adds_nothing(folders: respx.Route) -> None:
+    """A server that ignores `page` answers the same full page again and again."""
+    page = [{"uid": f"f{i}", "title": "t"} for i in range(1000)]
+    folders.respond(json=page)
+
+    assert len(asyncio.run(list_folders())) == 1000
+    assert folders.call_count == 2
+
+
+def test_labels_and_annotations_stay_out_of_repr(cache: RuleCache, rules: respx.Route) -> None:
+    rules.respond(json=[grafana_rule("r1", "One", compliant=True)])
+
+    snapshot = asyncio.run(cache.snapshot())
+    text = repr(snapshot) + repr(snapshot.rules["r1"])
+
+    assert "CPU is high" not in text
+    assert "Appchi - ops" not in text
+    assert "r1" in text

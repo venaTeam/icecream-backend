@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -29,15 +29,16 @@ class LiveRule:
     uid: str
     title: str
     folder_uid: str
-    labels: Mapping[str, str]
-    annotations: Mapping[str, str]
+    # Out of repr: a rule's labels and annotations never reach a log or a traceback (NF-5).
+    labels: Mapping[str, str] = field(repr=False)
+    annotations: Mapping[str, str] = field(repr=False)
     updated: str
     schema: Literal["v1", "v2"]
 
 
 @dataclass(frozen=True)
 class Snapshot:
-    rules: Mapping[str, LiveRule]
+    rules: Mapping[str, LiveRule] = field(repr=False)
     folders: Mapping[str, str]  # uid -> title
     as_of: datetime  # when the rules were read from Grafana
     stale: bool  # the last refresh failed
@@ -117,13 +118,16 @@ class RuleCache:
                 }
                 self._folders_at = now
         except Exception as exc:
-            # shortcut: a failed refresh is retried by the next caller, upgrade to a back-off
-            # if the load on a down Grafana ever matters.
             log.warning("[rules] refresh failed: %s", failure(exc))
             self._attempts += 1
-            if previous is None:
+            # The current snapshot, not `previous`: it holds the puts and drops made meanwhile.
+            current = self._current
+            if current is None:
                 raise GrafanaUnavailable() from exc
-            self._current = replace(previous, stale=True)
+            # Counted as read now, so callers get the stale list for one TTL instead of each
+            # waiting out a down Grafana's timeout.
+            self._rules_at = now
+            self._current = replace(current, stale=True)
             return self._current
         _apply(rules, self._changed)
         self._rules_at = now
