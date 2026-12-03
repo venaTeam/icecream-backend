@@ -38,6 +38,9 @@ async def check_folder_permission(
     items = await admin.get_folder_permissions(folder_uid)
     team_ids = {team.get("id") for team in caller.data.teams}
     for item in items:
+        # A service account's grant is never the user's, even under the same login.
+        if item.get("isServiceAccount"):
+            continue
         permission = item.get("permission")
         # Fail closed: a grant without a known level grants nothing.
         if not isinstance(permission, str) or LEVELS.get(permission, 0) < level:

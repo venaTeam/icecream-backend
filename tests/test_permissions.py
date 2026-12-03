@@ -97,6 +97,14 @@ CASES: list[tuple[str, Caller, list[dict[str, Any]], FolderPermission, bool]] = 
     ("login-view-for-edit", BY_LOGIN, [grant("View", userLogin="carol")], EDIT, False),
     ("login-admin", BY_LOGIN, [grant("Admin", userLogin="carol")], EDIT, True),
     ("other-login", BY_LOGIN, [grant("Admin", userLogin="dave")], VIEW, False),
+    # a service account named like the user is not the user
+    (
+        "service-account-login",
+        BY_LOGIN,
+        [grant("Admin", userId=9, userLogin="carol", isServiceAccount=True)],
+        VIEW,
+        False,
+    ),
     (
         "empty-login-is-no-login",
         caller(None, login=""),
