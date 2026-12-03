@@ -629,6 +629,22 @@ async def test_backtest_switched_off(backend: IcecreamBackend, mock: respx.MockR
     assert error.code == "BACKTEST_DISABLED"
 
 
+async def test_an_unreadable_rule_group_falls_back_to_60_s_and_says_so(
+    backend: IcecreamBackend, mock: respx.MockRouter, caplog: pytest.LogCaptureFixture
+) -> None:
+    mock.get(f"{RULES}/t1").respond(json=THRESHOLD_RULE)
+    mock_permissions(mock, VIEW)
+    mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(
+        500, text="sk-BODY-canary"
+    )
+    route = mock.post(BACKTEST).respond(json=backtest_frame(["Alerting", "Normal"]))
+    await backend.dry_run("t1", threshold=None, for_=None)
+    assert json.loads(route.calls.last.request.content)["interval"] == "60s"
+    [line] = [r.getMessage() for r in caplog.records if "rule group interval" in r.getMessage()]
+    assert line.startswith("[assistant] rule group interval unavailable, using 60 s: ")
+    assert "sk-BODY-canary" not in caplog.text
+
+
 async def test_dry_run_refuses_an_unsafe_threshold(
     backend: IcecreamBackend, mock: respx.MockRouter
 ) -> None:

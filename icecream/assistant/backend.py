@@ -407,7 +407,8 @@ class IcecreamBackend:
             interval = await grafana.rule_group_interval(
                 str(rule.get("folderUID") or ""), str(rule.get("ruleGroup") or "")
             )
-        except Exception:
+        except Exception as exc:
+            log.warning("[assistant] rule group interval unavailable, using 60 s: %s", failure(exc))
             interval = 0
         interval = interval or DEFAULT_INTERVAL_S
         end_s = int(services.clock()) // interval * interval
