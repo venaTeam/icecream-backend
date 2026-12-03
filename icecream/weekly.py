@@ -106,7 +106,7 @@ PAGE_ALERTS = 25  # AL-1
 
 @dataclass(frozen=True)
 class AlertFilters:
-    """The Alerts route's parameters (AL-2). `q` is trimmed, None when empty."""
+    """The Alerts route's parameters (AL-2). `icecream.alerts.alerts_page` trims `q`."""
 
     app: str | None = None
     fix: bool = True

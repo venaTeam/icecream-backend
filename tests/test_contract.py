@@ -451,6 +451,7 @@ def test_folder_rules_counts_the_lanes(schema: dict[str, Any]) -> None:
         ("problem=bogus", 422),
         ("schema=v3", 422),
         ("page=0", 422),
+        ("page=100001", 422),
         ("q=" + "x" * 201, 422),
         ("week=not-a-date", 422),
     ],

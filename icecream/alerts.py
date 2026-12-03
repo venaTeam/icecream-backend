@@ -4,12 +4,15 @@ searched and paged in SQL (`WeeklyReader.alerts_page`), with today's lanes (`lan
 Visibility is an allow-list: only the rules the caller may View (`viewable_uids`) are named
 anywhere, as a row's rule, a letter, a search hit on a title, or a choice of the Rule filter. The
 letters are given over those rules only, so their sequence doesn't tell a hidden rule is there.
+An alert whose rule is Deleted is shown to everyone, like one with no rule, and without its rule
+(WK-10): the Overview's "Rule deleted" box has rows behind it whatever the caller may View.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import cast
 
 from icecream.contract.models import AlertRow, AlertsPage, Category, RuleRef, State
@@ -62,10 +65,20 @@ def alerts_page(
     may_view: Mapping[str, bool],
     applications: Sequence[str] = (),
 ) -> AlertsPage:
-    """The page of the week's alerts. `may_view` has an answer for each of `rules.folders`."""
-    visible = viewable_uids(rules, may_view)
+    """The page of the week's alerts. `may_view` has an answer for each of `rules.folders`;
+    `filters.q` is trimmed here."""
+    viewable = viewable_uids(rules, may_view)
     # The rules a row, a letter, a filter choice or a title search may name: viewable, not Deleted.
-    named = {uid for uid in visible if shown_rule(rules.facts(uid))}
+    named = {uid for uid in viewable if shown_rule(rules.facts(uid))}
+    # The rows shown: those of the rules named, and those of Deleted rules, shown without them.
+    visible = sorted(named | {v.uid for v in rules.views() if not shown_rule(v.facts)})
+    filters = replace(
+        filters,
+        q=(filters.q or "").strip() or None,
+        # A rule not named (hidden, Deleted or unknown) is no choice: it matches no alert. A uid
+        # is never empty (WK-11: an alert without one has no rule), so "" matches nothing.
+        rule=filters.rule if filters.rule is None or filters.rule in named else "",
+    )
     q = (filters.q or "").casefold()
     title_uids = [uid for uid in named if q and q in rules.title(uid).casefold()]
     problem_bits = sum(int(bit) for bit, tag in PROBLEM_TAG.items() if q and q in tag.casefold())

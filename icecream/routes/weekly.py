@@ -124,7 +124,7 @@ async def alerts(
     problem: Problem | None = None,
     rule: str | None = None,
     q: Annotated[str | None, Query(max_length=200)] = None,
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=100_000)] = 1,
 ) -> AlertsPage:
     """The week's alerts, 25 a page, filtered and searched in SQL (AL-1 to AL-4). The rows leave
     out the rules the caller may not View; `found` counts them (GR-2). No week and no key is the
@@ -144,20 +144,19 @@ async def alerts(
             omitted_folders=0,
             rules=[],
         )
-    filters = AlertFilters(app, fix, schema, bucket, problem, rule, (q or "").strip() or None, page)
+    filters = AlertFilters(
+        app=app, fix=fix, schema=schema, bucket=bucket, problem=problem, rule=rule, q=q, page=page
+    )
     access = FolderAccess(services.admin, caller, services.view_cache)
-
-    async def listed() -> AlertsPage:
-        viewable = await access.can_view_all(rules.folders)
-        return await run_in_threadpool(
-            alerts_page, services.weekly, team, rules, chosen, filters, viewable
-        )
-
-    applications, answer = await asyncio.gather(
-        run_in_threadpool(services.weekly.applications, chosen.run_id), listed()
+    applications, viewable = await asyncio.gather(
+        run_in_threadpool(services.weekly.applications, chosen.run_id),
+        access.can_view_all(rules.folders),
+    )
+    answer = await run_in_threadpool(
+        alerts_page, services.weekly, team, rules, chosen, filters, viewable, applications
     )
     log.info("[alerts] team %s, week %s: %d shown", team_id, chosen.key, answer.visible)
-    return answer.model_copy(update={"applications": applications})
+    return answer
 
 
 @router.get("/alerts/{alert_id}", responses=errors(404, 501))

@@ -3,10 +3,9 @@ Grafana faked over HTTP.
 
 Rows are written with the helpers of test_rules_route.py. Every id here starts `icecream-it-al-`
 and only those rows are deleted, before and after each test, so a run of another lane that shares
-the database keeps its own. `test_opens_on_to_fix` and `test_50000_alerts_returns_25` read the
-local stack's database (`icecream_local`) and write nothing; they run with `ICECREAM_STACK=1`, and
-then an unreadable database or a missing team is a failure. The second needs Data Pipelines' big
-week: admin's `scripts/load_icecream_sample.py --big-week 50000` on `icecream_local`.
+the database keeps its own. `test_opens_on_to_fix` reads the local stack's database
+(`icecream_local`) and writes nothing; it runs with `ICECREAM_STACK=1`, and then an unreadable
+database or a missing team is a failure.
 Run with `pytest -m integration -rs tests/integration/test_alerts_route.py`.
 """
 
@@ -443,6 +442,9 @@ def test_deleted_rule_hidden_from_rule_filter_and_search(
     # Its alerts are still in the numbers (WK-10), never in To fix (FR-5).
     assert body["found"]["alerts"] == 4
     assert read(client, team_id)["visible"] == 1
+    # Nor is it a choice of the Rule filter, asked for by hand (WK-10).
+    chosen = read(client, team_id, fix=False, rule=uid("gone"))
+    assert (chosen["visible"], chosen["found"]["alerts"], chosen["rows"]) == (0, 0, [])
 
 
 def test_no_rule_row(client: TestClient, pool: WebDatabasePool, grafana: Grafana) -> None:
@@ -464,8 +466,9 @@ def test_hidden_folder_rows_left_out_totals_kept(
     pool: WebDatabasePool,
     grafana: Grafana,
 ) -> None:
-    """GR-2, allow-list: `secret` sits in a folder the viewer may not View, `gone` in no known
-    folder; neither is named, and no count can tell what their alerts say."""
+    """GR-2, allow-list: `secret` sits in a folder the viewer may not View; it is never named, and
+    no count can tell what its alerts say. `gone` is Deleted: its alerts are shown to everyone,
+    without their rule (WK-10), as the Overview's "Rule deleted" box counts them."""
     team_id = team(pool, "Hidden", API, DB)
     grafana.serve([v1(rule("lat"), "Latency", API), v1(rule("secret"), "Classified rule", DB)])
     publish(
@@ -476,7 +479,7 @@ def test_hidden_folder_rows_left_out_totals_kept(
             *alert(
                 rule("secret"), Bit.HEARTBEAT, n=3, events=99, message="classified", app="vault"
             ),
-            *alert(rule("gone"), 0, n=2, events=50, message="classified"),
+            *alert(rule("gone"), 0, n=2, events=50, message="lost disk"),
             *alert(rule("lat"), 0, n=2, events=5, message="slow"),
             *alert(None, 0, events=1, message="orphan"),
         ],
@@ -489,8 +492,12 @@ def test_hidden_folder_rows_left_out_totals_kept(
         return read(viewer, team_id, fix=False, **query)
 
     body = page()
-    assert body["visible"] == 3 and body["found"]["alerts"] == 8
-    assert {row["message"] for row in body["rows"]} == {"slow", "orphan"}
+    assert body["visible"] == 5 and body["found"]["alerts"] == 8
+    assert {row["message"] for row in body["rows"]} == {"slow", "orphan", "lost disk"}
+    gone = [row for row in body["rows"] if row["message"] == "lost disk"]
+    assert [(row["rule"], row["rule_deleted"], row["letter"]) for row in gone] == [
+        (None, True, None)
+    ] * 2
     assert body["rules"] == [{"uid": uid("lat"), "title": "Latency"}]
     assert body["omitted_folders"] == 1  # DB (`gone` is Deleted: no listed rule, no folder)
     # The letters are over the rules the viewer may View: `lat` is A, whatever is louder.
@@ -499,7 +506,7 @@ def test_hidden_folder_rows_left_out_totals_kept(
     assert "secret" not in text and "Classified" not in text and "classified" not in text
     # Search can't probe: a hidden alert's message, title or uid moves no count.
     probe = [page(q=q) for q in ("classified", "Classified rule", "al-secret", "zz-nothing")]
-    assert {(p["visible"], p["found"]["alerts"]) for p in probe} == {(0, 5)}
+    assert {(p["visible"], p["found"]["alerts"]) for p in probe} == {(0, 3)}
     # Nor can the Rule filter: a hidden rule finds what a made-up one does.
     assert page(rule=uid("secret"))["found"] == page(rule=uid("nobody"))["found"]
     assert page(rule=uid("secret"))["found"]["alerts"] == 0
@@ -549,28 +556,41 @@ def test_opens_on_to_fix() -> None:
     assert (page.visible, page.found.alerts, len(page.rows)) == (12, 12, 12)
 
 
-def test_50000_alerts_returns_25() -> None:
-    """NF-3: a week of 50,000 alerts sends 25 rows, and counts them all in the database."""
-    _stack()
-    local = local_pool()
-    try:
-        record, weekly, rules, _, week = stack_rules(local, "data", None)
-        with local.connect() as db:
-            row = db.query_one(
-                "SELECT COUNT(*) AS n FROM icecream_alerts WHERE run_id = :run",
-                {"run": week.run_id},
-            )
-        assert row is not None and row["n"] == 50_000, (
-            "load the big week: admin's scripts/load_icecream_sample.py --big-week 50000"
-        )
-        everyone = FolderViews({}, admin=True)
-        alerts_page(weekly, record, rules, week, AlertFilters(fix=False), everyone)  # warm up
-        start = time.perf_counter()
-        page = alerts_page(weekly, record, rules, week, AlertFilters(fix=False), everyone)
-        took = time.perf_counter() - start
-    finally:
-        local.dispose()
+# 50,000 numbers, 0 to 49,999, from a cross join of digits: one set-based INSERT.
+BIG_WEEK_SQL = """WITH d AS (SELECT n FROM (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9))
+                   AS d (n)),
+     s AS (SELECT a.n + 10 * b.n + 100 * c.n + 1000 * e.n + 10000 * g.n AS i
+           FROM d AS a CROSS JOIN d AS b CROSS JOIN d AS c CROSS JOIN d AS e
+           CROSS JOIN (SELECT n FROM d WHERE n < 5) AS g)
+INSERT INTO run_icecream_alerts (run_id, alert_id, alert_schema, application, key_field, component,
+                                 message, rule_uid, problem_mask, checked, cycles, events,
+                                 first_seen, last_seen)
+SELECT :run_id, HASHBYTES('SHA2_256', CONCAT(:run_id, N'/', i)),
+       CASE WHEN i % 5 = 0 THEN N'v2' ELSE N'v1' END, CONCAT(N'app-', i % 7), CONCAT(N'k', i),
+       N'node', CONCAT(N'alert ', i), CONCAT(:rule, i % 20), i % 64, 1, i % 9, i % 101 + 1,
+       :now, :now
+FROM s"""
 
-    print(f"50,000 alerts: one page in {took * 1000:.0f} ms")
-    assert len(page.rows) == 25
-    assert page.visible == page.found.alerts == row["n"]
+
+def test_50000_alerts_returns_25(
+    client: TestClient, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    """NF-3: a week of 50,000 alerts sends 25 rows, and counts them all in the database."""
+    team_id = team(pool, "Big", API)
+    grafana.serve([v1(rule(f"big-{n}"), f"Big {n}", API) for n in range(20)])
+    run_id = publish(pool, team_id, "big", [])
+    with pool.connect() as db, db.transaction():
+        db.execute(BIG_WEEK_SQL, {"run_id": run_id, "rule": uid("big-"), "now": WEEK_2})
+
+    read(client, team_id, fix=False)  # warm up
+    start = time.perf_counter()
+    body = read(client, team_id, fix=False)
+    took = time.perf_counter() - start
+    deep = read(client, team_id, fix=False, page=2000, q="ALERT 4")
+
+    print(f"50,000 alerts: one page through the route in {took * 1000:.0f} ms")
+    assert len(body["rows"]) == 25
+    assert body["visible"] == body["found"]["alerts"] == 50_000
+    assert len({row["letter"] for row in body["rows"]}) > 1  # 20 rules, 2,500 alerts each
+    # "alert 4", "alert 4x", ... "alert 4xxxx": 1 + 10 + 100 + 1,000 + 10,000; the last page.
+    assert (deep["visible"], len(deep["rows"])) == (11_111, 0)
