@@ -234,7 +234,7 @@ class TestLoadFolderClassified:
         assert response.status_code == 502
         assert response.json() == {
             "error": "request_failed",
-            "message": "Failed to load standard schema: 500",
+            "message": "Something went wrong.",
         }
 
 

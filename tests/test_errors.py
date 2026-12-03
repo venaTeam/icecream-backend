@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
 import pytest
 import respx
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from icecream.config import Settings
+from icecream.errors import compliance_error, grafana_error
 from icecream.jsonio import JSON_BODY_LIMIT_BYTES
 from tests.conftest import COMPLIANCE, RULES, grafana_rule, memory_app, mock_permissions
 
@@ -228,4 +232,26 @@ def test_compliance_failure_on_load_answers_one_body(
     assert (response.status_code, response.json()) == (
         422,
         {"error": "compliance_error", "message": "Rule is bad."},
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "error", "message"),
+    [
+        (grafana_error, "request_failed", "Something went wrong."),
+        (compliance_error, "compliance_error", "The compliance service failed."),
+        (
+            lambda exc: grafana_error(exc, "compliance_error"),
+            "compliance_error",
+            "The compliance service failed.",
+        ),
+    ],
+)
+def test_an_unexpected_failure_never_shows_its_text(
+    answer: Callable[[Exception], JSONResponse], error: str, message: str
+) -> None:
+    response = answer(ValueError(f"bad value {SECRET}"))
+    assert (response.status_code, json.loads(response.body)) == (
+        502,
+        {"error": error, "message": message},
     )
