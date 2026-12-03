@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import stat
 from collections.abc import Iterator
 from pathlib import Path
@@ -14,6 +15,7 @@ import respx
 
 import seed_data
 import seed_grafana
+from icecream.cant_fire import query_can_never_fire
 from icecream.standard import classify_rule_against_schema
 
 GRAFANA = "http://grafana.test"
@@ -24,6 +26,8 @@ SAMPLE = json.loads((Path(seed_data.__file__).parent / "sample" / "mock_teams.js
 RULE_UIDS = {rule["uid"] for team in SAMPLE["teams"] for rule in team["rules"].values()}
 POLICIES = SAMPLE["policies"]
 CHECKOUT_OPERATOR = "Appchi - checkout"
+# The series the local Prometheus has (it scrapes only itself), and absent(), which fires on none.
+LOCAL_SERIES = re.compile(r"\b(up|absent\w*|(go|process|prometheus|promhttp|scrape|net)_\w+)\b")
 
 
 def _field(name: str, location: str, required: bool, **constraints: Any) -> dict[str, Any]:
@@ -190,8 +194,19 @@ def test_rule_shapes() -> None:
     for rule in rules.values():
         assert rule["ruleGroup"] == "local"
         assert rule["folderUID"] in SAMPLE["folders"]
-        # Nothing fires locally: the one query is `vector(0)` against a threshold of 1.
-        assert rule["data"] == seed_data.prometheus_query("vector(0)", 1)
+        # Nothing fires locally: a query on a series this Prometheus doesn't have, no data is OK.
+        [query, *_] = rule["data"]
+        assert query["datasourceUid"] == seed_data.DATA_SOURCE_UID
+        assert rule["noDataState"] == "OK"
+        assert not LOCAL_SERIES.search(query["model"]["expr"]), rule["uid"]
+    # Exactly two ready-to-migrate v1 rules, of two teams, can never fire (Can't fire).
+    dead = {uid for uid, rule in rules.items() if query_can_never_fire(rule)}
+    assert dead == {"coupon-service-errors", "snapshot-size-jump"}
+    assert all(rules[uid]["data"] == seed_data.prometheus_query("vector(0)", 1) for uid in dead)
+    # A migrated copy queries what its original does.
+    copies = [uid for uid in rules if uid.endswith("-v2")]
+    assert len(copies) == 9
+    assert all(rules[uid]["data"] == rules[uid.removesuffix("-v2")]["data"] for uid in copies)
 
     for rule in rules.values():
         verdict = classify_rule_against_schema(STANDARD, rule["labels"], rule["annotations"])

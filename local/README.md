@@ -104,7 +104,10 @@ mock's invented sample in `local/sample/mock_teams.json` (six teams, 71 rules). 
 - every rule of every team, with the mock's UID, title, folder, labels and annotations, in the
   group `local`. A v1 rule has no `Send-Alert` (its shape is a placeholder, see below). A v2 rule
   has `Send-Alert` and its `Appchi - <operator>` label set to `true`. A rule listed by two teams
-  is created once. Every rule queries `vector(0)`, so nothing fires locally;
+  is created once. Each rule has a query that fits its title (`QUERIES` in `seed_data.py`) on
+  series this Prometheus doesn't have, so nothing fires locally. Two ready-to-migrate rules,
+  `coupon-service-errors` and `snapshot-size-jump`, query `vector(0)`: they can never fire, so
+  Icecream shows them as Can't fire, in the Delete lane;
 - the service account `icecream-local` (role Admin) and a token for it.
 
 It writes `GRAFANA_URL` and `GRAFANA_ADMIN_TOKEN` into the repository's `.env` (git-ignored, mode
