@@ -9,6 +9,7 @@ log line has the exception's class only: SQL Server's own text can quote a value
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ from alerts_bi_shared.db.connection import Database, WebDatabasePool
 from alerts_bi_shared.logging_setup import log
 
 from icecream.contract.models import (
+    AlertRef,
     HistoryRow,
     Loudest,
     Phase,
@@ -191,6 +193,29 @@ ORDER BY ISNULL(a.cycles, -1) DESC, a.events DESC, a.alert_id"""
 LETTERS_SQL = """SELECT rule_uid, COUNT(*) AS alerts, MAX(events) AS loudest FROM icecream_alerts
 WHERE run_id = :run_id AND rule_uid IS NOT NULL GROUP BY rule_uid"""
 
+# PG-1: one alert of the week with its bucket (the Alerts row's lane or category). `a.alert_id` is
+# the key, so a week's other alerts, or another team's, never match.
+ALERT_SQL = f"""SELECT a.window_start, a.window_end, a.run_id, a.alert_id, a.alert_schema,
+       a.application, a.key_field, a.component, a.node_name, a.message, a.severity, a.rule_uid,
+       a.rule_url, a.problem_mask, a.checked, a.cycles, a.events, a.active_seconds, a.first_seen,
+       a.last_seen, {BUCKET_SQL} AS bucket
+FROM icecream_alerts AS a
+{FACTS_JOIN}
+WHERE a.run_id = :run_id AND a.alert_id = :alert_id"""
+
+# PG-2: the week's other alerts of one rule, most events first, as `rule_alerts` orders them.
+SIBLINGS_SQL = """SELECT alert_id, message FROM icecream_alerts
+WHERE run_id = :run_id AND rule_uid = :rule_uid AND alert_id <> :alert_id
+ORDER BY events DESC, first_seen, alert_id"""
+
+# The To fix tab (FR-5): every alert of the week, every application, by the same CASE as Alerts.
+TO_FIX_COUNT_SQL = f"""SELECT ISNULL(SUM({TO_FIX_SQL}), 0) AS to_fix FROM icecream_alerts AS a
+{FACTS_JOIN}
+WHERE a.run_id = :run_id"""
+
+# An alert id is the hex of a SHA-256: 64 lowercase characters, or it is no alert's.
+ALERT_ID = re.compile(r"[0-9a-f]{64}")
+
 
 def _like(q: str) -> str:
     """`q` as a LIKE pattern that matches it literally anywhere (ESCAPE '\\': that one first)."""
@@ -201,6 +226,23 @@ def _like(q: str) -> str:
 
 def _week(row: dict[str, Any]) -> Week:
     return Week(row["run_id"], row["window_start"], row["window_end"], row["window_end"].date())
+
+
+def _record(row: dict[str, Any]) -> AlertRecord:
+    """An alert from a row with its columns (any others, like a bucket, are left)."""
+    return AlertRecord(
+        **{
+            name: row[name]
+            for name in AlertRecord.__dataclass_fields__
+            if name not in ("alert_id", "checked")
+        },
+        alert_id=bytes(row["alert_id"]).hex(),
+        checked=bool(row["checked"]),
+    )
+
+
+def _fired(rows: list[dict[str, Any]]) -> list[FiredRule]:
+    return [FiredRule(row["rule_uid"], row["alerts"], int(row["loudest"])) for row in rows]
 
 
 class WeeklyReader:
@@ -473,28 +515,45 @@ class WeeklyReader:
             cycles=None if first["found_cycles"] is None else int(first["found_cycles"]),
             events=int(first["found_events"]),
         )
-        page = [
-            (
-                AlertRecord(
-                    **{
-                        name: row[name]
-                        for name in AlertRecord.__dataclass_fields__
-                        if name not in ("alert_id", "checked")
-                    },
-                    alert_id=bytes(row["alert_id"]).hex(),
-                    checked=bool(row["checked"]),
-                ),
-                row["bucket"],
+        page = [(_record(row), row["bucket"]) for row in rows if row["alert_id"] is not None]
+        return page, first["visible"], found, _fired(fired)
+
+    def alert(self, run_id: str, alert_id: str, facts: str) -> tuple[AlertRecord, str] | None:
+        """One alert of the week with its `BUCKET_SQL` value; None for one the week doesn't have,
+        and for an id that is not 64 lowercase hex (it can be no alert's). `facts` is
+        `facts_json(rules)`."""
+        if not ALERT_ID.fullmatch(alert_id):
+            return None
+        with self._db() as db:
+            row = db.query_one(
+                ALERT_SQL,
+                {"run_id": run_id, "alert_id": bytes.fromhex(alert_id), "facts": facts},
             )
-            for row in rows
-            if row["alert_id"] is not None
+        return None if row is None else (_record(row), row["bucket"])
+
+    def siblings(self, run_id: str, alert_id: str, rule_uid: str) -> list[AlertRef]:
+        """The week's other alerts of the rule, most events first (PG-2)."""
+        # shortcut: every sibling, as `rule_alerts` reads every alert of the rule; cap or page when
+        # the weekly plan sets the alert-list limit (a product call).
+        with self._db() as db:
+            rows = db.query(
+                SIBLINGS_SQL,
+                {"run_id": run_id, "rule_uid": rule_uid, "alert_id": bytes.fromhex(alert_id)},
+            )
+        return [
+            AlertRef(alert_id=bytes(r["alert_id"]).hex(), message=r["message"] or "") for r in rows
         ]
-        return (
-            page,
-            first["visible"],
-            found,
-            [FiredRule(row["rule_uid"], row["alerts"], int(row["loudest"])) for row in fired],
-        )
+
+    def fired(self, run_id: str) -> list[FiredRule]:
+        """Every rule of the week with its count and loudest alert (AL-4)."""
+        with self._db() as db:
+            return _fired(db.query(LETTERS_SQL, {"run_id": run_id}))
+
+    def to_fix_count(self, run_id: str, facts: str) -> int:
+        """The week's alerts in To fix, every application: the tab's number."""
+        with self._db() as db:
+            row = db.query_one(TO_FIX_COUNT_SQL, {"run_id": run_id, "facts": facts})
+        return 0 if row is None else int(row["to_fix"])
 
     def rule_alerts(self, run_id: str, rule_uid: str) -> list[AlertRecord]:
         """The alerts of one rule in one week, most events first (RP-2)."""
@@ -510,9 +569,4 @@ class WeeklyReader:
                    ORDER BY events DESC, first_seen, alert_id""",
                 {"run_id": run_id, "rule_uid": rule_uid},
             )
-        return [
-            AlertRecord(
-                **{**row, "alert_id": bytes(row["alert_id"]).hex(), "checked": bool(row["checked"])}
-            )
-            for row in rows
-        ]
+        return [_record(row) for row in rows]
