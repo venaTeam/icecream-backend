@@ -112,9 +112,21 @@ def test_login_takes_login_in_and_answers_me(schema: dict[str, Any]) -> None:
     )
 
 
-def test_rule_row_names_its_schema(schema: dict[str, Any]) -> None:
-    row = schema["components"]["schemas"]["RuleRow"]
-    assert set(row["properties"]) == {
+STAGE2_PROPERTIES = {
+    "RuleRef": {"uid", "title"},
+    "StandardField": {
+        "name",
+        "kind",
+        "required",
+        "allowed",
+        "max_length",
+        "min_length",
+        "default",
+        "exact",
+        "starts_with",
+        "description",
+    },
+    "RuleRow": {
         "uid",
         "title",
         "schema",
@@ -123,7 +135,43 @@ def test_rule_row_names_its_schema(schema: dict[str, Any]) -> None:
         "alerts",
         "url",
         "migrated",
-    }
+        "folder",
+        "copy_of",
+        "new",
+        "elsewhere",
+        "checked",
+    },
+    "FolderSection": {"folder", "v1_left", "migrated", "v2", "rules"},
+    "RulesPage": {"as_of", "stale", "counts", "omitted_folders", "sections", "rule_count"},
+    "RuleAlert": {
+        "alert_id",
+        "message",
+        "application",
+        "component",
+        "lane",
+        "category",
+        "cycles",
+        "events",
+    },
+    "NameValue": {"name", "value"},
+    "MigrationInfo": {"migrated", "original", "new"},
+    "RulePage": {"rule", "labels", "alerts", "what_to_fix", "migration", "as_of", "stale"},
+}
+
+
+def test_stage2_models(schema: dict[str, Any]) -> None:
+    schemas = schema["components"]["schemas"]
+    for name, properties in STAGE2_PROPERTIES.items():
+        assert set(schemas[name]["properties"]) == properties, name
+        # Every field is required; a nullable one is `T | null`, never optional.
+        assert set(schemas[name]["required"]) == properties, name
+    assert schemas["Category"]["enum"] == [
+        "meets_standard",
+        "better_message",
+        "should_delete",
+        "not_checked",
+    ]
+    assert "/api/team-names" not in schema["paths"]
 
 
 @pytest.mark.parametrize(
@@ -139,8 +187,12 @@ def test_stub_answers_501(logged_in: TestClient) -> None:
     assert (response.status_code, response.json()) == (501, NOT_BUILT)
 
 
-@pytest.mark.parametrize("path", ["/api/rules/{uid}", "/api/folders/{uid}/rules"])
-def test_rules_read_names_team(schema: dict[str, Any], logged_in: TestClient, path: str) -> None:
+@pytest.mark.parametrize(
+    ("path", "built"), [("/api/rules/{uid}", True), ("/api/folders/{uid}/rules", False)]
+)
+def test_rules_read_names_team(
+    schema: dict[str, Any], logged_in: TestClient, path: str, built: bool
+) -> None:
     parameters = schema["paths"][path]["get"]["parameters"]
     team = next(p for p in parameters if p["name"] == "team")
     assert (team["in"], team["required"]) == ("query", True)
@@ -151,7 +203,8 @@ def test_rules_read_names_team(schema: dict[str, Any], logged_in: TestClient, pa
         422,
         {"query.team": "Field required"},
     )
-    assert logged_in.get(url, params={"team": "t1"}).status_code == 501
+    if not built:  # the rule page's answers are tested in tests/integration/test_rule_page.py
+        assert logged_in.get(url, params={"team": "t1"}).status_code == 501
 
 
 @pytest.mark.parametrize(
@@ -170,8 +223,8 @@ def test_alerts_parameters_are_checked(logged_in: TestClient, query: str, status
 
 
 def test_rules_state_is_checked(logged_in: TestClient) -> None:
-    assert logged_in.get("/api/teams/t1/rules?state=migrated").status_code == 501
     assert logged_in.get("/api/teams/t1/rules?state=bogus").status_code == 422
+    assert logged_in.get("/api/teams/t1/rules?week=not-a-date").status_code == 422
 
 
 def test_openapi_served_without_a_session(client: TestClient, schema: dict[str, Any]) -> None:

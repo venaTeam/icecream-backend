@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from icecream.aio import gather_limited
 from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
@@ -26,8 +27,7 @@ from icecream.errors import (
     grafana_error,
 )
 from icecream.grafana.client import GrafanaClient
-from icecream.grafana.errors import FolderNotFoundError, RuleNotFoundError
-from icecream.jsonio import dumps
+from icecream.grafana.errors import FolderNotFoundError, RuleNotFoundError, failure
 from icecream.permissions import FolderPermission, check_folder_permission
 from icecream.registry.flags import RegistryRule, compute_migrated_flags, seed_folder
 from icecream.standard import StandardSchema, classify_rule_against_schema, validate_clone_payload
@@ -97,7 +97,7 @@ def _rule_result(action: str, uid: Any, rule_url: str, title: str) -> dict[str, 
 
 
 def _rule_error(exc: Exception, route: str) -> JSONResponse:
-    log.error("[%s] error: %s", route, exc)
+    log.error("[%s] failed: %s", route, failure(exc))
     return grafana_error(exc)
 
 
@@ -140,14 +140,18 @@ async def load_rule(request: Request, caller: CallerDep, services: ServicesDep) 
                 data["folder_uid"] = folder_uid
             # An already-migrated rule still opens; the frontend shows a warning. On a
             # failed copy check the flag stays unset (a missing badge is recoverable).
-            previous = services.registry.latest_migration_for_original(data["rule_uid"])
+            previous = await run_in_threadpool(
+                services.registry.latest_migration_for_original, data["rule_uid"]
+            )
             if previous is not None and previous.created_uid:
                 try:
                     if await _copy_exists(services.admin, previous.created_uid):
                         data["migrated"] = True
                 except Exception as exc:
                     log.warning(
-                        "[load] copy-exists check for %s failed: %s", previous.created_uid, exc
+                        "[load] copy-exists check for %s failed: %s",
+                        previous.created_uid,
+                        failure(exc),
                     )
         return JSONResponse(data, status_code=response.status_code)
     except Exception as exc:
@@ -185,7 +189,7 @@ async def load_rule_list(
             partial(_list_entry, services, schema, url, can_view) for url in rule_urls
         )
     except Exception as exc:
-        log.error("[load-list] error: %s", exc)
+        log.error("[load-list] failed: %s", failure(exc))
         return grafana_error(exc)
     rules: dict[str, dict[str, Any]] = {}
     for is_rule, entry in entries:
@@ -224,14 +228,16 @@ async def _list_entry(
         schema, rule.get("labels") or {}, rule.get("annotations") or {}
     ):
         return skipped("already_v2", "Already on the v2 standard.")
-    previous = services.registry.latest_migration_for_original(uid)
+    previous = await run_in_threadpool(services.registry.latest_migration_for_original, uid)
     if previous is not None and previous.created_uid:
         try:
             copy_exists = await _copy_exists(services.admin, previous.created_uid)
         except Exception as exc:
             # As in /load: list the rule; the clone's own check still blocks a duplicate.
             log.warning(
-                "[load-list] copy-exists check for %s failed: %s", previous.created_uid, exc
+                "[load-list] copy-exists check for %s failed: %s",
+                previous.created_uid,
+                failure(exc),
             )
             copy_exists = False
         if copy_exists:
@@ -274,7 +280,7 @@ async def load_folder(request: Request, caller: CallerDep, services: ServicesDep
         ]
         return JSONResponse({"folder_uid": folder_uid, "rules": items})
     except Exception as exc:
-        log.error("[load-folder] error: %s", exc)
+        log.error("[load-folder] failed: %s", failure(exc))
         return grafana_error(exc)
 
 
@@ -309,7 +315,8 @@ async def load_folder_classified(
         # One-time seeder pass on the first load of this folder (plan section 6),
         # over the rules fetched above; no extra Grafana calls.
         try:
-            seed_folder(
+            await run_in_threadpool(
+                seed_folder,
                 services.registry,
                 folder_uid,
                 [
@@ -323,11 +330,14 @@ async def load_folder_classified(
                 ],
                 schema,
             )
-        except Exception:
-            # A registry failure must never break the folder load.
-            log.warning("[load-folder-classified] seeding failed", exc_info=True)
+        except Exception as exc:
+            # A registry failure must never break the folder load. No traceback: a SQL error
+            # carries the rows it was sent.
+            log.warning("[load-folder-classified] seeding %s failed: %s", folder_uid, failure(exc))
 
-        flags = compute_migrated_flags(services.registry, folder_uid, {rule["uid"] for rule in v2})
+        flags = await run_in_threadpool(
+            compute_migrated_flags, services.registry, folder_uid, {rule["uid"] for rule in v2}
+        )
         for rule in v1:
             if flags.get(rule["uid"]):
                 rule["migrated"] = True
@@ -338,7 +348,7 @@ async def load_folder_classified(
             {"folder_uid": folder_uid, "counts": {"v1": len(v1), "v2": len(v2)}, "v1": v1, "v2": v2}
         )
     except Exception as exc:
-        log.error("[load-folder-classified] error: %s", exc)
+        log.error("[load-folder-classified] failed: %s", failure(exc))
         return grafana_error(exc)
 
 
@@ -363,7 +373,13 @@ async def delete_rule_view(uid: str, caller: CallerDep, services: ServicesDep) -
         log.info("[view-delete] deleting rule %s", uid)
         await services.admin.delete_rule(uid)
         # Audit note only: the copy-exists guard makes the original migratable again.
-        services.registry.record_view_delete(uid, rule.get("title") or "", folder_uid, caller.login)
+        await run_in_threadpool(
+            services.registry.record_view_delete,
+            uid,
+            rule.get("title") or "",
+            folder_uid,
+            caller.login,
+        )
         return JSONResponse({"status": "ok", "deleted": uid})
     except Exception as exc:
         return _rule_error(exc, "view-delete")
@@ -478,12 +494,11 @@ async def _perform_clone(
     admin = services.admin
     log.info("[clone] fetching original rule %s", uid)
     original = await admin.get_rule(uid)
-    log.info("[clone] fetched rule title: %s", original.get("title"))
 
     # Click-time registry re-check: a rule migrated moments ago (same batch, or
     # another user) is not cloned again while its copy exists. Only a 404 means
     # the copy is gone; any other failure blocks, so nothing duplicates silently.
-    previous = services.registry.latest_migration_for_original(uid)
+    previous = await run_in_threadpool(services.registry.latest_migration_for_original, uid)
     if previous is not None and previous.created_uid:
         try:
             exists = await _copy_exists(admin, previous.created_uid)
@@ -491,7 +506,7 @@ async def _perform_clone(
             log.warning(
                 "[clone] copy-exists check for %s failed — blocking re-clone to stay safe: %s",
                 previous.created_uid,
-                exc,
+                failure(exc),
             )
             raise ApiError(
                 502,
@@ -542,7 +557,7 @@ async def _perform_clone(
     cloned = build_cloned_rule(original, body.labels, body.annotations, dest_folder_uid)
     new_title = cloned["title"]
 
-    log.info("[clone] checking for existing rule titled: %s", new_title)
+    log.info("[clone] checking folder %s for an existing copy of %s", dest_folder_uid, uid)
     # Title match in the destination folder only: a global match could overwrite
     # an unrelated rule in a folder the caller can't see (the admin account can).
     existing = next(
@@ -558,13 +573,12 @@ async def _perform_clone(
         result = await admin.update_rule(existing["uid"], {**cloned, "uid": existing["uid"]})
         action = "updated"
     else:
-        log.info("[clone] creating new rule with title: %s", new_title)
+        log.info("[clone] creating the copy of %s in folder %s", uid, dest_folder_uid)
         result = await admin.create_editable_rule(cloned)
         action = "created"
-    log.info("[clone] %s rule response: %s", action, result)
-
     grafana_url = services.settings.grafana_url
     new_uid = result.get("uid") or (existing or {}).get("uid")
+    log.info("[clone] %s rule %s", action, new_uid)
     rule_url = (
         rule_view_url(grafana_url, new_uid)
         if new_uid
@@ -574,7 +588,8 @@ async def _perform_clone(
     # Recorded as soon as the copy exists, so a later failure can't leave it unrecorded.
     row_id = None
     if new_uid:
-        row_id = services.registry.record_migration(
+        row_id = await run_in_threadpool(
+            services.registry.record_migration,
             original_uid=original.get("uid") or None,
             original_title=original.get("title") or None,
             created_uid=new_uid,
@@ -609,7 +624,7 @@ async def clone_and_delete_rule(
         log.info("[clone-and-delete] deleting original rule %s", uid)
         await services.admin.delete_rule(uid)
         if row_id is not None:
-            services.registry.mark_original_deleted(row_id)
+            await run_in_threadpool(services.registry.mark_original_deleted, row_id)
         return JSONResponse({**result, "original_deleted": True})
     except Exception as exc:
         return _rule_error(exc, "clone-and-delete")
@@ -620,7 +635,6 @@ async def create_rule(request: Request, caller: CallerDep, services: ServicesDep
     body = await parse_body(
         request, CreateRuleBody, "folder_url, title, labels and annotations are required."
     )
-    log.info("[create] request: %s", dumps(body.model_dump()))
     try:
         schema = await services.standard_schema.get()
         missing = validate_clone_payload(schema, body.labels, body.annotations)
@@ -637,10 +651,9 @@ async def create_rule(request: Request, caller: CallerDep, services: ServicesDep
             )
 
         rule = build_skeleton_rule(folder_uid, body.title, body.labels, body.annotations)
-        log.info("[create] rule payload: %s", dumps(rule))
         result = await services.admin.create_editable_rule(rule)
-        log.info("[create] grafana response: %s", dumps(result))
         new_uid = result.get("uid")
+        log.info("[create] created rule %s", new_uid)
         grafana_url = services.settings.grafana_url
         rule_url = (
             rule_view_url(grafana_url, new_uid)
@@ -650,7 +663,8 @@ async def create_rule(request: Request, caller: CallerDep, services: ServicesDep
 
         # A brand-new rule has no original; the row is history.
         if new_uid:
-            services.registry.record_migration(
+            await run_in_threadpool(
+                services.registry.record_migration,
                 original_uid=None,
                 original_title=None,
                 created_uid=new_uid,

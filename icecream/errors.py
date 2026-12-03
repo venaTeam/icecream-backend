@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import httpx
@@ -16,10 +17,14 @@ from icecream.grafana.errors import (
     GrafanaAPIError,
     GrafanaError,
     RuleNotFoundError,
+    failure,
 )
+
+log = logging.getLogger(__name__)
 
 ADMIN_ERROR = "grafana_admin_error"
 COMPLIANCE_FAILED = "The compliance service failed."
+SOMETHING_WRONG = "Something went wrong."
 
 
 class ApiError(Exception):
@@ -40,6 +45,10 @@ class DatabaseUnavailableError(ApiError):
 
     def __init__(self) -> None:
         super().__init__(503, "database_unavailable", "The database can't be reached. Try again.")
+
+
+class RegistryUnavailableError(DatabaseUnavailableError):
+    """The migration registry can't be read: answered as 503, never as "not migrated"."""
 
 
 class BodyError(Exception):
@@ -64,7 +73,9 @@ def compliance_error(exc: Exception) -> JSONResponse:
     """A call to the compliance service failed outright (network, bad JSON, ...)."""
     if isinstance(exc, ApiError | GrafanaError):
         return grafana_error(exc, "compliance_error")
-    return error_response(502, "compliance_error", str(exc))
+    # Never the exception's text: it can quote what the service or Grafana answered.
+    log.warning("[compliance] call failed: %s", failure(exc))
+    return error_response(502, "compliance_error", COMPLIANCE_FAILED)
 
 
 def compliance_answer(response: httpx.Response) -> JSONResponse:
@@ -96,7 +107,9 @@ def grafana_error(exc: Exception, fallback_error: str = "request_failed") -> JSO
     if isinstance(exc, GrafanaAPIError):
         status = 403 if exc.status_code == 403 else 502 if exc.status_code >= 500 else 400
         return error_response(status, "grafana_error", str(exc))
-    return error_response(502, fallback_error, str(exc))
+    # Never the exception's text: a ValueError on Grafana's own values can quote them.
+    message = COMPLIANCE_FAILED if fallback_error == "compliance_error" else SOMETHING_WRONG
+    return error_response(502, fallback_error, message)
 
 
 # Starlette's own 404 and 405 (and any HTTPException a route raises) by status.
@@ -127,8 +140,11 @@ def register_error_handlers(app: FastAPI) -> None:
         # Only the validation message: `input` and `ctx` can hold what was submitted.
         fields: dict[str, str] = {}
         for problem in problems:
-            name = ".".join(str(part) for part in problem["loc"] if part != "body")
-            fields.setdefault(name or "body", problem["msg"])
+            # A body field by its path in the body (a nested key may itself be `body`);
+            # query, path and header fields as `<location>.<name>`.
+            loc = problem["loc"]
+            parts = loc[1:] if loc[0] == "body" else loc
+            fields.setdefault(".".join(str(part) for part in parts) or "body", problem["msg"])
         return error_response(422, "invalid_request", "Some fields are not valid.", fields)
 
     @app.exception_handler(HTTPException)
@@ -142,4 +158,4 @@ def register_error_handlers(app: FastAPI) -> None:
     async def _internal_error(_request: Request, _exc: Exception) -> Response:
         # No logging here: RequestLogMiddleware, outside every route, logs the traceback
         # (never the request body) before this answer goes out.
-        return error_response(500, "internal", "Something went wrong.")
+        return error_response(500, "internal", SOMETHING_WRONG)

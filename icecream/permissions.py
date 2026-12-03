@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 # A built-in role grant means "this role or higher", so an Admin passes an
 # Editor-only grant.
 BUILT_IN_ROLE_RANK = {"viewer": 1, "editor": 2, "admin": 3}
+# The access-control API's text levels; any other value grants nothing.
+LEVELS = {"View": 1, "Edit": 2, "Admin": 4}
 
 
 class FolderPermission(IntEnum):
@@ -23,31 +25,33 @@ class FolderPermission(IntEnum):
     EDIT = 2
 
 
+def is_org_admin(caller: Caller) -> bool:
+    """Org admins can do anything in any folder of their org, as in Grafana."""
+    org_role = caller.data.org_role
+    return isinstance(org_role, str) and org_role.lower() == "admin"
+
+
 async def check_folder_permission(
     admin: GrafanaClient, folder_uid: str, caller: Caller, level: FolderPermission
 ) -> bool:
-    """True when the user holds `level` or more on the folder by role, team or user grant."""
-    org_role = caller.data.org_role
-    # Org admins can do anything in any folder of their org, as in Grafana.
-    if isinstance(org_role, str) and org_role.lower() == "admin":
+    """True when the user holds `level` or more on the folder by role, team or user grant,
+    set on the folder or inherited from a parent."""
+    if is_org_admin(caller):
         return True
 
+    org_role = caller.data.org_role
     items = await admin.get_folder_permissions(folder_uid)
     team_ids = {team.get("id") for team in caller.data.teams}
     for item in items:
+        # A service account's grant is never the user's, even under the same login.
+        if item.get("isServiceAccount"):
+            continue
         permission = item.get("permission")
-        # Fail closed: a grant without a numeric level grants nothing.
-        if (
-            isinstance(permission, bool)
-            or not isinstance(permission, int | float)
-            or permission < level
-        ):
+        # Fail closed: a grant without a known level grants nothing.
+        if not isinstance(permission, str) or LEVELS.get(permission, 0) < level:
             continue
 
-        # Grafana 9+ names built-in role grants "builtInRole"; older versions "role".
         role_value = item.get("builtInRole")
-        if role_value is None:
-            role_value = item.get("role")
         if (
             isinstance(role_value, str)
             and role_value

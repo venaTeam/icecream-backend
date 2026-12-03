@@ -28,6 +28,7 @@ type Problem = Literal[
     "flapping",
     "hidden_in_panel",
 ]
+type Category = Literal["meets_standard", "better_message", "should_delete", "not_checked"]
 
 
 class ErrorBody(BaseModel):
@@ -42,6 +43,7 @@ class ErrorBody(BaseModel):
     `compliance_error` (the compliance service refused or failed: its 4xx, or 502),
     `request_failed` (502: an action failed for another reason), `schema_missing` (503: the
     database is not ready), `database_unavailable` (503: the database can't be reached),
+    `grafana_unavailable` (502: Grafana can't be reached and no earlier list is kept),
     `http_error` (any other status). A route adds its own codes.
     """
 
@@ -102,6 +104,10 @@ class StandardField(BaseModel):
     required: bool
     allowed: list[str] | None
     max_length: int | None
+    min_length: int | None
+    default: str | None
+    exact: str | None
+    starts_with: str | None
     description: str
 
 
@@ -109,6 +115,11 @@ class MigrationRef(BaseModel):
     copy_uid: str
     copy_title: str
     migrated_at: datetime
+
+
+class RuleRef(BaseModel):
+    uid: str
+    title: str
 
 
 class RuleRow(BaseModel):
@@ -123,10 +134,23 @@ class RuleRow(BaseModel):
     alerts: int
     url: str
     migrated: MigrationRef | None
+    folder: FolderRef | None = Field(
+        description="None for a rule that is gone and whose folder the registry doesn't know."
+    )
+    copy_of: RuleRef | None
+    new: bool
+    elsewhere: dict[State, int]
+    checked: bool = Field(
+        description="False when the model did not check an alert of the rule that week "
+        "(the mark Not checked by the model)."
+    )
 
 
 class FolderSection(BaseModel):
-    folder: FolderRef
+    folder: FolderRef | None = Field(description="None is the section Not in your folders.")
+    v1_left: int
+    migrated: int
+    v2: int
     rules: list[RuleRow]
 
 
@@ -136,14 +160,39 @@ class RulesPage(BaseModel):
     counts: dict[State, int]
     omitted_folders: int
     sections: list[FolderSection]
+    rule_count: int = Field(description="The Rules tab number; copies are not counted.")
+
+
+class RuleAlert(BaseModel):
+    alert_id: str = Field(description="Hex.")
+    message: str
+    application: str
+    component: str
+    lane: State | None
+    category: Category | None
+    cycles: int | None
+    events: int
+
+
+class NameValue(BaseModel):
+    name: str
+    value: str
+
+
+class MigrationInfo(BaseModel):
+    migrated: MigrationRef | None
+    original: RuleRef | None
+    new: bool
 
 
 class RulePage(BaseModel):
     rule: RuleRow
-    folder: FolderRef
-    labels: dict[str, str]
-    annotations: dict[str, str]
+    labels: list[NameValue]
+    alerts: list[RuleAlert]
+    what_to_fix: list[Problem]
+    migration: MigrationInfo
     as_of: datetime
+    stale: bool
 
 
 class FolderRules(BaseModel):

@@ -6,16 +6,20 @@ The contract suites in `tests/contracts` hold each fake to what its SQL store do
 from __future__ import annotations
 
 import copy
+import dataclasses
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
 
 from icecream.config import Settings
+from icecream.registry.store import SOURCE, MigrationRow
 from icecream.session.store import (
     SESSION_ID_BYTES,
     SessionData,
     SessionLifetime,
     hash_session_id,
 )
+from icecream.sql import utc_naive
 
 
 class MemorySessionStore(SessionLifetime):
@@ -65,3 +69,126 @@ class MemorySessionStore(SessionLifetime):
         for key in gone:
             del self._rows[key]
         return len(gone)
+
+
+class MemoryRegistry:
+    """A RegistryStore in a list and a dict. A transaction that raises is undone, as in SQL.
+
+    It is its own RegistryTx too: inside `transaction()` the same methods run on the same rows.
+    """
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._rows: list[MigrationRow] = []
+        self._seeded: dict[str, int] = {}
+        self._next_id = 1
+
+    @contextmanager
+    def transaction(self) -> Iterator[MemoryRegistry]:
+        rows, seeded = list(self._rows), dict(self._seeded)
+        try:
+            yield self
+        except BaseException:
+            self._rows, self._seeded = rows, seeded
+            raise
+
+    def insert_migration(
+        self,
+        *,
+        original_uid: str | None,
+        original_title: str | None,
+        created_uid: str | None,
+        created_title: str,
+        folder_uid: str | None,
+        deleted_original: bool,
+        created_via: str,
+        migrated_by: str | None,
+        team_id: str | None = None,
+    ) -> int:
+        row = MigrationRow(
+            id=self._next_id,
+            original_uid=original_uid,
+            original_title=original_title,
+            created_uid=created_uid,
+            created_title=created_title,
+            folder_uid=folder_uid,
+            deleted_original=deleted_original,
+            created_via=created_via,
+            migrated_by=migrated_by,
+            migrated_at=utc_naive(self._clock()),
+            team_id=team_id,
+            source=SOURCE,
+        )
+        self._next_id += 1
+        self._rows.append(row)
+        return row.id
+
+    def record_migration(
+        self,
+        *,
+        original_uid: str | None,
+        original_title: str | None,
+        created_uid: str | None,
+        created_title: str,
+        folder_uid: str | None,
+        deleted_original: bool,
+        created_via: str,
+        migrated_by: str | None,
+        team_id: str | None = None,
+    ) -> int | None:
+        return self.insert_migration(
+            original_uid=original_uid,
+            original_title=original_title,
+            created_uid=created_uid,
+            created_title=created_title,
+            folder_uid=folder_uid,
+            deleted_original=deleted_original,
+            created_via=created_via,
+            migrated_by=migrated_by,
+            team_id=team_id,
+        )
+
+    def record_view_delete(
+        self, uid: str, title: str, folder_uid: str | None, deleted_by: str | None
+    ) -> None:
+        self.insert_migration(
+            original_uid=None,
+            original_title=None,
+            created_uid=uid,
+            created_title=title,
+            folder_uid=folder_uid,
+            deleted_original=True,
+            created_via="view-delete",
+            migrated_by=deleted_by,
+        )
+
+    def mark_original_deleted(self, row_id: int) -> None:
+        self._rows = [
+            dataclasses.replace(row, deleted_original=True) if row.id == row_id else row
+            for row in self._rows
+        ]
+
+    def is_folder_seeded(self, folder_uid: str) -> bool:
+        return folder_uid in self._seeded
+
+    def mark_folder_seeded(self, folder_uid: str, pairs_found: int) -> None:
+        self._seeded[folder_uid] = pairs_found
+
+    def migrations_for_folder(self, folder_uid: str) -> list[MigrationRow]:
+        return [row for row in self._rows if row.folder_uid == folder_uid]
+
+    def latest_migration_for_original(self, original_uid: str) -> MigrationRow | None:
+        rows = (row for row in self._rows if row.original_uid == original_uid)
+        return max(rows, key=lambda row: (row.migrated_at, row.id), default=None)
+
+    def latest_migrations_for_originals(self, original_uids: list[str]) -> dict[str, MigrationRow]:
+        latest = (self.latest_migration_for_original(uid) for uid in original_uids)
+        return {row.original_uid: row for row in latest if row and row.original_uid is not None}
+
+    def migrations_for(self, uids: Collection[str]) -> list[MigrationRow]:
+        wanted = set(uids)
+        return [row for row in self._rows if {row.original_uid, row.created_uid} & wanted]
+
+    def created_by_team(self, team_id: str) -> list[str]:
+        made = (row.created_uid for row in self._rows if row.team_id == team_id)
+        return list(dict.fromkeys(uid for uid in made if uid is not None))

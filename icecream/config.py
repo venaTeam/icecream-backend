@@ -12,9 +12,7 @@ from icecream.urls import parse_absolute_url
 LOG_LEVELS = ("debug", "info", "warn", "error")
 COOKIE_SECURE_MODES = ("auto", "true", "false")
 MIN_SESSION_SECRET_LENGTH = 16
-ADMIN_CREDENTIALS_REQUIRED = (
-    "GRAFANA_ADMIN_TOKEN, or GRAFANA_ADMIN_USERNAME and GRAFANA_ADMIN_PASSWORD, must be set"
-)
+ADMIN_TOKEN_REQUIRED = "GRAFANA_ADMIN_TOKEN must be set"
 
 
 def parse_origins(value: str) -> tuple[str, ...]:
@@ -36,14 +34,11 @@ class Settings:
     session_touch_interval_seconds: float = 300
     # How often a session's user is re-checked with the admin account.
     session_recheck_hours: float = 24
-    session_cookie_secure: str = "auto"
+    # "true" by default: behind a TLS-terminating proxy the app itself sees http.
+    session_cookie_secure: str = "true"
     log_level: str = "info"
     cors_origins: tuple[str, ...] = ("http://localhost:5173",)
-    # The registry SQLite file lives here, on a persistent volume (sessions are in SQL Server).
-    registry_data_dir: str = "./data"
-    grafana_admin_username: str | None = None
-    grafana_admin_password: str | None = None
-    # Service-account token (glsa_...); wins over the admin username/password.
+    # The service-account token (glsa_...): every Grafana call after sign-in uses it.
     grafana_admin_token: str | None = None
     grafana_insecure_tls: bool = False
     # Bearer token for /api/rules/migration-status; the route is off when unset.
@@ -51,13 +46,6 @@ class Settings:
     # The database on the SQL Server that SQL_HOST, SQL_PORT, SQL_USER and SQL_PASSWORD name;
     # alerts_bi_shared reads those four itself.
     sql_database: str = "alerts_bi_dev"
-
-    @property
-    def has_admin_credentials(self) -> bool:
-        return bool(
-            self.grafana_admin_token
-            or (self.grafana_admin_username and self.grafana_admin_password)
-        )
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -92,8 +80,13 @@ class Settings:
                 errors.append(f"{name} must be one of {', '.join(allowed)}")
             return value
 
-        session_secret = env.get("SESSION_SECRET", defaults.session_secret)
-        if len(session_secret) < MIN_SESSION_SECRET_LENGTH:
+        # Required: the dataclass default is a known value, for tests only.
+        session_secret = env.get("SESSION_SECRET", "")
+        if not session_secret:
+            errors.append("SESSION_SECRET must be set")
+        elif session_secret == defaults.session_secret:
+            errors.append("SESSION_SECRET must not be the example default")
+        elif len(session_secret) < MIN_SESSION_SECRET_LENGTH:
             errors.append(f"SESSION_SECRET must be at least {MIN_SESSION_SECRET_LENGTH} characters")
 
         settings = cls(
@@ -114,16 +107,13 @@ class Settings:
             cors_origins=parse_origins(env["CORS_ORIGIN"])
             if "CORS_ORIGIN" in env
             else defaults.cors_origins,
-            registry_data_dir=env.get("REGISTRY_DATA_DIR", defaults.registry_data_dir),
-            grafana_admin_username=env.get("GRAFANA_ADMIN_USERNAME"),
-            grafana_admin_password=env.get("GRAFANA_ADMIN_PASSWORD"),
-            grafana_admin_token=env.get("GRAFANA_ADMIN_TOKEN"),
+            grafana_admin_token=env.get("GRAFANA_ADMIN_TOKEN") or None,
             grafana_insecure_tls=env.get("GRAFANA_INSECURE_TLS") == "true",
             migration_status_token=env.get("MIGRATION_STATUS_TOKEN") or None,
             sql_database=env.get("SQL_DATABASE") or defaults.sql_database,
         )
-        if not settings.has_admin_credentials:
-            errors.append(ADMIN_CREDENTIALS_REQUIRED)
+        if not settings.grafana_admin_token:
+            errors.append(ADMIN_TOKEN_REQUIRED)
         if errors:
             raise ValueError("Invalid configuration: " + "; ".join(errors))
         return settings

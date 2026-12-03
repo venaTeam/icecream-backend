@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from typing import Any
 
 import httpx
@@ -15,13 +16,18 @@ from icecream.grafana.errors import (
     GrafanaAuthError,
     GrafanaForbiddenError,
     RuleNotFoundError,
+    failure,
 )
 from icecream.jsonio import dumps
 from icecream.urls import quote_component
 
+log = logging.getLogger(__name__)
+
 GRAFANA_TIMEOUT_SECONDS = 15.0
 ALERT_RULES_PATH = "/api/v1/provisioning/alert-rules"
 PAGE_SIZE = 1000
+FOLDER = "dash-folder"  # the `type` of a folder in a search hit
+GRAFANA_UNREACHABLE = "Grafana can't be reached. Try again."
 _JSON = "application/json"
 
 
@@ -37,6 +43,8 @@ class GrafanaClient:
         admin: bool = False,
         timeout: float = GRAFANA_TIMEOUT_SECONDS,
     ) -> None:
+        if admin and not token:
+            raise ValueError("The admin client takes the service-account token only")
         self._http = http
         self._base_url = base_url
         self._org_id: int | None = None
@@ -75,13 +83,15 @@ class GrafanaClient:
             )
         except httpx.TimeoutException:
             raise GrafanaAPIError(
-                f"Request to Grafana timed out after {int(self._timeout * 1000)}ms", 504
+                f"Request to Grafana timed out after {int(self._timeout * 1000)}ms", 504, path
             ) from None
         except httpx.HTTPError as exc:
-            raise GrafanaAPIError(f"Could not reach Grafana: {exc}", 502) from exc
+            # httpx's text can carry a URL or TLS details: the user sees only the fixed text.
+            log.warning("[grafana] %s failed: %s", path, failure(exc))
+            raise GrafanaAPIError(GRAFANA_UNREACHABLE, 502, path) from exc
         return response.status_code, response.text
 
-    def _check(self, status: int, body: str, action: str, rule_uid: str | None = None) -> None:
+    def _check(self, status: int, path: str, action: str, rule_uid: str | None = None) -> None:
         if self._admin and status in (401, 403):
             raise GrafanaAdminAuthError(status)
         if status == 401:
@@ -89,25 +99,26 @@ class GrafanaClient:
         if rule_uid is not None and status == 404:
             raise RuleNotFoundError(rule_uid)
         if not 200 <= status < 300:
-            raise GrafanaAPIError(f"Failed to {action}: {body}", status)
+            raise GrafanaAPIError(f"Failed to {action} (HTTP {status})", status, path)
 
     async def _get(self, path: str, action: str) -> Any:
         status, body = await self._request(path)
-        self._check(status, body, action)
+        self._check(status, path, action)
         return json.loads(body)
 
     # Alert rules
 
     async def get_rule(self, uid: str) -> dict[str, Any]:
-        status, body = await self._request(f"{ALERT_RULES_PATH}/{quote_component(uid)}")
-        self._check(status, body, "fetch rule", uid)
+        path = f"{ALERT_RULES_PATH}/{quote_component(uid)}"
+        status, body = await self._request(path)
+        self._check(status, path, "fetch rule", uid)
         return json.loads(body)  # type: ignore[no-any-return]
 
     async def create_editable_rule(self, rule: dict[str, Any]) -> dict[str, Any]:
         status, body = await self._request(
             ALERT_RULES_PATH, method="POST", body=rule, disable_provenance=True
         )
-        self._check(status, body, "create editable rule")
+        self._check(status, ALERT_RULES_PATH, "create editable rule")
         return json.loads(body)  # type: ignore[no-any-return]
 
     async def list_rules(self) -> list[dict[str, Any]]:
@@ -120,30 +131,58 @@ class GrafanaClient:
         return [rule for rule in await self.list_rules() if rule.get("folderUID") == folder_uid]
 
     async def update_rule(self, uid: str, rule: dict[str, Any]) -> dict[str, Any]:
-        status, body = await self._request(
-            f"{ALERT_RULES_PATH}/{quote_component(uid)}",
-            method="PUT",
-            body=rule,
-            disable_provenance=True,
-        )
-        self._check(status, body, "update rule", uid)
+        path = f"{ALERT_RULES_PATH}/{quote_component(uid)}"
+        status, body = await self._request(path, method="PUT", body=rule, disable_provenance=True)
+        self._check(status, path, "update rule", uid)
         return json.loads(body)  # type: ignore[no-any-return]
 
     async def delete_rule(self, uid: str) -> None:
-        status, body = await self._request(
-            f"{ALERT_RULES_PATH}/{quote_component(uid)}", method="DELETE"
-        )
-        self._check(status, body, "delete rule", uid)
+        path = f"{ALERT_RULES_PATH}/{quote_component(uid)}"
+        status, _body = await self._request(path, method="DELETE")
+        self._check(status, path, "delete rule", uid)
+
+    async def list_folders(self) -> list[dict[str, Any]]:
+        """Every folder, nested ones too, as `{uid, title, ...}`. Grafana 12's `/api/folders`
+        lists only the root's children, so this pages through the search. Only hits of type
+        `dash-folder` count: a dashboard in the answer is not a folder."""
+        folders: dict[str, dict[str, Any]] = {}
+        seen: set[str] = set()
+        page = 1
+        while True:
+            batch = await self._get(
+                f"/api/search?type=dash-folder&limit={PAGE_SIZE}&page={page}", "list folders"
+            )
+            if not isinstance(batch, list):
+                raise TypeError("Grafana returned a non-list for the folders")
+            fresh = {hit["uid"]: hit for hit in batch if hit["uid"] not in seen}
+            seen.update(fresh)
+            folders.update({uid: hit for uid, hit in fresh.items() if hit.get("type") == FOLDER})
+            # A page with nothing new: the server ignores `page`, so there is no end to wait for.
+            if len(batch) < PAGE_SIZE or not fresh:
+                return list(folders.values())
+            page += 1
 
     async def get_folder_permissions(self, folder_uid: str) -> list[dict[str, Any]]:
-        status, body = await self._request(
-            f"/api/folders/{quote_component(folder_uid)}/permissions"
-        )
-        if status == 404:
+        """Every grant on the folder, those a subfolder inherits from its parents included
+        (`/api/folders/<uid>/permissions` leaves those out on Grafana 12)."""
+        path = f"/api/access-control/folders/{quote_component(folder_uid)}"
+        status, body = await self._request(path)
+        if status == 404 or (status == 500 and not await self._folder_exists(folder_uid)):
+            # Grafana 12.3 answers a folder it doesn't have with 500 here.
             raise FolderNotFoundError(folder_uid)
-        self._check(status, body, "fetch folder permissions")
-        parsed = json.loads(body)
-        return parsed if isinstance(parsed, list) else parsed.get("items") or []
+        if status == 403 and self._admin:
+            # Every caller then reads as "no access": this line is the visible cause.
+            log.warning("[grafana] the service account may not read folder permissions (HTTP 403)")
+        self._check(status, path, "fetch folder permissions")
+        grants = json.loads(body)
+        if not isinstance(grants, list):
+            raise TypeError("Grafana returned a non-list for the folder permissions")
+        return grants
+
+    async def _folder_exists(self, folder_uid: str) -> bool:
+        """False only when Grafana says it has no such folder."""
+        status, _body = await self._request(f"/api/folders/{quote_component(folder_uid)}")
+        return status != 404
 
     # The signed-in user (login, with the user's own credentials)
 
@@ -170,14 +209,13 @@ class GrafanaClient:
 
         Raises GrafanaForbiddenError when the admin account is not a Grafana server admin.
         """
-        status, body = await self._request(
-            f"/api/users/lookup?loginOrEmail={quote_component(login)}"
-        )
+        path = f"/api/users/lookup?loginOrEmail={quote_component(login)}"
+        status, body = await self._request(path)
         if status == 404:
             return None
         if status == 403:
             raise GrafanaForbiddenError("user lookup needs a Grafana server admin")
-        self._check(status, body, "look up user")
+        self._check(status, path, "look up user")
         return json.loads(body)  # type: ignore[no-any-return]
 
     async def get_user_orgs(self, user_id: int) -> list[dict[str, Any]]:

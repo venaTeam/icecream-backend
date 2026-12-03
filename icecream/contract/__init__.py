@@ -14,7 +14,12 @@ COMMON_ERRORS = (401, 403, 422, 502, 503)
 
 def errors(*extra: int) -> dict[int | str, dict[str, Any]]:
     """A route's `responses`: the common errors and its own, each as an ErrorBody."""
-    return {status: {"model": ErrorBody} for status in sorted({*COMMON_ERRORS, *extra})}
+    responses: dict[int | str, dict[str, Any]] = {
+        status: {"model": ErrorBody} for status in sorted({*COMMON_ERRORS, *extra})
+    }
+    # Python 3.13 renamed this phrase; the committed file must not depend on the interpreter.
+    responses[422]["description"] = "Unprocessable Entity"
+    return responses
 
 
 def not_built() -> NoReturn:

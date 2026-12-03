@@ -8,7 +8,7 @@ import httpx
 import respx
 from fastapi.testclient import TestClient
 
-from icecream.registry.store import Registry
+from icecream.registry.store import RegistryStore
 from tests.conftest import GRAFANA, RULES, USERNAME, grafana_rule, mock_permissions, mock_schema
 
 LIMIT_MESSAGE = {"error": "bad_request", "message": "rule_urls must list 1 to 50 rule URLs."}
@@ -20,11 +20,11 @@ def url(uid: str) -> str:
 
 class TestLoadList:
     def test_sorts_rules_into_loadable_and_skipped(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_schema(mock)
-        mock_permissions(mock, [{"teamId": 7, "permission": 1}])
-        f1_perms = mock_permissions(mock, [{"teamId": 7, "permission": 1}])
+        mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
+        f1_perms = mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
         mock_permissions(mock, [], folder="secret")
         mock.get(f"{RULES}/a").respond(json=grafana_rule("a", "A"))
         mock.get(f"{RULES}/b").respond(json=grafana_rule("b", ""))
@@ -148,10 +148,10 @@ class TestLoadList:
         assert response.status_code == 502
 
     def test_a_failed_copy_check_lists_the_rule_instead_of_failing(
-        self, logged_in: TestClient, mock: respx.MockRouter, registry: Registry
+        self, logged_in: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         mock_schema(mock)
-        mock_permissions(mock, [{"teamId": 7, "permission": 1}])
+        mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
         mock.get(f"{RULES}/a").respond(json=grafana_rule("a", "A"))
         mock.get(f"{RULES}/b").respond(json=grafana_rule("b", "B"))
         mock.get(f"{RULES}/a-v2").respond(500, text="boom")
@@ -173,7 +173,7 @@ class TestLoadList:
         self, logged_in: TestClient, mock: respx.MockRouter
     ) -> None:
         mock_schema(mock)
-        mock_permissions(mock, [{"teamId": 7, "permission": 1}])
+        mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
         mock.get(f"{RULES}/a").respond(json=grafana_rule("a", "A"))
         edit = f"{GRAFANA}/alerting/grafana/a/edit"
         response = logged_in.post("/api/rules/load-list", json={"rule_urls": [url("a"), edit]})

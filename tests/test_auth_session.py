@@ -6,12 +6,10 @@ import base64
 import json
 from collections.abc import Iterator
 from email.utils import parsedate_to_datetime
-from pathlib import Path
 
 import httpx
 import pytest
 import respx
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings
@@ -127,16 +125,17 @@ class TestLogin:
         # The password is checked once, then dropped: nothing a store holds is named for it.
         assert PASSWORD not in repr(session)
 
-    def test_cookie_secure_modes(self, tmp_path: Path, mock: respx.MockRouter) -> None:
+    def test_cookie_secure_modes(self, mock: respx.MockRouter) -> None:
         for mode, proto, expected in [
             ("auto", "https, http", True),
             ("auto", "http", False),
             ("true", "http", True),
+            # The default: an edge-TLS proxy forwards http.
+            (Settings().session_cookie_secure, "http", True),
             ("false", "https", False),
         ]:
             settings = Settings(
                 grafana_url=GRAFANA,
-                registry_data_dir=str(tmp_path / mode / proto),
                 grafana_admin_token="t",
                 session_cookie_secure=mode,
             )
@@ -145,30 +144,19 @@ class TestLogin:
                 cookie = login(client, **{"X-Forwarded-Proto": proto}).headers["set-cookie"]
             assert ("; Secure" in cookie) is expected, (mode, proto)
 
-    def test_missing_teams_are_filled_in_by_the_next_request(
-        self,
-        settings: Settings,
-        store: SessionStore,
-        client: TestClient,
-        mock: respx.MockRouter,
+    @pytest.mark.parametrize("path", ["/api/user/teams", "/api/user/orgs", "/api/org"])
+    def test_unknown_membership_refuses_the_login(
+        self, store: SessionStore, client: TestClient, mock: respx.MockRouter, path: str
     ) -> None:
         mock_login(mock)
-        mock.get(f"{GRAFANA}/api/user/teams").respond(500, text="boom")
-        assert login(client).status_code == 200
-        session = session_of(settings, store, client)
-        assert (session.org_role, session.teams, session.last_verified_at) == (None, [], 0.0)
-
-        mock.get(f"{GRAFANA}/api/users/lookup").respond(
-            json={"id": USER_ID, "login": USERNAME, "orgId": 1}
+        mock.get(f"{GRAFANA}{path}").respond(500, text="boom")
+        response = login(client)
+        assert (response.status_code, response.json()) == (
+            502,
+            {"error": "grafana_error", "message": "Grafana can't be reached. Try again."},
         )
-        mock.get(f"{GRAFANA}/api/users/{USER_ID}/orgs").respond(
-            json=[{"orgId": 1, "role": "Editor"}]
-        )
-        mock.get(f"{GRAFANA}/api/users/{USER_ID}/teams").respond(json=[{"id": 9, "name": "db"}])
-        mock_schema_proxy(mock)
-        assert client.get("/api/standard/schema").status_code == 200
-        session = session_of(settings, store, client)
-        assert (session.org_role, session.teams) == ("Editor", [{"id": 9, "name": "db"}])
+        assert "set-cookie" not in response.headers
+        assert store._rows == {}  # type: ignore[attr-defined]
 
     def test_rejects_bad_credentials(self, client: TestClient, mock: respx.MockRouter) -> None:
         mock.get(f"{GRAFANA}/api/user").respond(
@@ -178,26 +166,32 @@ class TestLogin:
         assert response.status_code == 401
         assert response.json() == {
             "error": "unauthorized",
-            "message": "Invalid Grafana credentials.",
+            "message": "The username or password is not valid.",
+        }
+        assert "set-cookie" not in response.headers
+
+    def test_a_user_outside_the_service_accounts_org_is_refused(
+        self, client: TestClient, mock: respx.MockRouter
+    ) -> None:
+        mock_login(mock)
+        mock.get(f"{GRAFANA}/api/user/orgs").respond(json=[{"orgId": 2, "role": "Admin"}])
+        response = login(client)
+        assert response.status_code == 401
+        assert response.json() == {
+            "error": "unauthorized",
+            "message": "The username or password is not valid.",
         }
         assert "set-cookie" not in response.headers
 
     def test_grafana_errors(self, client: TestClient, mock: respx.MockRouter) -> None:
+        unreachable = {"error": "grafana_error", "message": "Grafana can't be reached. Try again."}
         mock.get(f"{GRAFANA}/api/user").respond(503, text="down")
         response = login(client)
-        assert response.status_code == 503
-        assert response.json() == {
-            "error": "grafana_error",
-            "message": "Failed to fetch user: down",
-        }
+        assert (response.status_code, response.json()) == (502, unreachable)
 
         mock.get(f"{GRAFANA}/api/user").mock(side_effect=httpx.ConnectError("refused"))
         response = login(client)
-        assert response.status_code == 502
-        assert response.json() == {
-            "error": "grafana_error",
-            "message": "Could not reach Grafana: refused",
-        }
+        assert (response.status_code, response.json()) == (502, unreachable)
 
     @pytest.mark.parametrize(
         "body",
@@ -446,10 +440,3 @@ class TestRobustness:
             headers={"Content-Type": "application/json"},
         )
         assert response.status_code == 200
-
-    def test_start_and_stop_leave_no_registry_wal(self, settings: Settings, app: FastAPI) -> None:
-        with TestClient(app):
-            pass
-        data_dir = Path(settings.registry_data_dir)
-        assert (data_dir / "migrations.db").exists()
-        assert not (data_dir / "migrations.db-wal").exists()

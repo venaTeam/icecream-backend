@@ -19,15 +19,16 @@ from fastapi import FastAPI
 
 from icecream import health
 from icecream.compliance.client import COMPLIANCE_TIMEOUT, ComplianceClient
-from icecream.config import ADMIN_CREDENTIALS_REQUIRED, Settings
+from icecream.config import ADMIN_TOKEN_REQUIRED, Settings
 from icecream.cors import CorsMiddleware, OriginCheckMiddleware
-from icecream.db import Database
 from icecream.deps import Services
 from icecream.errors import register_error_handlers
+from icecream.grafana.access import ViewCache
 from icecream.grafana.client import GrafanaClient
+from icecream.grafana.rule_cache import RuleCache
 from icecream.jsonio import BodyLimitMiddleware
 from icecream.logs import configure
-from icecream.registry.store import REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL, Registry
+from icecream.registry.store import RegistryStore, SqlRegistry
 from icecream.routes import (
     auth,
     backtest,
@@ -45,6 +46,8 @@ from icecream.session.recheck import SessionRechecker, TeamDirectory
 from icecream.session.store import SessionStore, SqlSessionStore
 from icecream.sql import open_pool
 from icecream.standard import StandardSchemaCache
+from icecream.teams import TeamStore
+from icecream.weekly import WeeklyReader
 
 log = logging.getLogger(__name__)
 
@@ -72,46 +75,32 @@ def create_app(
     *,
     clock: Callable[[], float] = time.time,
     sessions: SessionStore | None = None,
-    registry: Registry | None = None,
+    registry: RegistryStore | None = None,
     pool: WebDatabasePool | None = None,
 ) -> FastAPI:
     if settings is None:
         load_dotenv(Path.cwd() / ".env")
         settings = Settings.from_env()
-    if not settings.has_admin_credentials:
-        raise ValueError(f"Invalid configuration: {ADMIN_CREDENTIALS_REQUIRED}")
+    token = settings.grafana_admin_token
+    if not token:
+        raise ValueError(f"Invalid configuration: {ADMIN_TOKEN_REQUIRED}")
 
     configure(settings)
     sql_pool = open_pool(settings) if pool is None else pool
 
-    data_dir = Path(settings.registry_data_dir)
-    registry_db = Database(data_dir / REGISTRY_FILE_NAME, REGISTRY_SCHEMA_SQL)
     if registry is None:
-        registry = Registry(registry_db)
+        registry = SqlRegistry(sql_pool, clock)
     if sessions is None:
         sessions = SqlSessionStore(sql_pool, settings, clock)
 
-    # The token wins over the admin username/password.
-    token = settings.grafana_admin_token or None
-    username = None if token else settings.grafana_admin_username
-    password = None if token else settings.grafana_admin_password
     grafana_http = httpx.AsyncClient(verify=not settings.grafana_insecure_tls)
     compliance_http = httpx.AsyncClient(timeout=COMPLIANCE_TIMEOUT)
-    admin = GrafanaClient(
-        grafana_http,
-        settings.grafana_url,
-        token=token,
-        username=username,
-        password=password,
-        admin=True,
-    )
+    admin = GrafanaClient(grafana_http, settings.grafana_url, token=token, admin=True)
     compliance = ComplianceClient(
         compliance_http,
         settings.compliance_service_url,
         grafana_url=settings.grafana_url,
         token=token,
-        username=username,
-        password=password,
     )
     rechecker = SessionRechecker(
         admin,
@@ -123,20 +112,21 @@ def create_app(
         settings=settings,
         pool=sql_pool,
         registry=registry,
+        teams=TeamStore(sql_pool, settings.grafana_url, clock),
+        weekly=WeeklyReader(sql_pool),
         sessions=sessions,
         compliance=compliance,
         admin=admin,
         grafana_http=grafana_http,
-        standard_schema=StandardSchemaCache(compliance),
+        standard_schema=StandardSchemaCache(compliance, clock=clock),
+        rule_cache=RuleCache(admin, clock=clock),
+        view_cache=ViewCache(clock),
         rechecker=rechecker,
         clock=clock,
     )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        # Open the registry now so a clean stop always checkpoints a leftover -wal.
-        with registry_db.connection():
-            pass
         log.info("UI backend listening on port %s", settings.port)
         log.info("Compliance service: %s", settings.compliance_service_url)
         cleanup = asyncio.create_task(_clean_up_sessions(sessions, rechecker))
@@ -148,7 +138,6 @@ def create_app(
                 await cleanup
             await grafana_http.aclose()
             await compliance_http.aclose()
-            registry.close()
             sql_pool.dispose()
 
     # One schema per model, so the generated client's names are the models' own.

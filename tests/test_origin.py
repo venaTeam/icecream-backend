@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import respx
 from fastapi.testclient import TestClient
 
@@ -14,19 +12,19 @@ UI = "https://migration.example"
 OTHER_UI = "https://migration-dev.example"
 
 
-def client_for(tmp_path: Path, cors_origin: str) -> TestClient:
+def client_for(cors_origin: str) -> TestClient:
     settings = Settings(
         grafana_url=GRAFANA,
-        registry_data_dir=str(tmp_path),
         grafana_admin_token="t",
+        session_cookie_secure="auto",
         cors_origins=parse_origins(cors_origin),
     )
     return TestClient(memory_app(settings))
 
 
 class TestCors:
-    def test_echoes_an_allowed_origin_only(self, tmp_path: Path) -> None:
-        with client_for(tmp_path, f"{UI}, {OTHER_UI}") as client:
+    def test_echoes_an_allowed_origin_only(self) -> None:
+        with client_for(f"{UI}, {OTHER_UI}") as client:
             for origin in (UI, OTHER_UI):
                 response = client.get("/healthz", headers={"Origin": origin})
                 assert response.headers["access-control-allow-origin"] == origin
@@ -35,8 +33,8 @@ class TestCors:
             assert "access-control-allow-origin" not in response.headers
             assert response.headers["vary"] == "Origin"
 
-    def test_preflight(self, tmp_path: Path) -> None:
-        with client_for(tmp_path, UI) as client:
+    def test_preflight(self) -> None:
+        with client_for(UI) as client:
             response = client.options(
                 "/api/rules/load",
                 headers={"Origin": UI, "Access-Control-Request-Headers": "content-type"},
@@ -48,9 +46,9 @@ class TestCors:
 
 
 class TestOriginCheck:
-    def test_blocks_a_foreign_site(self, tmp_path: Path, mock: respx.MockRouter) -> None:
+    def test_blocks_a_foreign_site(self, mock: respx.MockRouter) -> None:
         mock_login(mock)
-        with client_for(tmp_path, UI) as client:
+        with client_for(UI) as client:
             response = login(client, Origin="https://evil.example")
             assert response.status_code == 403
             assert response.json() == {
@@ -60,11 +58,9 @@ class TestOriginCheck:
             assert not mock.calls
             assert login(client, Origin="null").status_code == 403
 
-    def test_allows_listed_own_and_absent_origins(
-        self, tmp_path: Path, mock: respx.MockRouter
-    ) -> None:
+    def test_allows_listed_own_and_absent_origins(self, mock: respx.MockRouter) -> None:
         mock_login(mock)
-        with client_for(tmp_path, f"{UI},{OTHER_UI}") as client:
+        with client_for(f"{UI},{OTHER_UI}") as client:
             assert login(client, Origin=OTHER_UI).status_code == 200
             assert login(client).status_code == 200
             # Our own host, as forwarded by the frontend's nginx: scheme and port don't matter.
@@ -78,7 +74,7 @@ class TestOriginCheck:
                 == 200
             )
 
-    def test_reads_are_not_checked(self, tmp_path: Path) -> None:
-        with client_for(tmp_path, UI) as client:
+    def test_reads_are_not_checked(self) -> None:
+        with client_for(UI) as client:
             response = client.get("/healthz", headers={"Origin": "https://evil.example"})
             assert response.status_code == 200

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
 import pytest
 import respx
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from icecream.config import Settings
+from icecream.errors import compliance_error, grafana_error
 from icecream.jsonio import JSON_BODY_LIMIT_BYTES
 from tests.conftest import COMPLIANCE, RULES, grafana_rule, memory_app, mock_permissions
 
@@ -25,9 +29,21 @@ class Typed(BaseModel):
     password: str
 
 
+class Note(BaseModel):
+    body: str
+
+
+class Nested(BaseModel):
+    note: Note
+
+
 def add_test_routes(app: FastAPI) -> None:
     @app.post("/test/typed")
     async def typed(body: Typed) -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.post("/test/nested")
+    async def nested(body: Nested) -> dict[str, str]:
         return {"status": "ok"}
 
     @app.post("/test/boom")
@@ -118,6 +134,13 @@ def test_422_fields(error_client: TestClient) -> None:
     }
 
 
+def test_422_body_fields_keep_a_nested_key_named_body(error_client: TestClient) -> None:
+    response = error_client.post("/test/nested", json={"note": {}})
+    assert response.json()["fields"] == {"note.body": "Field required"}
+    response = error_client.post("/test/nested", content=b"", headers=JSON_HEADER)
+    assert response.json()["fields"] == {"body": "Field required"}
+
+
 def test_422_never_echoes_the_submitted_value(error_client: TestClient) -> None:
     response = error_client.post("/test/typed", json={"username": "alice", "password": 12345678})
     assert response.status_code == 422
@@ -203,10 +226,32 @@ def test_compliance_failure_on_load_answers_one_body(
     logged_in: TestClient, mock: respx.MockRouter
 ) -> None:
     mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "CPU High"))
-    mock_permissions(mock, [{"teamId": 7, "permission": 1}])
+    mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
     mock.post(f"{COMPLIANCE}/api/v1/evaluate").respond(422, json=LEAKY)
     response = logged_in.post("/api/rules/load", json={"rule_url": "o1"})
     assert (response.status_code, response.json()) == (
         422,
         {"error": "compliance_error", "message": "Rule is bad."},
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "error", "message"),
+    [
+        (grafana_error, "request_failed", "Something went wrong."),
+        (compliance_error, "compliance_error", "The compliance service failed."),
+        (
+            lambda exc: grafana_error(exc, "compliance_error"),
+            "compliance_error",
+            "The compliance service failed.",
+        ),
+    ],
+)
+def test_an_unexpected_failure_never_shows_its_text(
+    answer: Callable[[Exception], JSONResponse], error: str, message: str
+) -> None:
+    response = answer(ValueError(f"bad value {SECRET}"))
+    assert (response.status_code, json.loads(response.body)) == (
+        502,
+        {"error": error, "message": message},
     )

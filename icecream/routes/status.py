@@ -10,10 +10,12 @@ import logging
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from icecream.deps import ServicesDep
-from icecream.errors import error_response
+from icecream.errors import error_response, grafana_error
+from icecream.grafana.errors import failure
 from icecream.validation import StrictBody, parse_body
 
 log = logging.getLogger(__name__)
@@ -50,7 +52,7 @@ async def migration_status(request: Request, services: ServicesDep) -> JSONRespo
         return error_response(400, "bad_request", STATUS_MESSAGE)
     uids = list(dict.fromkeys(body.rule_uids))
 
-    latest = services.registry.latest_migrations_for_originals(uids)
+    latest = await run_in_threadpool(services.registry.latest_migrations_for_originals, uids)
     copies = {uid: row.created_uid for uid, row in latest.items() if row.created_uid}
     if not copies:
         return JSONResponse({"migrated": []})
@@ -58,6 +60,6 @@ async def migration_status(request: Request, services: ServicesDep) -> JSONRespo
     try:
         existing = {rule.get("uid") for rule in await services.admin.list_rules()}
     except Exception as exc:
-        log.warning("[migration-status] Grafana listing failed: %s", exc)
-        return error_response(502, "grafana_error", str(exc))
+        log.warning("[migration-status] Grafana listing failed: %s", failure(exc))
+        return grafana_error(exc)
     return JSONResponse({"migrated": [uid for uid in uids if copies.get(uid) in existing]})

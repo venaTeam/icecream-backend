@@ -1,0 +1,366 @@
+"""Teams in SQL (ICE-8, TM-1 to TM-5): the store, the team window's validation and team ids.
+
+The tables are admin's migration 023: `teams` (with `version`), `team_operators`, `team_folders`
+and `team_changes`. `panels`, `weekly_enabled` and `v1_rule_effort_days` belong to admin's
+loader and its console: a team is created with the defaults and an edit never touches them (TM-5).
+`panels` is never read here, so whatever text the loader wrote stays as it is.
+
+Every failure of the database is `DatabaseUnavailableError` (503). A refusal is an `ApiError`:
+422 with `fields` (the window's rules), 404, or 409 `name_taken` / `version_changed`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections import defaultdict
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+
+from alerts_bi_shared.db.connection import Database, WebDatabasePool
+from alerts_bi_shared.logging_setup import log
+
+from icecream.contract.models import FolderRef, Team, TeamIn, TeamSummary
+from icecream.errors import ApiError, DatabaseUnavailableError
+from icecream.sql import utc_naive
+from icecream.urls import folder_url, parse_folder_url
+
+NAME_REQUIRED = "Enter a team name."
+NOT_A_FOLDER_URL = (
+    "That isn't a Grafana folder URL. Copy it from the folder's page; it contains /dashboards/f/."
+)
+NAME_TAKEN = "A team with this name already exists."
+# Texts that neither the spec nor the mock give (VERSION_CHANGED is the controller's).
+VERSION_CHANGED = "Someone else changed this team. Reload it to see their changes."
+OPERATOR_EMPTY = "An operator can't be empty."
+VERSION_REQUIRED = "Send the version you loaded."
+TEAM_NOT_FOUND = "Team not found."
+NO_FOLDER_ACCESS = "You don't have access to that folder in Grafana."
+INVALID = "Some fields are not valid."  # the message of every 422
+
+
+def too_long(limit: int) -> str:
+    return f"Use at most {limit} characters."
+
+
+# The column widths of migration 023, in UTF-16 units as SQL Server counts them.
+NAME_MAX, OPERATOR_MAX = 200, 256
+
+_NOT_ID = re.compile(r"[^a-z0-9]+")
+# The window's own: a collation that ignores case, whatever the database default is.
+_ALPHABETICAL = "COLLATE Latin1_General_100_CI_AS"
+
+
+class TeamRecord(Team):
+    """A team as stored. Folder titles are the UIDs: the store knows no Grafana folder."""
+
+    folder_uids: list[str]
+
+    def titled(self, titles: Mapping[str, str]) -> Team:
+        """The team as the API answers it; a folder Grafana doesn't list keeps its UID."""
+        return Team(
+            team_id=self.team_id,
+            name=self.name,
+            v1_operators=self.v1_operators,
+            v2_operators=self.v2_operators,
+            folders=[
+                FolderRef(uid=f.uid, title=titles.get(f.uid, f.uid), url=f.url)
+                for f in self.folders
+            ],
+            version=self.version,
+        )
+
+
+@dataclass(frozen=True)
+class CleanTeam:
+    """A `TeamIn` that passed the window's rules."""
+
+    name: str  # trimmed
+    v1_operators: list[str]  # exactly as sent
+    v2_operators: list[str]
+    folders: list[tuple[str, str]]  # (uid, canonical URL), each folder once
+
+    @property
+    def folder_uids(self) -> list[str]:
+        return [uid for uid, _ in self.folders]
+
+    @property
+    def key(self) -> str:
+        """What two names are compared by (TM-3)."""
+        return self.name.lower()
+
+    def snapshot(self) -> str:
+        return _snapshot(
+            self.name, self.v1_operators, self.v2_operators, [url for _, url in self.folders]
+        )
+
+
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def validate_team(body: TeamIn, grafana_url: str, *, saving: bool = False) -> CleanTeam:
+    """The window's rules in one 422 with `fields`; folder URLs must be of `grafana_url`.
+    `saving` is an edit, which needs `version`."""
+    fields: dict[str, str] = {}
+    name = body.name.strip()
+    if not name:
+        fields["name"] = NAME_REQUIRED
+    elif _units(name) > NAME_MAX or _units(name.lower()) > NAME_MAX:
+        fields["name"] = too_long(NAME_MAX)
+
+    folders: dict[str, str] = {}
+    for url in body.folders:
+        uid = parse_folder_url(url, grafana_url)
+        if uid is None:
+            fields["folders"] = NOT_A_FOLDER_URL
+        else:
+            # What the person typed is never stored or answered, only this; another URL of a
+            # folder already listed adds nothing.
+            folders.setdefault(uid, folder_url(grafana_url, uid))
+
+    for field, operators in (
+        ("v1_operators", body.v1_operators),
+        ("v2_operators", body.v2_operators),
+    ):
+        # The table refuses an empty operator, and a blank one is no operator either.
+        if any(not operator.strip() for operator in operators):
+            fields[field] = OPERATOR_EMPTY
+        elif any(_units(operator) > OPERATOR_MAX for operator in operators):
+            fields[field] = too_long(OPERATOR_MAX)
+
+    if saving and body.version is None:
+        fields["version"] = VERSION_REQUIRED
+    if fields:
+        raise ApiError(422, "invalid_request", INVALID, fields)
+    return CleanTeam(name, list(body.v1_operators), list(body.v2_operators), list(folders.items()))
+
+
+def new_team_id(name: str, taken: Collection[str]) -> str:
+    """The id of a new team: the name in lower case, other runs of characters as `-` (TM-4).
+
+    It never changes after that, whatever the team is renamed to."""
+    base = _NOT_ID.sub("-", name.lower()).strip("-")[:100].strip("-") or "team"
+    team_id, n = base, 1
+    while team_id in taken:
+        n += 1
+        team_id = f"{base}-{n}"
+    return team_id
+
+
+def _snapshot(name: str, v1: list[str], v2: list[str], urls: list[str]) -> str:
+    """What `team_changes` keeps of a team: what the window edits."""
+    return json.dumps(
+        {"name": name, "v1_operators": v1, "v2_operators": v2, "folders": urls},
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+
+
+def _read(db: Database, team_id: str, grafana_url: str, *, lock: bool = False) -> TeamRecord | None:
+    row = db.query_one(
+        f"SELECT display_name, version FROM teams {'WITH (UPDLOCK) ' if lock else ''}"
+        "WHERE team_id = :id",
+        {"id": team_id},
+    )
+    if row is None:
+        return None
+    operators = db.query(
+        "SELECT [schema], operator FROM team_operators WHERE team_id = :id "
+        "ORDER BY [schema], position",
+        {"id": team_id},
+    )
+    folders = db.query(
+        "SELECT folder_uid FROM team_folders WHERE team_id = :id ORDER BY position",
+        {"id": team_id},
+    )
+    return TeamRecord(
+        team_id=team_id,
+        name=row["display_name"],
+        v1_operators=[o["operator"] for o in operators if o["schema"] == "v1"],
+        v2_operators=[o["operator"] for o in operators if o["schema"] == "v2"],
+        folders=[
+            # Built from the UID, not read from `url`: no stored text is ever answered.
+            FolderRef(
+                uid=f["folder_uid"],
+                title=f["folder_uid"],
+                url=folder_url(grafana_url, f["folder_uid"]),
+            )
+            for f in folders
+        ],
+        version=row["version"],
+        folder_uids=[f["folder_uid"] for f in folders],
+    )
+
+
+def _written(record: TeamRecord | None) -> TeamRecord:
+    """The team just written, read back in the same transaction; without it, all is undone."""
+    if record is None:
+        raise RuntimeError("A team written in this transaction was not found")
+    return record
+
+
+def _refuse_taken_name(db: Database, team: CleanTeam, own_id: str | None) -> None:
+    # The range lock is held to the end of the transaction, so a second save of the same name
+    # waits here and then finds it.
+    row = db.query_one(
+        """SELECT team_id FROM teams WITH (UPDLOCK, HOLDLOCK)
+           WHERE name_key = :key AND (:own IS NULL OR team_id <> :own)""",
+        {"key": team.key, "own": own_id},
+    )
+    if row is not None:
+        raise ApiError(409, "name_taken", NAME_TAKEN)
+
+
+def _write_children(db: Database, team_id: str, team: CleanTeam) -> None:
+    """The operators and folders, in the order given."""
+    db.execute_many(
+        "INSERT INTO team_operators (team_id, [schema], position, operator) "
+        "VALUES (:team_id, :schema, :position, :operator)",
+        [
+            {"team_id": team_id, "schema": schema, "position": position, "operator": operator}
+            for schema, operators in (("v1", team.v1_operators), ("v2", team.v2_operators))
+            for position, operator in enumerate(operators)
+        ],
+    )
+    db.execute_many(
+        "INSERT INTO team_folders (team_id, position, folder_uid, url) "
+        "VALUES (:team_id, :position, :folder_uid, :url)",
+        [
+            {"team_id": team_id, "position": position, "folder_uid": uid, "url": url}
+            for position, (uid, url) in enumerate(team.folders)
+        ],
+    )
+
+
+def _record_change(
+    db: Database, team_id: str, actor: str, now: datetime, before: str | None, after: str
+) -> None:
+    db.execute(
+        """INSERT INTO team_changes (team_id, changed_by, changed_at, [before], after)
+           VALUES (:team_id, :actor, :now, :before, :after)""",
+        {"team_id": team_id, "actor": actor, "now": now, "before": before, "after": after},
+    )
+
+
+class TeamStore:
+    """Teams in SQL, synchronous: a route calls it through the thread pool."""
+
+    def __init__(
+        self, pool: WebDatabasePool, grafana_url: str, clock: Callable[[], float] = time.time
+    ) -> None:
+        self._pool = pool
+        self._grafana_url = grafana_url
+        self._clock = clock
+
+    @contextmanager
+    def _db(self) -> Iterator[Database]:
+        try:
+            with self._pool.connect() as db:
+                yield db
+        except ApiError:
+            raise
+        except Exception as exc:
+            # The class only: SQL Server's own text can quote a team name or an operator.
+            log.warn("teams.sql", "A team query failed ({kind})", kind=type(exc).__name__)
+            raise DatabaseUnavailableError from None
+
+    def get(self, team_id: str) -> TeamRecord | None:
+        with self._db() as db:
+            return _read(db, team_id, self._grafana_url)
+
+    def create(self, body: TeamIn, actor: str) -> TeamRecord:
+        team = validate_team(body, self._grafana_url)
+        now = utc_naive(self._clock())
+        with self._db() as db, db.transaction():
+            # Read under a range lock, so two creates of the same name never take the same id.
+            taken = {
+                row["team_id"]
+                for row in db.query("SELECT team_id FROM teams WITH (UPDLOCK, HOLDLOCK)")
+            }
+            _refuse_taken_name(db, team, None)
+            team_id = new_team_id(team.name, taken)
+            db.execute(
+                """INSERT INTO teams (team_id, display_name, name_key, weekly_enabled,
+                                      v1_rule_effort_days, panels, version, created_at,
+                                      updated_at, updated_by)
+                   VALUES (:team_id, :name, :key, 1, NULL, N'[]', 1, :now, :now, :actor)""",
+                {
+                    "team_id": team_id,
+                    "name": team.name,
+                    "key": team.key,
+                    "now": now,
+                    "actor": actor,
+                },
+            )
+            _write_children(db, team_id, team)
+            _record_change(db, team_id, actor, now, None, team.snapshot())
+            return _written(_read(db, team_id, self._grafana_url))
+
+    def update(self, team_id: str, body: TeamIn, actor: str) -> TeamRecord:
+        team = validate_team(body, self._grafana_url, saving=True)
+        now = utc_naive(self._clock())
+        with self._db() as db, db.transaction():
+            before = _read(db, team_id, self._grafana_url, lock=True)
+            if before is None:
+                raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+            # Before the name: a stale form has to reload first, whatever else is wrong with it.
+            if before.version != body.version:
+                raise ApiError(409, "version_changed", VERSION_CHANGED)
+            _refuse_taken_name(db, team, team_id)
+            moved = db.query(
+                """UPDATE teams SET display_name = :name, name_key = :key, version = version + 1,
+                                    updated_at = :now, updated_by = :actor
+                   OUTPUT inserted.version
+                   WHERE team_id = :team_id AND version = :version""",
+                {
+                    "team_id": team_id,
+                    "name": team.name,
+                    "key": team.key,
+                    "now": now,
+                    "actor": actor,
+                    "version": body.version,
+                },
+            )
+            if not moved:  # not reached while the row is locked; never a silent write
+                raise ApiError(409, "version_changed", VERSION_CHANGED)
+            db.execute("DELETE FROM team_operators WHERE team_id = :id", {"id": team_id})
+            db.execute("DELETE FROM team_folders WHERE team_id = :id", {"id": team_id})
+            _write_children(db, team_id, team)
+            was = _snapshot(
+                before.name,
+                before.v1_operators,
+                before.v2_operators,
+                [folder.url for folder in before.folders],
+            )
+            _record_change(db, team_id, actor, now, was, team.snapshot())
+            return _written(_read(db, team_id, self._grafana_url))
+
+    def v2_users(self) -> dict[str, list[str]]:
+        """Each policy a team uses as a v2 operator, with the teams' names in order."""
+        with self._db() as db:
+            rows = db.query(
+                """SELECT o.operator, t.display_name
+                   FROM team_operators o JOIN teams t ON t.team_id = o.team_id
+                   WHERE o.[schema] = N'v2'"""
+            )
+        users: defaultdict[str, set[str]] = defaultdict(set)
+        for row in rows:
+            users[row["operator"]].add(row["display_name"])
+        return {
+            policy: sorted(names, key=lambda name: (name.casefold(), name))
+            for policy, names in users.items()
+        }
+
+    # Last in the class: after this method, `list[...]` would read as the method to mypy.
+    def list(self) -> list[TeamSummary]:
+        """Every team by name, ignoring case (TM-1)."""
+        with self._db() as db:
+            rows = db.query(
+                f"SELECT team_id, display_name FROM teams "
+                f"ORDER BY display_name {_ALPHABETICAL}, team_id"
+            )
+        return [TeamSummary(team_id=row["team_id"], name=row["display_name"]) for row in rows]

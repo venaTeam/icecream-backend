@@ -26,11 +26,7 @@ RUN [ -n "$PIP_INDEX_URL" ] || unset PIP_INDEX_URL; \
 
 COPY icecream ./icecream
 
-# Default REGISTRY_DATA_DIR (./data) must be writable without a volume too.
-RUN mkdir -p data && chown 1001 data
-
 USER 1001
 EXPOSE 3000
-# One worker (python -m icecream runs uvicorn with workers=1): the SQLite registry
-# file must not be shared between processes.
+# One worker: python -m icecream runs uvicorn with workers=1.
 CMD ["python", "-m", "icecream"]

@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
-from icecream.contract import errors, not_built
+from icecream.contract import errors
 from icecream.contract.models import StandardField
 from icecream.deps import ServicesDep, require_session
 from icecream.errors import compliance_answer, compliance_error
+from icecream.grafana.errors import failure
+from icecream.standard import standard_fields
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/standard", dependencies=[Depends(require_session)])
 
 
-@router.get("", responses=errors(501))
-async def list_fields() -> list[StandardField]:
-    not_built()
+@router.get("", response_model=list[StandardField], responses=errors())
+async def list_fields(services: ServicesDep) -> list[StandardField] | JSONResponse:
+    try:
+        return standard_fields(await services.standard_schema.get())
+    except Exception as exc:
+        log.error("[standard] failed: %s", failure(exc))
+        return compliance_error(exc)
 
 
 @router.get("/schema", include_in_schema=False)
