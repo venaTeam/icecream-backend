@@ -17,7 +17,15 @@ from tests.conftest import GRAFANA, grafana_rule, mock_schema
 
 MESSAGE = "sk-MESSAGE-canary"
 ANSWER = "sk-ANSWER-canary"
-CANARIES = (MESSAGE, ANSWER, "sk-LLMKEY-canary", "sk-ANNOTATION-canary", "sk-LABEL-canary")
+METRICS_TOKEN = "metrics-token-0123"  # ASSISTANT_METRICS_TOKEN in ASSISTANT_ENV
+CANARIES = (
+    MESSAGE,
+    ANSWER,
+    "sk-LLMKEY-canary",
+    "sk-ANNOTATION-canary",
+    "sk-LABEL-canary",
+    METRICS_TOKEN,
+)
 
 
 @pytest.fixture
@@ -69,6 +77,10 @@ def test_a_whole_turn_logs_no_chat_value_or_secret(
         "propose_migration",
     ]
     assert body["reply"] == ANSWER and len(body["migrations"]) == 1
+    scrape = logged_in.get(
+        "/api/assistant/metrics", headers={"Authorization": f"Bearer {METRICS_TOKEN}"}
+    )
+    assert scrape.status_code == 200
     text = "\n".join(r.getMessage() + str(r.__dict__) for r in caplog.records)
     stderr = capsys.readouterr().err
     [turn] = [line for line in stderr.splitlines() if "assistant.turn" in line]
