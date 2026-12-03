@@ -7,6 +7,7 @@ ones included (`isInherited: true`), each with a text level: "View", "Edit" or "
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import httpx
@@ -209,3 +210,25 @@ def test_a_500_is_a_missing_folder_only_when_grafana_has_no_such_folder(
     with pytest.raises(error) as info:
         check(BY_TEAM, VIEW, httpx.Response(500, json={"message": "InternalError"}), folder_status)
     assert isinstance(info.value, FolderNotFoundError) is (folder_status == 404)
+
+
+def test_a_403_for_the_service_account_is_logged_without_its_body(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With the service account refused, every caller reads as "no access": the log says why."""
+    caplog.set_level(logging.DEBUG)
+    secret = "Bearer glsa-secret-body"
+    with pytest.raises(GrafanaError):
+        check(BY_TEAM, VIEW, httpx.Response(403, json={"message": secret}))
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in warnings] == [
+        "[grafana] the service account may not read folder permissions (HTTP 403)"
+    ]
+    assert secret not in caplog.text
+
+
+def test_other_failures_do_not_get_the_403_warning(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(GrafanaError):
+        check(BY_TEAM, VIEW, httpx.Response(401, json={}))
+    assert "may not read folder permissions" not in caplog.text

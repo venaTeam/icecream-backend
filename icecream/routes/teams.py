@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import date
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from icecream.aio import gather_limited
-from icecream.contract import errors, not_built
+from icecream.contract import errors
 from icecream.contract.models import Policy, RulesPage, State, Team, TeamIn, TeamSummary
 from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
 from icecream.errors import (
@@ -23,15 +24,12 @@ from icecream.errors import (
     error_response,
     grafana_error,
 )
+from icecream.grafana.access import FolderAccess, may_view
 from icecream.grafana.client import GRAFANA_UNREACHABLE
-from icecream.grafana.errors import (
-    FolderNotFoundError,
-    GrafanaAdminAuthError,
-    GrafanaAPIError,
-    failure,
-)
+from icecream.grafana.errors import GrafanaAdminAuthError, failure
 from icecream.grafana.rule_cache import GrafanaUnavailable
-from icecream.permissions import FolderPermission, check_folder_permission
+from icecream.registry.live import live_migrations
+from icecream.rules import TeamRules, rules_page, team_uids
 from icecream.standard import OPERATOR_LABEL_PREFIX
 from icecream.teams import (
     INVALID,
@@ -68,20 +66,7 @@ class _Views:
         self._answers: dict[str, bool] = {}
 
     async def _ask(self, uid: str) -> bool:
-        try:
-            return await check_folder_permission(
-                self._services.admin, uid, self._caller, FolderPermission.VIEW
-            )
-        except FolderNotFoundError:
-            return False  # as one the caller can't see: no hint which UIDs exist
-        except GrafanaAdminAuthError as exc:
-            if exc.status_code == 403:  # the service account is not let in either
-                return False
-            raise
-        except GrafanaAPIError as exc:
-            if exc.status_code in (403, 404):
-                return False
-            raise
+        return await may_view(self._services.admin, uid, self._caller)
 
     async def may_view(self, uids: Sequence[str]) -> dict[str, bool]:
         """Any other failure raises: the caller decides what an unknown answer means."""
@@ -166,11 +151,38 @@ async def update_team(
     return await _answer(services, views, record)
 
 
-@router.get("/api/teams/{team_id}/rules", responses=errors(404, 501))
+@router.get("/api/teams/{team_id}/rules", responses=errors(404))
 async def team_rules(
-    team_id: str, state: State | None = None, week: date | None = None
+    team_id: str,
+    caller: CallerDep,
+    services: ServicesDep,
+    state: State | Literal["all"] | None = None,
+    week: date | None = None,
 ) -> RulesPage:
-    not_built()
+    """The team's rules by folder, with today's states (RS-6) and the chosen week's numbers."""
+    record = await run_in_threadpool(services.teams.get, team_id)
+    if record is None:
+        raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+    # Grafana, the weeks' groups and the registry's own rules at once.
+    snapshot, (latest, chosen), made_here = await asyncio.gather(
+        services.rule_cache.snapshot(),
+        run_in_threadpool(services.weekly.latest_and_chosen_groups, team_id, week),
+        run_in_threadpool(services.registry.created_by_team, team_id),
+    )
+    uids = team_uids(record, snapshot, latest, made_here)
+    rows = await run_in_threadpool(services.registry.migrations_for, uids)
+    rules = TeamRules.build(
+        record,
+        snapshot,
+        live_migrations(rows, snapshot.rules.keys()),
+        latest,
+        made_here,
+        grafana_url=services.settings.grafana_url,
+    )
+    access = FolderAccess(services.admin, caller, services.view_cache)
+    viewable = await access.can_view_all(rules.folders)
+    log.info("[rules] team page: %d rule(s), %d folder(s)", len(uids), len(viewable))
+    return rules_page(record, rules, chosen, snapshot, viewable, state)
 
 
 def _policy_names(answer: Any) -> list[str]:

@@ -23,6 +23,7 @@ from icecream.config import ADMIN_TOKEN_REQUIRED, Settings
 from icecream.cors import CorsMiddleware, OriginCheckMiddleware
 from icecream.deps import Services
 from icecream.errors import register_error_handlers
+from icecream.grafana.access import ViewCache
 from icecream.grafana.client import GrafanaClient
 from icecream.grafana.rule_cache import RuleCache
 from icecream.jsonio import BodyLimitMiddleware
@@ -46,6 +47,7 @@ from icecream.session.store import SessionStore, SqlSessionStore
 from icecream.sql import open_pool
 from icecream.standard import StandardSchemaCache
 from icecream.teams import TeamStore
+from icecream.weekly import WeeklyReader
 
 log = logging.getLogger(__name__)
 
@@ -111,12 +113,14 @@ def create_app(
         pool=sql_pool,
         registry=registry,
         teams=TeamStore(sql_pool, settings.grafana_url, clock),
+        weekly=WeeklyReader(sql_pool),
         sessions=sessions,
         compliance=compliance,
         admin=admin,
         grafana_http=grafana_http,
         standard_schema=StandardSchemaCache(compliance, clock=clock),
         rule_cache=RuleCache(admin, clock=clock),
+        view_cache=ViewCache(clock),
         rechecker=rechecker,
         clock=clock,
     )

@@ -13,6 +13,7 @@ from fastapi import Depends, Request
 from icecream.compliance.client import ComplianceClient
 from icecream.config import Settings
 from icecream.errors import ApiError
+from icecream.grafana.access import ViewCache
 from icecream.grafana.client import GrafanaClient
 from icecream.grafana.rule_cache import RuleCache
 from icecream.registry.store import RegistryStore
@@ -21,6 +22,7 @@ from icecream.session.recheck import SessionRechecker
 from icecream.session.store import SessionData, SessionStore
 from icecream.standard import StandardSchemaCache
 from icecream.teams import TeamStore
+from icecream.weekly import WeeklyReader
 
 UNAUTHORIZED_MESSAGE = "Session expired or invalid."
 
@@ -31,6 +33,7 @@ class Services:
     pool: WebDatabasePool
     registry: RegistryStore
     teams: TeamStore
+    weekly: WeeklyReader
     sessions: SessionStore
     compliance: ComplianceClient
     # Every Grafana call after login goes through the admin account.
@@ -38,6 +41,7 @@ class Services:
     grafana_http: httpx.AsyncClient
     standard_schema: StandardSchemaCache
     rule_cache: RuleCache
+    view_cache: ViewCache
     rechecker: SessionRechecker
     clock: Callable[[], float]
 

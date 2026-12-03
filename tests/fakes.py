@@ -187,3 +187,7 @@ class MemoryRegistry:
     def migrations_for(self, uids: Collection[str]) -> list[MigrationRow]:
         wanted = set(uids)
         return [row for row in self._rows if {row.original_uid, row.created_uid} & wanted]
+
+    def created_by_team(self, team_id: str) -> list[str]:
+        made = (row.created_uid for row in self._rows if row.team_id == team_id)
+        return list(dict.fromkeys(uid for uid in made if uid is not None))

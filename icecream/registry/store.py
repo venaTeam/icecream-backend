@@ -133,6 +133,10 @@ class RegistryStore(Protocol):
         """The rows whose original or copy is one of `uids`, oldest first. Any number of uids."""
         ...
 
+    def created_by_team(self, team_id: str) -> list[str]:
+        """The uids of the rules recorded with this team (copies and new rules), each once."""
+        ...
+
 
 def _row(row: dict[str, Any]) -> MigrationRow:
     return MigrationRow(**{**row, "deleted_original": bool(row["deleted_original"])})
@@ -261,6 +265,15 @@ class SqlRegistryTx:
         )
         return [_row(row) for row in rows]
 
+    def created_by_team(self, team_id: str) -> list[str]:
+        rows = self._db.query(
+            """SELECT created_uid FROM rule_migrations
+               WHERE team_id = :team_id AND created_uid IS NOT NULL
+               GROUP BY created_uid ORDER BY MIN(id)""",
+            {"team_id": team_id},
+        )
+        return [row["created_uid"] for row in rows]
+
 
 class SqlRegistry:
     """The registry in `rule_migrations`; a read that can't be answered is RegistryUnavailableError."""
@@ -380,3 +393,7 @@ class SqlRegistry:
             return []
         with self._reader() as tx:
             return tx.migrations_for(uids)
+
+    def created_by_team(self, team_id: str) -> list[str]:
+        with self._reader() as tx:
+            return tx.created_by_team(team_id)

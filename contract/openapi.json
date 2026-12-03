@@ -687,6 +687,7 @@
     "/api/teams/{team_id}/rules": {
       "get": {
         "summary": "Team Rules",
+        "description": "The team's rules by folder, with today's states (RS-6) and the chosen week's numbers.",
         "operationId": "team_rules_api_teams__team_id__rules_get",
         "parameters": [
           {
@@ -706,6 +707,10 @@
               "anyOf": [
                 {
                   "$ref": "#/components/schemas/State"
+                },
+                {
+                  "const": "all",
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -782,16 +787,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {
@@ -3452,7 +3447,15 @@
             ]
           },
           "folder": {
-            "$ref": "#/components/schemas/FolderRef"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FolderRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None for a rule that is gone and whose folder the registry doesn't know."
           },
           "copy_of": {
             "anyOf": [
@@ -3477,6 +3480,11 @@
             },
             "type": "object",
             "title": "Elsewhere"
+          },
+          "checked": {
+            "type": "boolean",
+            "title": "Checked",
+            "description": "False when the model did not check an alert of the rule that week (the mark Not checked by the model)."
           }
         },
         "type": "object",
@@ -3492,7 +3500,8 @@
           "folder",
           "copy_of",
           "new",
-          "elsewhere"
+          "elsewhere",
+          "checked"
         ],
         "title": "RuleRow"
       },

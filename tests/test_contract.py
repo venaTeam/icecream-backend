@@ -139,6 +139,7 @@ STAGE2_PROPERTIES = {
         "copy_of",
         "new",
         "elsewhere",
+        "checked",
     },
     "FolderSection": {"folder", "v1_left", "migrated", "v2", "rules"},
     "RulesPage": {"as_of", "stale", "counts", "omitted_folders", "sections", "rule_count"},
@@ -217,8 +218,8 @@ def test_alerts_parameters_are_checked(logged_in: TestClient, query: str, status
 
 
 def test_rules_state_is_checked(logged_in: TestClient) -> None:
-    assert logged_in.get("/api/teams/t1/rules?state=migrated").status_code == 501
     assert logged_in.get("/api/teams/t1/rules?state=bogus").status_code == 422
+    assert logged_in.get("/api/teams/t1/rules?week=not-a-date").status_code == 422
 
 
 def test_openapi_served_without_a_session(client: TestClient, schema: dict[str, Any]) -> None:

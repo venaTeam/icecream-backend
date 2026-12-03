@@ -1,0 +1,590 @@
+"""A team's rules and the Rules screen's answer, pure: the mock's Checkout Platform team, with its
+rules in Grafana's snapshot, its registry rows and its 13 alerts as the latest week's groups."""
+
+from __future__ import annotations
+
+import dataclasses
+from datetime import UTC, date, datetime
+from typing import Any
+
+import pytest
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from icecream.contract.models import FolderRef
+from icecream.grafana.rule_cache import LiveRule, Snapshot
+from icecream.registry.live import LiveMigrations, live_migrations
+from icecream.registry.store import MigrationRow
+from icecream.rules import TeamRules, rules_page, team_uids
+from icecream.states import STATE_ORDER, Bit, shown_rule
+from icecream.teams import TeamRecord
+from icecream.weekly import RuleGroup, WeekNotFound
+from tests.conftest import GRAFANA as GRAFANA_HOST
+from tests.conftest import RULES as RULES_URL
+from tests.conftest import grafana_rule, mock_permissions
+from tests.fixtures.mock_checkout import ALERTS, RULES
+from tests.test_permissions import grant
+
+GRAFANA = GRAFANA_HOST
+VIEWABLE = [grant("View", builtInRole="Viewer")]
+AS_OF = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+# The mock's folders of the Checkout rules (app.js seedTeams); the rest are in `ckt-api`, and a copy
+# is in its original's folder.
+FOLDER_OF = {
+    "disk": "ckt-db",
+    "queue": "ckt-workers",
+    "restarts": "ckt-workers",
+    "nodemem": "shared-infra",
+    "q7": "ckt-db",
+    "q8": "ckt-db",
+    "q9": "ckt-db",
+    "q10": "ckt-db",
+    "q11": "ckt-workers",
+    "q12": "ckt-workers",
+    "q13": "ckt-workers",
+    "q14": "ckt-workers",
+}
+TEAM_FOLDERS = ["ckt-api", "ckt-db", "ckt-workers"]
+FOLDER_TITLES = {
+    "ckt-api": "Checkout / API",
+    "ckt-db": "Checkout / Databases",
+    "ckt-workers": "Checkout / Workers",
+    "shared-infra": "Shared / Infrastructure",
+    "pay-core": "Payments / Core",
+}
+EXPECTED = {
+    "disk": "delete_first",
+    "restarts": "fix_noise_first",
+    "lat": "review_first",
+    "queue": "review_first",
+    "nodemem": "ready_to_migrate",
+    "err": "migrated",
+    "cpu": "v2",
+    "q1": "ready_to_migrate",
+    "q4": "migrated",
+}
+
+
+def team(*folders: str) -> TeamRecord:
+    return TeamRecord(
+        team_id="checkout",
+        name="Checkout Platform",
+        v1_operators=[],
+        v2_operators=[],
+        folders=[FolderRef(uid=f, title=f, url=f"{GRAFANA}/dashboards/f/{f}/") for f in folders],
+        version=1,
+        folder_uids=list(folders),
+    )
+
+
+def live_rule(uid: str, title: str, folder: str, schema: str = "v1") -> LiveRule:
+    return LiveRule(uid, title, folder, {}, {}, "", schema)  # type: ignore[arg-type]
+
+
+def snapshot(*extra: LiveRule, stale: bool = False, without: tuple[str, ...] = ()) -> Snapshot:
+    rules = {
+        mock.uid: live_rule(
+            mock.uid,
+            mock.title,
+            FOLDER_OF.get(key.removesuffix("-v2"), "ckt-api"),
+            mock.facts.schema,
+        )
+        for key, mock in RULES.items()
+        if mock.uid not in without
+    }
+    rules.update({rule.uid: rule for rule in extra})
+    return Snapshot(rules, dict(FOLDER_TITLES), AS_OF, stale)
+
+
+def record(
+    row_id: int, original: str | None, created: str | None, **fields: object
+) -> MigrationRow:
+    return dataclasses.replace(
+        MigrationRow(
+            id=row_id,
+            original_uid=original,
+            original_title=None if original is None else f"{original} (registry)",
+            created_uid=created,
+            created_title=None if created is None else f"{created} (registry)",
+            folder_uid="ckt-api",
+            deleted_original=False,
+            created_via="clone",
+            migrated_by="alice",
+            migrated_at=datetime(2026, 11, 12, 9, 30),
+            team_id="checkout",
+            source="icecream",
+        ),
+        **fields,
+    )
+
+
+# The mock's migrated rules, each with its live copy.
+CHECKOUT_ROWS = [
+    record(1, RULES["err"].uid, RULES["err-v2"].uid),
+    *(
+        record(10 + i, RULES[key].uid, RULES[f"{key}-v2"].uid)
+        for i, key in enumerate(["q4", "q8", "q13"])
+    ),
+]
+
+
+def groups(*, only: tuple[str, ...] | None = None) -> list[RuleGroup]:
+    """The mock's alerts, one group each."""
+    return [
+        RuleGroup(
+            RULES[a.rule].uid,
+            a.facts.schema,
+            a.facts.mask,
+            a.facts.checked,
+            1,
+            a.cycles,
+            a.events,
+        )
+        for a in ALERTS
+        if only is None or a.rule in only
+    ]
+
+
+def live_of(snap: Snapshot, rows: list[MigrationRow] | None = None) -> LiveMigrations:
+    return live_migrations(CHECKOUT_ROWS if rows is None else rows, snap.rules.keys())
+
+
+def build(
+    snap: Snapshot | None = None,
+    *,
+    latest: list[RuleGroup] | None = None,
+    rows: list[MigrationRow] | None = None,
+    made_here: tuple[str, ...] = (),
+) -> TeamRules:
+    snap = snap or snapshot()
+    return TeamRules.build(
+        team(*TEAM_FOLDERS),
+        snap,
+        live_of(snap, rows),
+        groups() if latest is None else latest,
+        made_here,
+        grafana_url=GRAFANA,
+    )
+
+
+def test_the_states_and_facts_are_the_mocks() -> None:
+    rules = build()
+    for key, state in EXPECTED.items():
+        assert rules.state(RULES[key].uid) == state, key
+    for key, mock in RULES.items():
+        # Every rule of the mock, with the facts it has there (the copy is not migrated).
+        assert rules.facts(mock.uid) == mock.facts, key
+
+
+def test_nodemem_is_outside_the_folders() -> None:
+    views = {view.uid: view for view in build().views()}
+    assert not views[RULES["nodemem"].uid].in_team_folder
+    assert views[RULES["nodemem"].uid].folder_uid == "shared-infra"
+    assert {uid for uid, view in views.items() if not view.in_team_folder} == {RULES["nodemem"].uid}
+    assert len(views) == len(RULES)  # every rule of the mock is the team's
+
+
+def test_a_rule_that_fired_is_the_teams_though_in_no_folder() -> None:
+    elsewhere = live_rule("kafka-lag", "Kafka lag", "kafka")
+    snap = snapshot(elsewhere)
+    fired = [*groups(), RuleGroup("kafka-lag", "v1", int(Bit.STUCK), True, 2, 3, 40)]
+    quiet = build(snap)
+    rules = build(snap, latest=fired)
+    assert rules.facts("kafka-lag") is not None and quiet.facts("kafka-lag") is None
+    assert rules.state("kafka-lag") == "fix_noise_first"
+
+
+def test_a_new_rule_made_here_is_outside_before_it_fires() -> None:
+    new = live_rule("new-v2", "Brand new", "pay-core", "v2")
+    snap = snapshot(new)
+    rows = [*CHECKOUT_ROWS, record(99, None, "new-v2", created_via="create")]
+
+    without = build(snap, rows=rows)
+    rules = build(snap, rows=rows, made_here=("new-v2",))
+
+    assert without.facts("new-v2") is None  # not recorded with this team, not in its folders
+    (view,) = (v for v in rules.views() if v.uid == "new-v2")
+    assert (view.in_team_folder, view.folder_uid, view.state) == (False, "pay-core", "v2")
+    assert rules.row("new-v2", []).new is True
+    # The registry read the route makes asks for it, too.
+    assert "new-v2" in team_uids(team(*TEAM_FOLDERS), snap, groups(), ["new-v2"])
+
+
+def test_a_fired_rule_missing_from_the_snapshot_is_deleted() -> None:
+    snap = snapshot(without=(RULES["lat"].uid,))
+    rules = build(snap)
+    uid = RULES["lat"].uid
+    assert rules.state(uid) == "deleted"
+    (view,) = (v for v in rules.views() if v.uid == uid)
+    assert view.rule is None and view.facts.deleted and not shown_rule(view.facts)
+
+
+def test_with_the_snapshot_stale_a_missing_rule_is_not_called_deleted() -> None:
+    snap = snapshot(without=(RULES["lat"].uid,), stale=True)
+    rules = build(snap)
+    uid = RULES["lat"].uid
+    facts = rules.facts(uid)
+    assert facts is not None and not facts.deleted
+    assert rules.state(uid) == "review_first"  # from its alerts, as if it were there
+
+
+def test_a_deleted_original_with_a_live_copy_is_migrated_and_listed() -> None:
+    gone = RULES["err"].uid
+    snap = snapshot(without=(gone,))
+    rules = build(snap)
+    (view,) = (v for v in rules.views() if v.uid == gone)
+    assert (view.rule, view.state, shown_rule(view.facts)) == (None, "migrated", True)
+    # The registry's folder, as the live rule is gone (ruling 4).
+    assert view.folder_uid == "ckt-api" and view.in_team_folder
+    row = rules.row(gone, groups())
+    assert (row.title, row.state, row.alerts) == (f"{gone} (registry)", "migrated", 1)
+    assert row.migrated is not None and row.migrated.copy_uid == RULES["err-v2"].uid
+
+
+def test_a_deleted_original_with_its_copy_gone_too_is_deleted() -> None:
+    gone = RULES["err"].uid
+    rules = build(snapshot(without=(gone, RULES["err-v2"].uid)))
+    assert rules.state(gone) == "deleted"
+
+
+def test_a_gone_rule_without_a_known_folder_has_none() -> None:
+    gone = RULES["err"].uid
+    rows = [record(1, gone, RULES["err-v2"].uid, folder_uid=None)]
+    rules = build(snapshot(without=(gone,)), rows=rows)
+    assert rules.row(gone, groups()).folder is None
+
+
+def test_an_alert_without_a_rule_makes_no_rule() -> None:
+    plain = build(latest=[])
+    with_stray = build(latest=[RuleGroup(None, "v1", int(Bit.HEARTBEAT), False, 5, None, 90)])
+    assert [v.uid for v in with_stray.views()] == [v.uid for v in plain.views()]
+
+
+def test_a_team_without_a_week_has_states_from_no_alerts() -> None:
+    rules = build(latest=[])
+    states = {v.uid: v.state for v in rules.views()}
+    assert states[RULES["disk"].uid] == "ready_to_migrate"
+    assert states[RULES["cpu"].uid] == "v2"
+    assert states[RULES["err"].uid] == "migrated"
+
+
+def test_a_row_counts_the_given_week_and_keeps_todays_state() -> None:
+    rules = build()
+    uid = RULES["disk"].uid
+    older = [RuleGroup(uid, "v1", 0, True, 4, 8, 100)]
+    row = rules.row(uid, [*older, *groups(only=("lat",))])  # other rules' groups are ignored
+    assert (row.alerts, row.problems, row.checked) == (4, [], True)
+    assert row.state == "delete_first"  # today's, whatever the week shows
+    current = rules.row(uid, groups())
+    assert (current.alerts, current.problems, current.checked) == (
+        3,
+        ["heartbeat", "hidden_in_panel", "stuck"],
+        False,  # the model did not check c1, c2 and c8
+    )
+    assert current.url == f"{GRAFANA}/alerting/grafana/{uid}/view"
+    assert current.folder == FolderRef(
+        uid="ckt-db", title="Checkout / Databases", url=f"{GRAFANA}/dashboards/f/ckt-db/"
+    )
+
+
+def test_elsewhere_counts_the_alerts_in_other_lanes() -> None:
+    rules = build()
+    # `disk` has alerts c1, c2 (Delete first) and c8 (Ready to migrate); c1 also Stuck.
+    assert rules.row(RULES["disk"].uid, groups()).elsewhere == {"ready_to_migrate": 1}
+    assert rules.row(RULES["lat"].uid, groups()).elsewhere == {}
+
+
+def test_copy_of_and_migrated_and_titles_never_blank() -> None:
+    rules = build()
+    copy = rules.row(RULES["err-v2"].uid, [])
+    assert copy.copy_of is not None
+    assert (copy.copy_of.uid, copy.copy_of.title) == (RULES["err"].uid, "Payment error rate")
+    original = rules.row(RULES["err"].uid, [])
+    assert original.migrated is not None
+    assert original.migrated.copy_title == "Payment error rate-v2"  # the live rule's title
+    assert original.migrated.migrated_at == datetime(2026, 11, 12, 9, 30, tzinfo=UTC)
+
+    # The live copy gone from the snapshot's titles: the registry's, then the uid.
+    blank = record(1, RULES["err"].uid, RULES["err-v2"].uid, created_title=None)
+    assert blank.created_title is None
+    only = build(rows=[blank]).row(RULES["err"].uid, [])
+    assert only.migrated is not None and only.migrated.copy_title == "Payment error rate-v2"
+    snap = snapshot()
+    snap.rules[RULES["err-v2"].uid] = live_rule(RULES["err-v2"].uid, "", "ckt-api", "v2")
+    assert (
+        build(snap, rows=[blank]).row(RULES["err"].uid, []).migrated.copy_title
+        == RULES[  # type: ignore[union-attr]
+            "err-v2"
+        ].uid
+    )
+
+
+def test_a_copy_of_a_rule_behind_a_hidden_folder_names_it_by_uid_only() -> None:
+    rules = build()
+    # The original of `err-v2` is in ckt-api; hide it: no "copy of <title>" and no copy title.
+    assert rules.row(RULES["err-v2"].uid, [], hidden={"ckt-api"}).copy_of is None
+    hidden_copy = rules.row(RULES["err"].uid, [], hidden={"ckt-api"})
+    assert hidden_copy.migrated is not None
+    assert hidden_copy.migrated.copy_title == RULES["err-v2"].uid
+
+
+# The page.
+
+
+def page(
+    may: dict[str, bool] | None = None,
+    state: str | None = None,
+    *,
+    rules: TeamRules | None = None,
+    snap: Snapshot | None = None,
+    week: list[RuleGroup] | None = None,
+    folders: tuple[str, ...] = tuple(TEAM_FOLDERS),
+):
+    snap = snap or snapshot()
+    rules = rules or build(snap)
+    answers = dict.fromkeys(rules.folders, True) | (may or {})
+    return rules_page(
+        team(*folders),
+        rules,
+        groups() if week is None else week,
+        snap,
+        answers,
+        state,  # type: ignore[arg-type]
+    )
+
+
+def test_sections_outside_first_then_the_teams_folders_in_order() -> None:
+    result = page()
+    assert [s.folder.uid if s.folder else None for s in result.sections] == [
+        None,
+        "ckt-api",
+        "ckt-db",
+        "ckt-workers",
+    ]
+    outside = result.sections[0]
+    assert [r.uid for r in outside.rules] == [RULES["nodemem"].uid]
+
+
+def test_no_outside_section_without_outside_rules() -> None:
+    snap = snapshot(without=(RULES["nodemem"].uid,))
+    result = page(snap=snap, rules=build(snap, latest=groups(only=("disk", "lat"))))
+    first = result.sections[0].folder
+    assert first is not None and first.uid == "ckt-api"
+
+
+def test_a_folder_with_no_rules_still_has_its_section() -> None:
+    snap = snapshot()
+    rules = TeamRules.build(
+        team("empty", "ckt-api"), snap, live_of(snap), [], [], grafana_url=GRAFANA
+    )
+    result = rules_page(
+        team("empty", "ckt-api"),
+        rules,
+        [],
+        snap,
+        {"ckt-api": True, "empty": True, "ckt-db": True, "ckt-workers": True, "shared-infra": True},
+    )
+    empty = next(s for s in result.sections if s.folder and s.folder.uid == "empty")
+    assert (empty.rules, empty.v1_left, empty.migrated, empty.v2) == ([], 0, 0, 0)
+    assert empty.folder is not None and empty.folder.title == "empty"  # Grafana lists no title
+
+
+def test_a_team_with_no_folders_and_no_rules_has_no_section() -> None:
+    snap = Snapshot({}, {}, AS_OF, False)
+    rules = TeamRules.build(team(), snap, live_of(snap), [], [], grafana_url=GRAFANA)
+    result = rules_page(team(), rules, [], snap, {})
+    assert (result.sections, result.counts, result.rule_count, result.omitted_folders) == (
+        [],
+        {},
+        0,
+        0,
+    )
+
+
+def test_rows_by_state_then_title() -> None:
+    result = page()
+    for section in result.sections:
+        keys = [(STATE_ORDER.index(r.state), r.title.casefold()) for r in section.rules]
+        assert keys == sorted(keys)
+    api = next(s for s in result.sections if s.folder and s.folder.uid == "ckt-api")
+    assert [r.state for r in api.rules][:3] == [
+        "review_first",
+        "ready_to_migrate",
+        "ready_to_migrate",
+    ]
+
+
+def test_counts_and_numbers() -> None:
+    result = page()
+    # Every listed rule once per state, copies too; the Rules tab number leaves the copies out.
+    assert sum(result.counts.values()) == len(RULES)
+    assert result.counts["migrated"] == 4 and result.counts["delete_first"] == 1
+    assert result.rule_count == len(RULES) - 4  # `err-v2`, `q4-v2`, `q8-v2`, `q13-v2`
+    db = next(s for s in result.sections if s.folder and s.folder.uid == "ckt-db")
+    # disk, q7, q10 are v1 and left; q8 is migrated; q9 is v2; q8's copy is not counted.
+    assert (db.v1_left, db.migrated, db.v2) == (3, 1, 1)
+    assert [r.uid for r in db.rules if r.copy_of]  # the copy is listed, though not counted
+    assert (result.as_of, result.stale) == (AS_OF, False)
+
+
+def test_the_state_filter_leaves_the_numbers_alone() -> None:
+    everything, only = page(), page(state="delete_first")
+    assert only.counts == everything.counts and only.rule_count == everything.rule_count
+    assert [r.uid for s in only.sections for r in s.rules] == [RULES["disk"].uid]
+    assert [(s.v1_left, s.migrated, s.v2) for s in only.sections] == [
+        (s.v1_left, s.migrated, s.v2) for s in everything.sections
+    ]
+    assert page(state="all") == everything
+    assert [r for s in page(state="deleted").sections for r in s.rules] == []
+
+
+def test_a_folder_that_cannot_be_viewed() -> None:
+    result = page({"ckt-db": False, "shared-infra": False})
+    everything = page()
+
+    db = next(s for s in result.sections if s.folder and s.folder.uid == "ckt-db")
+    assert db.rules == [] and db.folder is not None
+    assert (db.folder.title, db.folder.uid) == ("ckt-db", "ckt-db")  # the uid, not the title
+    full = next(s for s in everything.sections if s.folder and s.folder.uid == "ckt-db")
+    assert (db.v1_left, db.migrated, db.v2) == (full.v1_left, full.migrated, full.v2)
+    assert result.sections[0].folder is None and result.sections[0].rules == []  # nodemem
+    assert result.omitted_folders == 2
+    assert result.counts == everything.counts and result.rule_count == everything.rule_count
+
+    dump = result.model_dump_json()
+    for secret in ("Checkout / Databases", "Shared / Infrastructure", "Postgres disk usage"):
+        assert secret not in dump
+    assert "Checkout / API" in dump  # the viewable ones keep their titles
+
+
+def test_an_unviewable_folder_with_no_rules_is_not_counted_as_omitted() -> None:
+    assert page({"ckt-api": True}, week=[]).omitted_folders == 0
+    snap = snapshot(without=(RULES["nodemem"].uid,))
+    result = page({"shared-infra": False}, snap=snap, rules=build(snap))
+    assert result.omitted_folders == 0
+
+
+def test_a_stale_snapshot_says_so() -> None:
+    snap = snapshot(stale=True)
+    result = page(snap=snap, rules=build(snap))
+    assert result.stale is True
+    assert result.counts["migrated"] == 4  # nothing is reported not migrated
+
+
+def test_a_row_is_checked_when_every_group_was() -> None:
+    rows = {r.uid: r for s in page().sections for r in s.rules}
+    assert rows[RULES["disk"].uid].checked is False
+    assert rows[RULES["lat"].uid].checked is True
+    assert rows[RULES["q1"].uid].checked is True  # no alerts, nothing unchecked
+
+
+def test_a_gone_rule_keeps_its_row_with_the_registry_title() -> None:
+    gone = RULES["err"].uid
+    snap = snapshot(without=(gone,))
+    result = page(snap=snap, rules=build(snap))
+    rows = {r.uid: r for s in result.sections for r in s.rules}
+    assert rows[gone].title == f"{gone} (registry)" and rows[gone].state == "migrated"
+    assert result.counts["migrated"] == 4
+
+
+def test_a_gone_v2_rule_whose_copy_lives_is_not_listed() -> None:
+    middle, last = RULES["err-v2"].uid, "pay-err-rate-v2-v2"
+    snap = snapshot(live_rule(last, "Payment error rate-v2-v2", "ckt-api", "v2"), without=(middle,))
+    rows = [*CHECKOUT_ROWS, record(50, middle, last)]
+    fired = [*groups(), RuleGroup(middle, "v2", 0, True, 1, 1, 1)]
+
+    result = page(snap=snap, rules=build(snap, latest=fired, rows=rows))
+
+    assert middle not in {r.uid for s in result.sections for r in s.rules}
+    assert "deleted" not in result.counts
+
+
+# The route, with the store and the weekly reader faked (the SQL half is in the integration tests).
+
+
+class FakeTeams:
+    def __init__(self, current: TeamRecord | None) -> None:
+        self.current = current
+
+    def get(self, team_id: str) -> TeamRecord | None:
+        return self.current
+
+
+class FakeWeekly:
+    def __init__(self, groups: list[RuleGroup], error: Exception | None = None) -> None:
+        self.groups, self.error, self.asked = groups, error, []
+
+    def latest_and_chosen_groups(
+        self, team_id: str, key: date | None
+    ) -> tuple[list[RuleGroup], ...]:
+        self.asked.append((team_id, key))
+        if self.error:
+            raise self.error
+        return self.groups, self.groups
+
+
+@pytest.fixture
+def route(
+    app: FastAPI, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> tuple[FakeWeekly, FakeTeams]:
+    weekly, teams = FakeWeekly(groups()), FakeTeams(team(*TEAM_FOLDERS))
+    monkeypatch.setattr(app.state.services, "weekly", weekly)
+    monkeypatch.setattr(app.state.services, "teams", teams)
+    mock.get(RULES_URL).respond(
+        json=[
+            {**grafana_rule(m.uid, m.title, folder=FOLDER_OF.get(k.removesuffix("-v2"), "ckt-api"))}
+            | ({"labels": {"Appchi - x": "true"}} if m.facts.schema == "v2" else {})
+            for k, m in RULES.items()
+        ]
+    )
+    mock.get(f"{GRAFANA}/api/search").respond(
+        json=[{"uid": u, "title": t, "type": "dash-folder"} for u, t in FOLDER_TITLES.items()]
+    )
+    return weekly, teams
+
+
+def test_the_route_answers_the_page(
+    logged_in: TestClient, route: tuple[Any, Any], mock: respx.MockRouter
+) -> None:
+    for folder in FOLDER_TITLES:
+        mock_permissions(mock, VIEWABLE, folder)
+    response = logged_in.get("/api/teams/checkout/rules?state=delete_first&week=2026-11-30")
+    assert response.status_code == 200
+    page = response.json()
+    assert [r["uid"] for s in page["sections"] for r in s["rules"]] == [RULES["disk"].uid]
+    # The registry is empty here: nothing is migrated, so no rule is a copy.
+    assert page["rule_count"] == len(RULES) and page["omitted_folders"] == 0
+    assert route[0].asked == [("checkout", date(2026, 11, 30))]
+
+
+def test_the_route_leaves_out_what_the_caller_cannot_view(
+    logged_in: TestClient, route: tuple[Any, Any], mock: respx.MockRouter
+) -> None:
+    for folder in FOLDER_TITLES:
+        mock_permissions(mock, [] if folder == "ckt-db" else VIEWABLE, folder)
+    response = logged_in.get("/api/teams/checkout/rules")
+    assert response.status_code == 200
+    page = response.json()
+    assert page["omitted_folders"] == 1
+    assert RULES["disk"].uid not in {r["uid"] for s in page["sections"] for r in s["rules"]}
+    assert "Checkout / Databases" not in response.text
+
+
+def test_the_route_404s_an_unknown_team_or_week(
+    logged_in: TestClient, route: tuple[Any, Any]
+) -> None:
+    route[1].current = None
+    assert logged_in.get("/api/teams/nobody/rules").json()["error"] == "not_found"
+    route[1].current = team(*TEAM_FOLDERS)
+    route[0].error = WeekNotFound()
+    response = logged_in.get("/api/teams/checkout/rules?week=2020-01-05")
+    assert (response.status_code, response.json()["error"]) == (404, "week_not_found")
+
+
+def test_the_route_is_502_with_no_list_from_grafana(
+    logged_in: TestClient, route: tuple[Any, Any], mock: respx.MockRouter
+) -> None:
+    mock.get(RULES_URL).respond(500)
+    response = logged_in.get("/api/teams/checkout/rules")
+    assert (response.status_code, response.json()["error"]) == (502, "grafana_unavailable")

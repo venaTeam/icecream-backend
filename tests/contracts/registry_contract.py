@@ -182,6 +182,19 @@ class RegistryContract:
         record(registry, odd, "c1")
         assert pairs(registry.migrations_for([uid(odd), "'; --"])) == [(uid(odd), uid("c1"))]
 
+    def test_created_by_team_lists_its_copies_and_new_rules_once(
+        self, registry: RegistryStore
+    ) -> None:
+        record(registry, "a", "a1", team=uid("t1"))
+        record(registry, "b", "b1", team=uid("t2"))
+        record(registry, None, "n", via="create", by=None, team=uid("t1"))
+        record(registry, "a", "a1", team=uid("t1"))  # the same copy again
+        record(registry, "c", "c1")  # no team: the old tool's row
+        assert registry.created_by_team(uid("t1")) == [uid("a1"), uid("n")]
+        assert registry.created_by_team(uid("t2")) == [uid("b1")]
+        assert registry.created_by_team(uid("T1")) == []  # compared exactly
+        assert registry.created_by_team(uid("nobody")) == []
+
     def test_a_folder_is_seeded_once(self, registry: RegistryStore) -> None:
         assert not registry.is_folder_seeded(uid("f1"))
         registry.mark_folder_seeded(uid("f1"), 2)

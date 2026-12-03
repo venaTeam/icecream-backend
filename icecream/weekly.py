@@ -1,0 +1,144 @@
+"""The published weeks and their alerts, read from admin's views (migration 024).
+
+`icecream_weeks` and `icecream_alerts` hold only published weeks that were not withdrawn (WK-1).
+Nothing here writes. Every failure of the database is `DatabaseUnavailableError` (503), and its
+log line has the exception's class only: SQL Server's own text can quote a value.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any, Literal
+
+from alerts_bi_shared.db.connection import Database, WebDatabasePool
+from alerts_bi_shared.logging_setup import log
+
+from icecream.errors import ApiError, DatabaseUnavailableError
+
+WEEK_NOT_FOUND = "Week not found."
+
+
+class WeekNotFound(ApiError):  # noqa: N818 (the name the plan and its callers use)
+    """The team has no published week with this key."""
+
+    def __init__(self) -> None:
+        super().__init__(404, "week_not_found", WEEK_NOT_FOUND)
+
+
+@dataclass(frozen=True)
+class Week:
+    run_id: str
+    window_start: datetime
+    window_end: datetime
+    key: date  # `window_end.date()`, the portal's URL key, so old links map one to one
+
+
+@dataclass(frozen=True)
+class RuleGroup:
+    """The alerts of one rule (None: no rule, WK-11) that share a schema, a mask and a check."""
+
+    rule_uid: str | None
+    schema: Literal["v1", "v2"]
+    mask: int
+    checked: bool
+    alerts: int
+    cycles: int | None  # None when any alert of the group has none (WK-3)
+    events: int
+
+
+def _week(row: dict[str, Any]) -> Week:
+    return Week(row["run_id"], row["window_start"], row["window_end"], row["window_end"].date())
+
+
+class WeeklyReader:
+    """Synchronous: a route calls it through the thread pool."""
+
+    def __init__(self, pool: WebDatabasePool) -> None:
+        self._pool = pool
+
+    @contextmanager
+    def _db(self) -> Iterator[Database]:
+        try:
+            with self._pool.connect() as db:
+                yield db
+        except ApiError:
+            raise
+        except Exception as exc:
+            log.warn("weekly.sql", "A weekly query failed ({kind})", kind=type(exc).__name__)
+            raise DatabaseUnavailableError from None
+
+    def weeks(self, team_id: str) -> list[Week]:
+        """The team's published weeks, newest first."""
+        with self._db() as db:
+            rows = db.query(
+                """SELECT run_id, window_start, window_end FROM icecream_weeks
+                   WHERE team_id = :team_id ORDER BY window_end DESC, window_start DESC""",
+                {"team_id": team_id},
+            )
+        return [_week(row) for row in rows]
+
+    def week(self, team_id: str, key: date | None) -> Week | None:
+        """The week with this key, or the latest for None (None when the team has no week).
+        A key no week has raises `WeekNotFound`."""
+        with self._db() as db:
+            row = db.query_one(
+                """SELECT TOP 1 run_id, window_start, window_end FROM icecream_weeks
+                   WHERE team_id = :team_id
+                     AND (:key IS NULL OR CAST(window_end AS date) = CAST(:key AS date))
+                   ORDER BY window_end DESC, window_start DESC""",
+                {"team_id": team_id, "key": None if key is None else key.isoformat()},
+            )
+        if row is None:
+            if key is not None:
+                raise WeekNotFound
+            return None
+        return _week(row)
+
+    def rule_groups(self, run_id: str, app: str | None = None) -> list[RuleGroup]:
+        """One read, grouped in SQL (NF-3): never a row for each alert."""
+        with self._db() as db:
+            rows = db.query(
+                """SELECT rule_uid, alert_schema, problem_mask, checked,
+                          COUNT(*) AS alerts,
+                          CASE WHEN COUNT(cycles) = COUNT(*) THEN SUM(CAST(cycles AS BIGINT)) END
+                              AS cycles,
+                          SUM(CAST(events AS BIGINT)) AS events
+                   FROM icecream_alerts
+                   WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
+                   GROUP BY rule_uid, alert_schema, problem_mask, checked""",
+                {"run_id": run_id, "app": app},
+            )
+        return [
+            RuleGroup(
+                row["rule_uid"],
+                row["alert_schema"],
+                row["problem_mask"],
+                bool(row["checked"]),
+                row["alerts"],
+                None if row["cycles"] is None else int(row["cycles"]),
+                int(row["events"]),
+            )
+            for row in rows
+        ]
+
+    def latest_and_chosen_groups(
+        self, team_id: str, key: date | None
+    ) -> tuple[list[RuleGroup], list[RuleGroup]]:
+        """The groups of the latest week, which decide today's states (RS-6), and of the week
+        chosen by `key`, whose numbers a screen shows. A team with no week has no groups; a key no
+        week has raises `WeekNotFound`."""
+        latest = self.week(team_id, None)
+        if latest is None:
+            if key is not None:
+                raise WeekNotFound
+            return [], []
+        latest_groups = self.rule_groups(latest.run_id)
+        if key is None or key == latest.key:
+            return latest_groups, latest_groups
+        chosen = self.week(team_id, key)
+        if chosen is None:  # not reached: `week` raises for a key no week has
+            raise WeekNotFound
+        return latest_groups, self.rule_groups(chosen.run_id)

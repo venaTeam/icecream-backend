@@ -43,12 +43,13 @@ def live_migrations(rows: Iterable[MigrationRow], live_uids: Collection[str]) ->
     return LiveMigrations(migrated, copy_of, frozenset(created_new))
 
 
-def migration_ref(row: MigrationRow) -> MigrationRef:
+def migration_ref(row: MigrationRow, title: str | None = None) -> MigrationRef:
     """The copy and the date; never who migrated it (LM-2), so a record without a name reads the
-    same. For a record `live_migrations` returned, whose copy is live."""
+    same. For a record `live_migrations` returned, whose copy is live. The copy's title is
+    `title` (the live rule's), else the record's, else its uid: never blank."""
     assert row.created_uid is not None
     return MigrationRef(
         copy_uid=row.created_uid,
-        copy_title=row.created_title or "",
+        copy_title=title or row.created_title or row.created_uid,
         migrated_at=row.migrated_at.replace(tzinfo=UTC),  # the registry holds UTC without a zone
     )

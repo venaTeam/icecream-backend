@@ -170,6 +170,9 @@ class GrafanaClient:
         if status == 404 or (status == 500 and not await self._folder_exists(folder_uid)):
             # Grafana 12.3 answers a folder it doesn't have with 500 here.
             raise FolderNotFoundError(folder_uid)
+        if status == 403 and self._admin:
+            # Every caller then reads as "no access": this line is the visible cause.
+            log.warning("[grafana] the service account may not read folder permissions (HTTP 403)")
         self._check(status, path, "fetch folder permissions")
         grants = json.loads(body)
         if not isinstance(grants, list):

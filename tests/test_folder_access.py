@@ -1,0 +1,107 @@
+"""FolderAccess: what a caller may View, kept 30 s per login and folder, failing closed."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import httpx
+import pytest
+import respx
+
+from icecream.deps import Caller
+from icecream.grafana.access import FolderAccess, ViewCache
+from icecream.grafana.client import GrafanaClient
+from icecream.session.store import SessionData
+from tests.conftest import ADMIN_TOKEN, GRAFANA, FakeClock
+from tests.test_permissions import grant
+
+VIEWABLE = [grant("View", builtInRole="Viewer")]
+HIDDEN = [grant("Edit", teamId=99, team="other")]
+
+
+def caller(role: str = "Viewer", login: str = "alice") -> Caller:
+    data = SessionData(login=login, org_role=role, teams=[])
+    return Caller(session=None, data=data)  # type: ignore[arg-type]
+
+
+def permissions(mock: respx.MockRouter, folder: str, **answer: Any) -> respx.Route:
+    route = mock.get(f"{GRAFANA}/api/access-control/folders/{folder}")
+    return route.respond(**answer)
+
+
+def ask(cache: ViewCache, who: Caller, *folders: str) -> dict[str, bool]:
+    async def run() -> dict[str, bool]:
+        async with httpx.AsyncClient() as http:
+            admin = GrafanaClient(http, GRAFANA, token=ADMIN_TOKEN, admin=True)
+            return await FolderAccess(admin, who, cache).can_view_all(folders)
+
+    return asyncio.run(run())
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock(1000.0)
+
+
+@pytest.fixture
+def cache(clock: FakeClock) -> ViewCache:
+    return ViewCache(clock)
+
+
+def test_an_answer_is_kept_for_30_seconds(cache: ViewCache, clock: FakeClock) -> None:
+    with respx.mock() as mock:
+        route = permissions(mock, "a", json=VIEWABLE)
+        assert ask(cache, caller(), "a") == {"a": True}
+        clock.advance(29)
+        assert ask(cache, caller(), "a") == {"a": True}
+        assert route.call_count == 1
+        clock.advance(2)
+        assert ask(cache, caller(), "a") == {"a": True}
+        assert route.call_count == 2
+
+
+def test_a_no_is_kept_too_and_each_login_has_its_own(cache: ViewCache) -> None:
+    with respx.mock() as mock:
+        route = permissions(mock, "a", json=HIDDEN)
+        assert ask(cache, caller(), "a") == {"a": False}
+        assert ask(cache, caller(), "a") == {"a": False}
+        assert route.call_count == 1
+        assert ask(cache, caller(login="bob"), "a") == {"a": False}
+        assert route.call_count == 2
+
+
+def test_an_org_admin_is_never_asked(cache: ViewCache) -> None:
+    with respx.mock():  # an unmocked call would fail the test
+        assert ask(cache, caller("Admin"), "a", "b") == {"a": True, "b": True}
+
+
+def test_each_folder_is_asked_once(cache: ViewCache) -> None:
+    with respx.mock() as mock:
+        a = permissions(mock, "a", json=VIEWABLE)
+        b = permissions(mock, "b", json=HIDDEN)
+        assert ask(cache, caller(), "a", "b", "a") == {"a": True, "b": False}
+        assert (a.call_count, b.call_count) == (1, 1)
+
+
+@pytest.mark.parametrize("status", [500, 502, 401, 403, 404])
+def test_a_failure_is_no_and_is_not_kept(
+    cache: ViewCache, status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    secret = "glsa_a_body_that_must_not_be_logged"
+    with respx.mock(assert_all_called=False) as mock:
+        route = permissions(mock, "a", status_code=status, json={"message": secret})
+        mock.get(f"{GRAFANA}/api/folders/a").respond(200, json={})
+        assert ask(cache, caller(), "a") == {"a": False}
+        assert ask(cache, caller(), "a") == {"a": False}
+        # A refused service account or a missing folder is an answer; a failure is asked again.
+        assert route.call_count == (1 if status in (403, 404) else 2)
+    assert secret not in caplog.text
+
+
+def test_unreachable_grafana_is_no(cache: ViewCache) -> None:
+    with respx.mock() as mock:
+        permissions(mock, "a", json=[]).mock(side_effect=httpx.ConnectError("refused"))
+        assert ask(cache, caller(), "a") == {"a": False}

@@ -134,10 +134,16 @@ class RuleRow(BaseModel):
     alerts: int
     url: str
     migrated: MigrationRef | None
-    folder: FolderRef
+    folder: FolderRef | None = Field(
+        description="None for a rule that is gone and whose folder the registry doesn't know."
+    )
     copy_of: RuleRef | None
     new: bool
     elsewhere: dict[State, int]
+    checked: bool = Field(
+        description="False when the model did not check an alert of the rule that week "
+        "(the mark Not checked by the model)."
+    )
 
 
 class FolderSection(BaseModel):
