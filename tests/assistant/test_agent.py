@@ -215,6 +215,14 @@ async def test_text_before_a_forced_final_answer_is_kept() -> None:
     assert result.reply == "Looking at it.\n\nFinal"
 
 
+async def test_text_the_final_answer_repeats_is_shown_once() -> None:
+    model = ScriptedModel(
+        [ModelReply("X", [ToolCall("c1", "check_rule", "{}")], {}), text("X\n\nmore")]
+    )
+    result = await turn(model, FakeTools(), Clock())
+    assert result.reply == "X\n\nmore"
+
+
 async def test_invented_tool_names_are_recorded_as_unknown() -> None:
     model = ScriptedModel([calls("drop_database"), text("Sorry.")])
     result = await turn(model, FakeTools(), Clock())

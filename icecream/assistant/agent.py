@@ -170,7 +170,9 @@ def _is_narration(text: str) -> bool:
 
 
 def _answer(said: list[str], reply: ModelReply) -> str:
-    parts = [*said, (reply.content or "").strip()]
+    final = (reply.content or "").strip()
+    # A model often repeats beside-the-tool text in its final answer; show it once.
+    parts = [part for part in said if part not in final] + [final]
     text = "\n\n".join(part for part in parts if part)
     if not text:
         raise ModelError(EMPTY_ANSWER)
