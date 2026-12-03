@@ -11,7 +11,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI
 
+from icecream.assistant.backend import BACKTEST_TIMEOUT_S
 from icecream.assistant.config import AssistantSettings
+from icecream.assistant.grafana import AssistantGrafana
 from icecream.assistant.llm import ChatModel, build_client
 from icecream.assistant.runtime import AssistantRuntime, RuntimeDep
 from icecream.deps import Services, ServicesDep, require_session
@@ -40,7 +42,16 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
     model = ChatModel(
         client, settings.llm_model, max_completion_tokens=settings.llm_max_completion_tokens
     )
-    runtime = AssistantRuntime(settings, asyncio.Semaphore(settings.max_concurrency), model, client)
+    grafana = AssistantGrafana(
+        services.grafana_http,
+        services.settings.grafana_url,
+        token=services.settings.grafana_admin_token,
+        admin=True,
+        timeout=BACKTEST_TIMEOUT_S,
+    )
+    runtime = AssistantRuntime(
+        settings, asyncio.Semaphore(settings.max_concurrency), model, client, grafana
+    )
     app.state.assistant = runtime
     app.include_router(router)
 

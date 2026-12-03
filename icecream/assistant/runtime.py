@@ -10,6 +10,7 @@ from fastapi import Depends, Request
 from openai import AsyncOpenAI
 
 from icecream.assistant.config import AssistantSettings
+from icecream.assistant.grafana import AssistantGrafana
 from icecream.assistant.llm import ChatModel
 
 
@@ -21,6 +22,8 @@ class AssistantRuntime:
     model: ChatModel
     # The model's HTTP client, closed with the app (kept apart so a swapped `model` still closes it).
     client: AsyncOpenAI
+    # Icecream's service account, with the backtest's longer timeout; on Icecream's HTTP client.
+    grafana: AssistantGrafana
 
     async def close(self) -> None:
         """Release what the runtime holds, after Icecream's own shutdown."""
