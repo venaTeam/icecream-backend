@@ -162,6 +162,8 @@ def test_stage2_models(schema: dict[str, Any]) -> None:
     schemas = schema["components"]["schemas"]
     for name, properties in STAGE2_PROPERTIES.items():
         assert set(schemas[name]["properties"]) == properties, name
+        # Every field is required; a nullable one is `T | null`, never optional.
+        assert set(schemas[name]["required"]) == properties, name
     assert schemas["Category"]["enum"] == [
         "meets_standard",
         "better_message",
