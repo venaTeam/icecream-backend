@@ -18,7 +18,7 @@ from icecream.main import create_app
 from tests.conftest import ADMIN_TOKEN, GRAFANA, RULES, login, mock_login, mock_permissions
 
 SECRET_BODY = "sk-SECRET rule payload"
-TEAM_VIEW = [{"teamId": 7, "permission": 1}]
+TEAM_VIEW = [{"teamId": 7, "permission": "View"}]
 
 
 def list_rules(answer: httpx.Response | Exception) -> Any:

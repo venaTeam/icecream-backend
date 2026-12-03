@@ -41,7 +41,7 @@ DATABASE_DOWN = {
     "error": "database_unavailable",
     "message": "The database can't be reached. Try again.",
 }
-TEAM_EDIT = [{"teamId": 7, "permission": 2}]
+TEAM_EDIT = [{"teamId": 7, "permission": "Edit"}]
 
 
 @pytest.fixture

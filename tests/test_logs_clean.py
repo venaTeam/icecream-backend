@@ -33,7 +33,7 @@ from tests.conftest import (
 ANNOTATION = "sk-ANNOTATION runbook text"
 LABEL = "sk-LABEL value"
 GRAFANA_BODY = "sk-GRAFANA answer body"
-TEAM_EDIT = [{"teamId": 7, "permission": 2}]
+TEAM_EDIT = [{"teamId": 7, "permission": "Edit"}]
 
 
 @pytest.fixture
