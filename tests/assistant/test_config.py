@@ -18,6 +18,7 @@ def test_reads_all_values() -> None:
             **ASSISTANT_ENV,
             "LLM_TIMEOUT_MS": "5000",
             "LLM_MAX_COMPLETION_TOKENS": "4096",
+            "LLM_MAX_TOKENS_FIELD": "max_completion_tokens",
             "ASSISTANT_MAX_TOOL_STEPS": "3",
             "ASSISTANT_MAX_CONCURRENCY": "2",
             "ASSISTANT_TURN_DEADLINE_MS": "60000",
@@ -31,6 +32,7 @@ def test_reads_all_values() -> None:
     assert settings.metrics_token.get_secret_value() == "metrics-token-0123"
     assert settings.llm_timeout_ms == 5000
     assert settings.llm_max_completion_tokens == 4096
+    assert settings.llm_max_tokens_field == "max_completion_tokens"
     assert settings.max_tool_steps == 3
     assert settings.max_concurrency == 2
     assert settings.turn_deadline_ms == 60000
@@ -43,6 +45,7 @@ def test_defaults() -> None:
     assert settings.llm_api_key is None
     assert settings.metrics_token is None
     assert (settings.llm_timeout_ms, settings.llm_max_completion_tokens) == (120000, 0)
+    assert settings.llm_max_tokens_field == "max_tokens"
     assert (settings.max_tool_steps, settings.max_concurrency) == (6, 4)
     assert settings.turn_deadline_ms == 240000
     assert settings.dry_run_enabled is False
@@ -69,6 +72,11 @@ def test_requires_url_and_model() -> None:
         ("ASSISTANT_MAX_TOOL_STEPS", "2.5", "ASSISTANT_MAX_TOOL_STEPS must be a whole number"),
         ("ASSISTANT_MAX_CONCURRENCY", "1.5", "ASSISTANT_MAX_CONCURRENCY must be a whole number"),
         ("LLM_MAX_COMPLETION_TOKENS", "10.5", "LLM_MAX_COMPLETION_TOKENS must be a whole number"),
+        (
+            "LLM_MAX_TOKENS_FIELD",
+            "max_new_tokens",
+            "LLM_MAX_TOKENS_FIELD must be max_tokens or max_completion_tokens",
+        ),
     ],
 )
 def test_limits_are_checked(name: str, value: str, message: str) -> None:

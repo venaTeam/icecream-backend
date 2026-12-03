@@ -129,7 +129,10 @@ async def run_turn(
                     {
                         "id": tool_call.id,
                         "type": "function",
-                        "function": {"name": tool_call.name, "arguments": tool_call.arguments},
+                        "function": {
+                            "name": tool_call.name,
+                            "arguments": _echoed_arguments(tool_call.arguments),
+                        },
                     }
                     for tool_call in reply.tool_calls
                 ],
@@ -163,6 +166,16 @@ async def _run_tool(tools: ToolRunner, name: str, arguments: str, remaining: flo
         return await asyncio.wait_for(tools.run(name, arguments), timeout=budget)
     except TimeoutError:
         return ToolOutcome(dict(TOOL_TIMEOUT), False, label)
+
+
+def _echoed_arguments(arguments: str) -> str:
+    """The arguments sent back in the history: servers parse them (vLLM, Ollama, Anthropic) and
+    reject text that is not a JSON object. The tool itself still gets the raw text."""
+    try:
+        parsed = json.loads(arguments)
+    except ValueError:
+        return "{}"
+    return arguments if isinstance(parsed, dict) else "{}"
 
 
 def _is_narration(text: str) -> bool:

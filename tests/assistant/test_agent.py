@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from typing import Any
 
+import httpx
 import pytest
+import respx
 
 from icecream.assistant.agent import ModelLike, TurnTimeoutError, run_turn
-from icecream.assistant.llm import ModelError, ModelReply, ModelTimeoutError, ToolCall
+from icecream.assistant.config import AssistantSettings
+from icecream.assistant.llm import (
+    ChatModel,
+    ModelError,
+    ModelReply,
+    ModelTimeoutError,
+    ToolCall,
+    build_client,
+)
 from icecream.assistant.tool_types import ToolOutcome
+from tests.assistant.conftest import ASSISTANT_ENV
 
 pytestmark = pytest.mark.anyio
 
@@ -254,3 +266,145 @@ async def test_short_narration_next_to_tool_calls_is_dropped() -> None:
     model = ScriptedModel([narration, text("**Standard check**: compliant.")])
     result = await turn(model, FakeTools(), Clock())
     assert result.reply == "**Standard check**: compliant."
+
+
+# The OpenAI /v1 format on the wire: the real ChatModel against a fake /chat/completions.
+
+LLM = "http://llm.test/v1/chat/completions"
+
+
+def v1_answer(
+    content: str | None,
+    tool_calls: list[dict[str, Any]] | None = None,
+    finish_reason: str = "stop",
+    usage: dict[str, int] | None = None,
+) -> httpx.Response:
+    message: dict[str, Any] = {"role": "assistant", "content": content}
+    if tool_calls is not None:
+        message["tool_calls"] = tool_calls
+    body: dict[str, Any] = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "test-model",
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+    }
+    if usage is not None:
+        body["usage"] = usage
+    return httpx.Response(200, json=body)
+
+
+def v1_call(call_id: str, name: str, arguments: str) -> dict[str, Any]:
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+def sent(route: respx.Route) -> list[dict[str, Any]]:
+    return [json.loads(c.request.content) for c in route.calls]
+
+
+async def v1_turn(
+    answers: list[httpx.Response], mock: respx.MockRouter, **overrides: Any
+) -> tuple[Any, FakeTools, list[dict[str, Any]]]:
+    route = mock.post(LLM).mock(side_effect=answers)
+    model = ChatModel(
+        build_client(AssistantSettings.from_env(ASSISTANT_ENV)),
+        "test-model",
+        max_completion_tokens=0,
+    )
+    tools = FakeTools()
+    result = await turn(model, tools, Clock(), **overrides)
+    return result, tools, sent(route)
+
+
+async def test_v1_round_trip_with_two_calls_in_one_turn(mock: respx.MockRouter) -> None:
+    calls_ = [
+        v1_call("call_a", "check_rule", '{"rule_url":"o1"}'),
+        v1_call("call_b", "get_rule_definition", "{}"),
+    ]
+    result, tools, bodies = await v1_turn(
+        [
+            # content null beside tool_calls, and no usage at all.
+            v1_answer(None, calls_, "tool_calls"),
+            v1_answer(
+                "Done", usage={"prompt_tokens": 9, "completion_tokens": 2, "total_tokens": 11}
+            ),
+        ],
+        mock,
+    )
+    assert result.reply == "Done"
+    assert tools.ran == [("check_rule", '{"rule_url":"o1"}'), ("get_rule_definition", "{}")]
+    assert result.usage == {"prompt_tokens": 9, "completion_tokens": 2}
+    first, second = bodies
+    assert first == {
+        "model": "test-model",
+        "messages": [{"role": "system", "content": "SYSTEM"}, *HISTORY],
+        "tools": DEFINITIONS,
+        "tool_choice": "auto",
+    }
+    assert set(second) == {"model", "messages", "tools", "tool_choice"}
+    assert second["messages"][2:] == [
+        {"role": "assistant", "content": None, "tool_calls": calls_},
+        {"role": "tool", "tool_call_id": "call_a", "content": '{"result": "check_rule"}'},
+        {
+            "role": "tool",
+            "tool_call_id": "call_b",
+            "content": '{"result": "get_rule_definition"}',
+        },
+    ]
+
+
+async def test_v1_forced_final_answer_sends_the_history_without_tools(
+    mock: respx.MockRouter,
+) -> None:
+    result, _, bodies = await v1_turn(
+        [
+            v1_answer(None, [v1_call("call_a", "check_rule", "{}")], "tool_calls"),
+            v1_answer("Final"),
+        ],
+        mock,
+        max_steps=1,
+    )
+    assert result.reply == "Final"
+    assert set(bodies[1]) == {"model", "messages"}
+    assert [m["role"] for m in bodies[1]["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+    ]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param('{"rule_url": "o', id="cut short at the token limit"),
+        pytest.param("not json", id="not json"),
+        pytest.param("[1, 2]", id="not an object"),
+    ],
+)
+async def test_v1_bad_arguments_reach_the_tool_raw_and_go_back_as_an_object(
+    mock: respx.MockRouter, arguments: str
+) -> None:
+    # vLLM, Ollama and Anthropic parse the arguments in the history and answer 400 to these.
+    result, tools, bodies = await v1_turn(
+        [
+            v1_answer(None, [v1_call("call_a", "check_rule", arguments)], "length"),
+            v1_answer("Sorry."),
+        ],
+        mock,
+    )
+    assert result.reply == "Sorry."
+    assert tools.ran == [("check_rule", arguments)]
+    echoed = bodies[1]["messages"][2]["tool_calls"][0]["function"]
+    assert echoed == {"name": "check_rule", "arguments": "{}"}
+
+
+async def test_v1_replaced_call_ids_pair_each_tool_message_with_its_call(
+    mock: respx.MockRouter,
+) -> None:
+    calls_ = [v1_call("", "check_rule", "{}"), v1_call("", "get_rule_definition", "{}")]
+    _, _, bodies = await v1_turn([v1_answer(None, calls_, "tool_calls"), v1_answer("ok")], mock)
+    assistant, *tool_messages = bodies[1]["messages"][2:]
+    ids = [c["id"] for c in assistant["tool_calls"]]
+    assert ids == ["icecream_call_0", "icecream_call_1"]
+    assert [m["tool_call_id"] for m in tool_messages] == ids
