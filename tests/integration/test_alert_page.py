@@ -233,8 +233,11 @@ def test_v1_alert_page(client: TestClient, pool: WebDatabasePool, grafana: Grafa
     # PG-4: the alert's own columns.
     assert (page["severity"], page["node_name"], page["key"]) == ("high", "node-1", "shop/p99-high")
     assert page["active_seconds"] == 3600
-    assert datetime.fromisoformat(page["first_seen"]) == datetime(2026, 11, 24, 8, 0)
-    assert datetime.fromisoformat(page["last_seen"]) == datetime(2026, 11, 29, 10, 30)
+    assert (page["first_seen"], page["last_seen"]) == (
+        "2026-11-24T08:00:00Z",
+        "2026-11-29T10:30:00Z",
+    )
+    assert page["week"]["window_start"].endswith("Z")
     assert page["what_to_fix"] == ["generic_message"]
     # PG-2: the rule, and the week's other alerts of it, most events first (ties: first seen, id).
     assert (page["rule"]["uid"], page["rule"]["title"]) == (uid("lat"), "Latency p99")

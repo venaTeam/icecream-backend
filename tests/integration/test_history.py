@@ -155,9 +155,10 @@ def test_five_weeks_newest_first(pool: WebDatabasePool, reader: WeeklyReader) ->
 
     rows = reader.history(team_id)
 
-    assert [row.week.window_end for row in rows] == ends
+    utc_ends = [end.replace(tzinfo=UTC) for end in ends]  # the API says the naive UTC is UTC
+    assert [row.week.window_end for row in rows] == utc_ends
     assert [row.week.key for row in rows] == [end.date() for end in ends]
-    assert [row.week.window_start for row in rows] == [end - timedelta(days=7) for end in ends]
+    assert [row.week.window_start for row in rows] == [end - timedelta(days=7) for end in utc_ends]
     assert [row.week.latest for row in rows] == [True, False, False, False, False]
     assert [row.phase for row in rows] == ["phase_2", "phase_1", "phase_1", "phase_0", "phase_0"]
     # v1: a (2 alerts, 3 cycles each), b (two alerts, 4 each) and one with no rule (1 cycle):
@@ -181,7 +182,9 @@ def test_withdrawn_week_absent(pool: WebDatabasePool, reader: WeeklyReader) -> N
 
     rows = reader.history(team_id)
 
-    assert [row.week.window_end for row in rows] == [WEEK_2, WEEK_1]
+    assert [row.week.window_end for row in rows] == [
+        w.replace(tzinfo=UTC) for w in (WEEK_2, WEEK_1)
+    ]
     assert [row.v1_alerts for row in rows] == [3, 1]
     assert [row.week.latest for row in rows] == [True, False]
 
@@ -338,8 +341,8 @@ def test_weeks_route(pool: WebDatabasePool, client: TestClient) -> None:  # noqa
     ]
     assert response.json()["weeks"][0]["week"] == {
         "key": "2026-11-30",
-        "window_start": "2026-11-23T00:00:00",
-        "window_end": "2026-11-30T00:00:00",
+        "window_start": "2026-11-23T00:00:00Z",  # UTC, said: a browser reads no offset as local
+        "window_end": "2026-11-30T00:00:00Z",
         "latest": True,
     }
 

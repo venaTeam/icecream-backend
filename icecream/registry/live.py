@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC
 
 from icecream.contract.models import MigrationRef
 from icecream.registry.store import MigrationRow
@@ -52,5 +51,5 @@ def migration_ref(row: MigrationRow, title: str | None = None) -> MigrationRef:
     return MigrationRef(
         copy_uid=row.created_uid,
         copy_title=title or row.created_title or row.created_uid,
-        migrated_at=row.migrated_at.replace(tzinfo=UTC),  # the registry holds UTC without a zone
+        migrated_at=row.migrated_at,  # naive UTC; the contract's Instant says it is UTC
     )
