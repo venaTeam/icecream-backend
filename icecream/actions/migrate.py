@@ -1,9 +1,10 @@
 """Migrate a v1 rule: its v2 copy, made once, every check before the first change (GR-1 to GR-6).
 
-The steps are the plan's (ICE-17 Task 4). The SQL application lock is held from the read of the
-original to the registry insert, so two people pressing together make one copy (GR-4). When a step
-fails after the copy exists, the answer says what was done (GR-5). Nothing here reads a check
-result, whatever the rule's state (MG-3). Logs name uids and outcomes, never a value (NF-5, NF-6).
+The steps are the plan's (ICE-17 Tasks 4 and 5). The SQL application lock is held from the read
+of the original to the registry insert, so two people pressing together make one copy (GR-4). The
+original is deleted only after the copy and its record exist (GR-1, ED-7). When a step fails after
+the copy exists, the answer says what was done (GR-5). Nothing here reads a check result, whatever
+the rule's state (MG-3). Logs name uids and outcomes, never a value (NF-5, NF-6).
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import logging
 import secrets
 from collections.abc import Awaitable
+from functools import partial
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from starlette.concurrency import run_in_threadpool
@@ -85,10 +87,16 @@ async def _original(services: Services, uid: str) -> dict[str, Any]:
         raise _unavailable(exc) from exc
 
 
-def _record(registry: RegistryStore, **row: Any) -> None:
-    """The migration's registry row, or an exception: a failed write fails the action (A2)."""
+def _record(registry: RegistryStore, **row: Any) -> int:
+    """The migration's registry row and its id, or an exception: a failed write fails the
+    action (A2)."""
     with registry.transaction() as tx:
-        tx.insert_migration(**row)
+        return tx.insert_migration(**row)
+
+
+def _mark_deleted(registry: RegistryStore, row_id: int) -> None:
+    with registry.transaction() as tx:
+        tx.mark_original_deleted(row_id)
 
 
 def _new_uid() -> str:
@@ -165,6 +173,53 @@ async def _undo(services: Services, uid: str, copy: LiveRule) -> NoReturn:
     raise ApiError(503, "record_failed", NOT_CREATED)
 
 
+async def _delete_original(
+    services: Services,
+    caller: Caller,
+    uid: str,
+    body: MigrateIn,
+    original: dict[str, Any],
+    row_id: int,
+) -> bool:
+    """Delete the original, now that its copy and the record of it exist (GR-1, ED-7). False when
+    Grafana refused or failed: the copy and its record stay (GR-5). Once it is deleted the answer
+    is True whatever the bookkeeping does: Grafana and the copy are right, and Migrated is decided
+    live (LM-1), so a failed update or audit is logged by row id and uid, never by a value."""
+    try:
+        await services.admin.delete_rule(uid)
+    except RuleNotFoundError:
+        pass  # someone deleted it meanwhile: it is gone all the same
+    except Exception as exc:
+        log.error("[migrate] the original %s was not deleted: %s", uid, failure(exc))
+        return False
+    services.rule_cache.drop(uid)
+    steps = {
+        "record update": partial(_mark_deleted, services.registry, row_id),
+        "audit": partial(
+            services.rule_changes.record,
+            rule_uid=uid,
+            rule_title=original.get("title") or uid,
+            folder_uid=original["folderUID"],
+            team_id=body.team,
+            action="delete_original",
+            fields=None,  # names only, never values (NF-6)
+            by=caller.login,
+        ),
+    }
+    for what, step in steps.items():
+        try:
+            await run_in_threadpool(step)
+        except Exception as exc:
+            log.error(
+                "[migrate] the %s of the deleted original %s (row %s) failed: %s",
+                what,
+                uid,
+                row_id,
+                failure(exc),
+            )
+    return True
+
+
 async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn) -> Migrated:
     await _team(services, body.team)  # an unknown team is a 404 before any check (A4)
 
@@ -219,7 +274,7 @@ async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn)
         # 8. Its record. `folder_uid` is the destination of a clone and the original's folder of
         # a clone-and-delete: the legacy writer's rule, read by `rules._ORIGINAL_FOLDER_VIA` (A7).
         try:
-            await run_in_threadpool(
+            row_id = await run_in_threadpool(
                 _record,
                 services.registry,
                 original_uid=uid,
@@ -236,13 +291,16 @@ async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn)
             await _undo(services, uid, copy)
     log.info("[migrate] %s migrated to %s", uid, copy.uid)
 
-    # 9. Task 5 deletes the original here when asked; until then it stays, and the answer says so.
+    # 9. The original, only after the copy and its record exist.
+    deleted = body.delete_original and await _delete_original(
+        services, caller, uid, body, original, row_id
+    )
     return Migrated(
         copy=RuleRef(uid=copy.uid, title=copy.title),
         copy_url=rule_view_url(services.settings.grafana_url, copy.uid),
         folder=FolderRef(
             uid=dest, title=title, url=folder_url(services.settings.grafana_url, dest)
         ),
-        original_deleted=False,
-        warning=NOT_DELETED if body.delete_original else None,
+        original_deleted=deleted,
+        warning=NOT_DELETED if body.delete_original and not deleted else None,
     )

@@ -331,19 +331,21 @@ def test_another_folder(
 def test_migrate_and_delete_records_the_source_folder(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
-    # Task 5 deletes the original; until then it is kept, and the answer says so.
+    # The delete itself is test_migrate_and_delete.py's.
+    grafana.delete(ORIGINAL)
+
     response = migrate(
         client, team_id, folder_url=f"{GRAFANA}/dashboards/f/{DST}/x", delete_original=True
     )
 
     assert response.status_code == 200, response.text
-    assert (response.json()["original_deleted"], response.json()["warning"]) == (
-        False,
-        "The v2 rule was created. The original was not deleted.",
-    )
+    assert (response.json()["original_deleted"], response.json()["warning"]) == (True, None)
     [row] = records(pool)
     assert (row["created_via"], row["folder_uid"]) == ("clone-and-delete", SRC)
-    assert grafana.writes() == [f"POST {RULES.removeprefix(GRAFANA)}"]
+    assert grafana.writes() == [
+        f"POST {RULES.removeprefix(GRAFANA)}",
+        f"DELETE {RULES.removeprefix(GRAFANA)}/{ORIGINAL}",
+    ]
 
 
 # What is refused before anything changes.
