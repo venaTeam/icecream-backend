@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from enum import IntFlag
 from typing import Literal
 
-from icecream.contract.models import Category, Problem, State
+from icecream.contract.models import Category, Problem, State, Todo
 
 
 class Bit(IntFlag):
@@ -193,17 +193,6 @@ def start_here(rules: Sequence[PlanCandidate]) -> list[PlanCandidate]:
         in_lane.sort(key=lambda r: (-r.alerts, -r.cycles, r.title.casefold(), r.title, r.uid))
         picked += in_lane[:_START_PER_LANE]
     return picked[:_START_TOTAL]
-
-
-type Todo = Literal[
-    "delete_rule",
-    "fix_noise",
-    "fix_message",
-    "add_runbook",
-    "fix_message_add_runbook",
-    "migrate",
-    "verified",
-]
 
 
 def todo(mask: int, lane: State, verified: bool) -> Todo:

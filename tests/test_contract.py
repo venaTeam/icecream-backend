@@ -174,6 +174,136 @@ def test_stage2_models(schema: dict[str, Any]) -> None:
     assert "/api/team-names" not in schema["paths"]
 
 
+STAGE3_PROPERTIES = {
+    "WeekRef": {"key", "window_start", "window_end", "latest"},
+    "Totals": {"alerts", "cycles", "events"},
+    "HistoryRow": {
+        "week",
+        "phase",
+        "v1_alerts",
+        "v1_cycles",
+        "v1_rules_fired",
+        "v2_alerts",
+        "v2_meeting",
+        "rules_migrated",
+    },
+    "Weeks": {"weeks", "phase"},
+    "Box": {"key", "alerts", "rules_now"},
+    "Panel": {"schema", "rules", "totals", "meeting", "boxes"},
+    "ProblemRow": {"problem", "alerts", "rules"},
+    "Loudest": {"alert_id", "application", "component", "events"},
+    "Side": {
+        "phase",
+        "v1_left",
+        "migrated_all_time",
+        "v1_operators",
+        "v2_operators",
+        "loudest",
+    },
+    "Overview": {"week", "applications", "alerts", "panels", "problems", "side", "has_rules"},
+    "PlanRow": {"rule", "todo", "cycles", "events"},
+    "LaneColumn": {"lane", "total", "rules"},
+    "Plan": {
+        "week",
+        "applications",
+        "alerts",
+        "start",
+        "lanes",
+        "v2",
+        "v2_alerts",
+        "v2_meeting",
+    },
+    "AlertRow": {
+        "alert_id",
+        "message",
+        "application",
+        "component",
+        "schema",
+        "lane",
+        "category",
+        "problems",
+        "checked",
+        "cycles",
+        "events",
+        "rule",
+        "no_rule",
+        "rule_migrated",
+        "rule_deleted",
+        "letter",
+        "migratable",
+    },
+    "AlertsPage": {
+        "week",
+        "applications",
+        "rows",
+        "page",
+        "visible",
+        "found",
+        "omitted_folders",
+        "rules",
+    },
+    "FieldValue": {"name", "value"},
+    "AlertRef": {"alert_id", "message"},
+    "AlertPage": {
+        "week",
+        "alert",
+        "active_seconds",
+        "first_seen",
+        "last_seen",
+        "node_name",
+        "severity",
+        "key",
+        "rule",
+        "siblings",
+        "fields",
+        "what_to_fix",
+    },
+    "TabCounts": {"to_fix", "rules"},
+}
+# The query parameters of each weekly route, and the schema each answers.
+WEEKLY_ROUTES = {
+    "weeks": (set(), "Weeks"),
+    "overview": ({"week", "app"}, "Overview"),
+    "plan": ({"week", "app"}, "Plan"),
+    "alerts": (
+        {"week", "app", "fix", "schema", "bucket", "problem", "rule", "q", "page"},
+        "AlertsPage",
+    ),
+    "alerts/{alert_id}": ({"week"}, "AlertPage"),
+    "tabs": ({"week"}, "TabCounts"),
+}
+
+
+def test_stage3_models(schema: dict[str, Any]) -> None:
+    schemas = schema["components"]["schemas"]
+    for name, properties in STAGE3_PROPERTIES.items():
+        assert set(schemas[name]["properties"]) == properties, name
+        assert set(schemas[name]["required"]) == properties, name
+    assert schemas["Phase"]["enum"] == ["no_data", "phase_0", "phase_1", "phase_2", "done"]
+    assert schemas["Box"]["properties"]["key"] == {"$ref": "#/components/schemas/State"}
+    # W12, W14: None is the empty form; the deleted box has no rules now.
+    for name in ("Overview", "Plan", "AlertsPage"):
+        assert {"type": "null"} in schemas[name]["properties"]["week"]["anyOf"], name
+    assert {"type": "null"} in schemas["Box"]["properties"]["rules_now"]["anyOf"]
+
+
+def test_weekly_route_parameters(schema: dict[str, Any]) -> None:
+    for path, (query, answer) in WEEKLY_ROUTES.items():
+        operation = schema["paths"][f"/api/teams/{{team_id}}/{path}"]["get"]
+        parameters = {p["name"]: p for p in operation["parameters"] if p["in"] == "query"}
+        assert set(parameters) == query, path
+        ok = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        assert ok == {"$ref": f"#/components/schemas/{answer}"}, path
+    parameters = {
+        p["name"]: p for p in schema["paths"]["/api/teams/{team_id}/alerts"]["get"]["parameters"]
+    }
+    assert parameters["fix"]["schema"]["default"] is True
+    assert parameters["q"]["schema"]["anyOf"][0]["maxLength"] == 200
+    assert parameters["page"]["schema"]["minimum"] == 1
+    # One vocabulary (W2): the bucket is a State.
+    assert {"$ref": "#/components/schemas/State"} in parameters["bucket"]["schema"]["anyOf"]
+
+
 @pytest.mark.parametrize(
     ("method", "path"), [route for route in PLANNED if route not in OPEN], ids=str
 )

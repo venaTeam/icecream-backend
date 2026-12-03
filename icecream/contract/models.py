@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,6 +29,17 @@ type Problem = Literal[
     "hidden_in_panel",
 ]
 type Category = Literal["meets_standard", "better_message", "should_delete", "not_checked"]
+type Todo = Literal[
+    "delete_rule",
+    "fix_noise",
+    "fix_message",
+    "add_runbook",
+    "fix_message_add_runbook",
+    "migrate",
+    "verified",
+]
+# The week's review phase (admin's `phase_derived`).
+type Phase = Literal["no_data", "phase_0", "phase_1", "phase_2", "done"]
 
 
 class ErrorBody(BaseModel):
@@ -213,3 +224,167 @@ class Resolved(BaseModel):
     uid: str
     schema_: SchemaVersion | None = Field(alias="schema")
     migrated: MigrationRef | None
+
+
+class WeekRef(BaseModel):
+    key: date
+    window_start: datetime
+    window_end: datetime
+    latest: bool
+
+
+class Totals(BaseModel):
+    alerts: int
+    cycles: int | None = Field(description="None when the week has no cycles (WK-3).")
+    events: int
+
+
+class HistoryRow(BaseModel):
+    week: WeekRef
+    phase: Phase
+    v1_alerts: int
+    v1_cycles: int | None
+    v1_rules_fired: int
+    v2_alerts: int
+    v2_meeting: int
+    rules_migrated: int
+
+
+class Weeks(BaseModel):
+    weeks: list[HistoryRow]
+    phase: Phase
+
+
+class Box(BaseModel):
+    key: State
+    alerts: int
+    rules_now: int | None = Field(description="None for deleted: its rules are gone.")
+
+
+class Panel(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    schema_: SchemaVersion = Field(alias="schema")
+    rules: int
+    totals: Totals
+    meeting: int | None
+    boxes: list[Box]
+
+
+class ProblemRow(BaseModel):
+    problem: Problem
+    alerts: int
+    rules: int
+
+
+class Loudest(BaseModel):
+    alert_id: str = Field(description="Hex.")
+    application: str
+    component: str
+    events: int
+
+
+class Side(BaseModel):
+    phase: Phase
+    v1_left: int
+    migrated_all_time: int
+    v1_operators: list[str]
+    v2_operators: list[str]
+    loudest: Loudest | None
+
+
+class Overview(BaseModel):
+    week: WeekRef | None = Field(description="None is the empty form: the team has no week.")
+    applications: list[str] = Field(description="The week's distinct applications, sorted.")
+    alerts: int
+    panels: list[Panel]
+    problems: list[ProblemRow]
+    side: Side
+    has_rules: bool
+
+
+class PlanRow(BaseModel):
+    rule: RuleRow
+    todo: Todo
+    cycles: int | None
+    events: int
+
+
+class LaneColumn(BaseModel):
+    lane: State
+    total: int
+    rules: list[PlanRow]
+
+
+class Plan(BaseModel):
+    week: WeekRef | None = Field(description="None is the empty form: the team has no week.")
+    applications: list[str]
+    alerts: int
+    start: list[PlanRow]
+    lanes: list[LaneColumn]
+    v2: list[PlanRow]
+    v2_alerts: int
+    v2_meeting: int
+
+
+class AlertRow(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    alert_id: str = Field(description="Hex.")
+    message: str
+    application: str
+    component: str
+    schema_: SchemaVersion = Field(alias="schema")
+    lane: State | None
+    category: Category | None
+    problems: list[Problem]
+    checked: bool
+    cycles: int | None
+    events: int
+    rule: RuleRef | None
+    no_rule: bool
+    rule_migrated: bool
+    rule_deleted: bool
+    letter: str | None
+    migratable: bool
+
+
+class AlertsPage(BaseModel):
+    week: WeekRef | None = Field(description="None is the empty form: the team has no week.")
+    applications: list[str]
+    rows: list[AlertRow]
+    page: int
+    visible: int
+    found: Totals
+    omitted_folders: int
+    rules: list[RuleRef]
+
+
+class FieldValue(BaseModel):
+    name: str
+    value: str | None
+
+
+class AlertRef(BaseModel):
+    alert_id: str = Field(description="Hex.")
+    message: str
+
+
+class AlertPage(BaseModel):
+    week: WeekRef
+    alert: AlertRow
+    active_seconds: int | None
+    first_seen: datetime
+    last_seen: datetime
+    node_name: str | None
+    severity: str | None
+    key: str
+    rule: RuleRow | None
+    siblings: list[AlertRef]
+    fields: list[FieldValue]
+    what_to_fix: list[Problem]
+
+
+class TabCounts(BaseModel):
+    to_fix: int
+    rules: int

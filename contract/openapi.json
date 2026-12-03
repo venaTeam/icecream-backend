@@ -903,7 +903,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Weeks"
+                }
               }
             }
           },
@@ -1033,7 +1035,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Overview"
+                }
               }
             }
           },
@@ -1163,7 +1167,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
               }
             }
           },
@@ -1320,7 +1326,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "$ref": "#/components/schemas/State"
                 },
                 {
                   "type": "null"
@@ -1395,7 +1401,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AlertsPage"
+                }
               }
             }
           },
@@ -1518,7 +1526,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AlertPage"
+                }
               }
             }
           },
@@ -1632,7 +1642,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/TabCounts"
+                }
               }
             }
           },
@@ -2920,6 +2932,350 @@
   },
   "components": {
     "schemas": {
+      "AlertPage": {
+        "properties": {
+          "week": {
+            "$ref": "#/components/schemas/WeekRef"
+          },
+          "alert": {
+            "$ref": "#/components/schemas/AlertRow"
+          },
+          "active_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Seconds"
+          },
+          "first_seen": {
+            "type": "string",
+            "format": "date-time",
+            "title": "First Seen"
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Seen"
+          },
+          "node_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Name"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleRow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "siblings": {
+            "items": {
+              "$ref": "#/components/schemas/AlertRef"
+            },
+            "type": "array",
+            "title": "Siblings"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldValue"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "what_to_fix": {
+            "items": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "type": "array",
+            "title": "What To Fix"
+          }
+        },
+        "type": "object",
+        "required": [
+          "week",
+          "alert",
+          "active_seconds",
+          "first_seen",
+          "last_seen",
+          "node_name",
+          "severity",
+          "key",
+          "rule",
+          "siblings",
+          "fields",
+          "what_to_fix"
+        ],
+        "title": "AlertPage"
+      },
+      "AlertRef": {
+        "properties": {
+          "alert_id": {
+            "type": "string",
+            "title": "Alert Id",
+            "description": "Hex."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert_id",
+          "message"
+        ],
+        "title": "AlertRef"
+      },
+      "AlertRow": {
+        "properties": {
+          "alert_id": {
+            "type": "string",
+            "title": "Alert Id",
+            "description": "Hex."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "application": {
+            "type": "string",
+            "title": "Application"
+          },
+          "component": {
+            "type": "string",
+            "title": "Component"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/SchemaVersion"
+          },
+          "lane": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/State"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Category"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "type": "array",
+            "title": "Problems"
+          },
+          "checked": {
+            "type": "boolean",
+            "title": "Checked"
+          },
+          "cycles": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycles"
+          },
+          "events": {
+            "type": "integer",
+            "title": "Events"
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "no_rule": {
+            "type": "boolean",
+            "title": "No Rule"
+          },
+          "rule_migrated": {
+            "type": "boolean",
+            "title": "Rule Migrated"
+          },
+          "rule_deleted": {
+            "type": "boolean",
+            "title": "Rule Deleted"
+          },
+          "letter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Letter"
+          },
+          "migratable": {
+            "type": "boolean",
+            "title": "Migratable"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert_id",
+          "message",
+          "application",
+          "component",
+          "schema",
+          "lane",
+          "category",
+          "problems",
+          "checked",
+          "cycles",
+          "events",
+          "rule",
+          "no_rule",
+          "rule_migrated",
+          "rule_deleted",
+          "letter",
+          "migratable"
+        ],
+        "title": "AlertRow"
+      },
+      "AlertsPage": {
+        "properties": {
+          "week": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WeekRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None is the empty form: the team has no week."
+          },
+          "applications": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Applications"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/AlertRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "visible": {
+            "type": "integer",
+            "title": "Visible"
+          },
+          "found": {
+            "$ref": "#/components/schemas/Totals"
+          },
+          "omitted_folders": {
+            "type": "integer",
+            "title": "Omitted Folders"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/RuleRef"
+            },
+            "type": "array",
+            "title": "Rules"
+          }
+        },
+        "type": "object",
+        "required": [
+          "week",
+          "applications",
+          "rows",
+          "page",
+          "visible",
+          "found",
+          "omitted_folders",
+          "rules"
+        ],
+        "title": "AlertsPage"
+      },
+      "Box": {
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/State"
+          },
+          "alerts": {
+            "type": "integer",
+            "title": "Alerts"
+          },
+          "rules_now": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rules Now",
+            "description": "None for deleted: its rules are gone."
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "alerts",
+          "rules_now"
+        ],
+        "title": "Box"
+      },
       "Category": {
         "type": "string",
         "enum": [
@@ -2961,6 +3317,31 @@
         ],
         "title": "ErrorBody",
         "description": "The one error body of every route. `fields` names the invalid fields of a 422.\n\nCodes: `bad_request` (400: a body or value the route refuses), `unauthorized` (401),\n`forbidden` (403: another origin, or no permission), `not_found` (404),\n`method_not_allowed` (405), `already_migrated` (409), `too_large` (413),\n`invalid_request` (422, with `fields`), `internal` (500), `session_error` (500),\n`not_implemented` (501: the route is not built yet), `grafana_error` (Grafana refused or\nfailed: 400, 403 or 502), `grafana_admin_error` (502: Grafana refused the service account),\n`compliance_error` (the compliance service refused or failed: its 4xx, or 502),\n`request_failed` (502: an action failed for another reason), `schema_missing` (503: the\ndatabase is not ready), `database_unavailable` (503: the database can't be reached),\n`grafana_unavailable` (502: Grafana can't be reached and no earlier list is kept),\n`http_error` (any other status). A route adds its own codes."
+      },
+      "FieldValue": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "value"
+        ],
+        "title": "FieldValue"
       },
       "FolderRef": {
         "properties": {
@@ -3062,6 +3443,84 @@
         ],
         "title": "FolderSection"
       },
+      "HistoryRow": {
+        "properties": {
+          "week": {
+            "$ref": "#/components/schemas/WeekRef"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/Phase"
+          },
+          "v1_alerts": {
+            "type": "integer",
+            "title": "V1 Alerts"
+          },
+          "v1_cycles": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "V1 Cycles"
+          },
+          "v1_rules_fired": {
+            "type": "integer",
+            "title": "V1 Rules Fired"
+          },
+          "v2_alerts": {
+            "type": "integer",
+            "title": "V2 Alerts"
+          },
+          "v2_meeting": {
+            "type": "integer",
+            "title": "V2 Meeting"
+          },
+          "rules_migrated": {
+            "type": "integer",
+            "title": "Rules Migrated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "week",
+          "phase",
+          "v1_alerts",
+          "v1_cycles",
+          "v1_rules_fired",
+          "v2_alerts",
+          "v2_meeting",
+          "rules_migrated"
+        ],
+        "title": "HistoryRow"
+      },
+      "LaneColumn": {
+        "properties": {
+          "lane": {
+            "$ref": "#/components/schemas/State"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/PlanRow"
+            },
+            "type": "array",
+            "title": "Rules"
+          }
+        },
+        "type": "object",
+        "required": [
+          "lane",
+          "total",
+          "rules"
+        ],
+        "title": "LaneColumn"
+      },
       "LoginIn": {
         "properties": {
           "username": {
@@ -3079,6 +3538,35 @@
           "password"
         ],
         "title": "LoginIn"
+      },
+      "Loudest": {
+        "properties": {
+          "alert_id": {
+            "type": "string",
+            "title": "Alert Id",
+            "description": "Hex."
+          },
+          "application": {
+            "type": "string",
+            "title": "Application"
+          },
+          "component": {
+            "type": "string",
+            "title": "Component"
+          },
+          "events": {
+            "type": "integer",
+            "title": "Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert_id",
+          "application",
+          "component",
+          "events"
+        ],
+        "title": "Loudest"
       },
       "Me": {
         "properties": {
@@ -3170,6 +3658,216 @@
         ],
         "title": "NameValue"
       },
+      "Overview": {
+        "properties": {
+          "week": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WeekRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None is the empty form: the team has no week."
+          },
+          "applications": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Applications",
+            "description": "The week's distinct applications, sorted."
+          },
+          "alerts": {
+            "type": "integer",
+            "title": "Alerts"
+          },
+          "panels": {
+            "items": {
+              "$ref": "#/components/schemas/Panel"
+            },
+            "type": "array",
+            "title": "Panels"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/ProblemRow"
+            },
+            "type": "array",
+            "title": "Problems"
+          },
+          "side": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "has_rules": {
+            "type": "boolean",
+            "title": "Has Rules"
+          }
+        },
+        "type": "object",
+        "required": [
+          "week",
+          "applications",
+          "alerts",
+          "panels",
+          "problems",
+          "side",
+          "has_rules"
+        ],
+        "title": "Overview"
+      },
+      "Panel": {
+        "properties": {
+          "schema": {
+            "$ref": "#/components/schemas/SchemaVersion"
+          },
+          "rules": {
+            "type": "integer",
+            "title": "Rules"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/Totals"
+          },
+          "meeting": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting"
+          },
+          "boxes": {
+            "items": {
+              "$ref": "#/components/schemas/Box"
+            },
+            "type": "array",
+            "title": "Boxes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schema",
+          "rules",
+          "totals",
+          "meeting",
+          "boxes"
+        ],
+        "title": "Panel"
+      },
+      "Phase": {
+        "type": "string",
+        "enum": [
+          "no_data",
+          "phase_0",
+          "phase_1",
+          "phase_2",
+          "done"
+        ]
+      },
+      "Plan": {
+        "properties": {
+          "week": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WeekRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None is the empty form: the team has no week."
+          },
+          "applications": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Applications"
+          },
+          "alerts": {
+            "type": "integer",
+            "title": "Alerts"
+          },
+          "start": {
+            "items": {
+              "$ref": "#/components/schemas/PlanRow"
+            },
+            "type": "array",
+            "title": "Start"
+          },
+          "lanes": {
+            "items": {
+              "$ref": "#/components/schemas/LaneColumn"
+            },
+            "type": "array",
+            "title": "Lanes"
+          },
+          "v2": {
+            "items": {
+              "$ref": "#/components/schemas/PlanRow"
+            },
+            "type": "array",
+            "title": "V2"
+          },
+          "v2_alerts": {
+            "type": "integer",
+            "title": "V2 Alerts"
+          },
+          "v2_meeting": {
+            "type": "integer",
+            "title": "V2 Meeting"
+          }
+        },
+        "type": "object",
+        "required": [
+          "week",
+          "applications",
+          "alerts",
+          "start",
+          "lanes",
+          "v2",
+          "v2_alerts",
+          "v2_meeting"
+        ],
+        "title": "Plan"
+      },
+      "PlanRow": {
+        "properties": {
+          "rule": {
+            "$ref": "#/components/schemas/RuleRow"
+          },
+          "todo": {
+            "$ref": "#/components/schemas/Todo"
+          },
+          "cycles": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycles"
+          },
+          "events": {
+            "type": "integer",
+            "title": "Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "todo",
+          "cycles",
+          "events"
+        ],
+        "title": "PlanRow"
+      },
       "Policy": {
         "properties": {
           "name": {
@@ -3201,6 +3899,28 @@
           "flapping",
           "hidden_in_panel"
         ]
+      },
+      "ProblemRow": {
+        "properties": {
+          "problem": {
+            "$ref": "#/components/schemas/Problem"
+          },
+          "alerts": {
+            "type": "integer",
+            "title": "Alerts"
+          },
+          "rules": {
+            "type": "integer",
+            "title": "Rules"
+          }
+        },
+        "type": "object",
+        "required": [
+          "problem",
+          "alerts",
+          "rules"
+        ],
+        "title": "ProblemRow"
       },
       "ResolveIn": {
         "properties": {
@@ -3552,6 +4272,55 @@
           "v2"
         ]
       },
+      "Side": {
+        "properties": {
+          "phase": {
+            "$ref": "#/components/schemas/Phase"
+          },
+          "v1_left": {
+            "type": "integer",
+            "title": "V1 Left"
+          },
+          "migrated_all_time": {
+            "type": "integer",
+            "title": "Migrated All Time"
+          },
+          "v1_operators": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "V1 Operators"
+          },
+          "v2_operators": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "V2 Operators"
+          },
+          "loudest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Loudest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "phase",
+          "v1_left",
+          "migrated_all_time",
+          "v1_operators",
+          "v2_operators",
+          "loudest"
+        ],
+        "title": "Side"
+      },
       "StandardField": {
         "properties": {
           "name": {
@@ -3687,6 +4456,24 @@
         ],
         "title": "Status"
       },
+      "TabCounts": {
+        "properties": {
+          "to_fix": {
+            "type": "integer",
+            "title": "To Fix"
+          },
+          "rules": {
+            "type": "integer",
+            "title": "Rules"
+          }
+        },
+        "type": "object",
+        "required": [
+          "to_fix",
+          "rules"
+        ],
+        "title": "TabCounts"
+      },
       "Team": {
         "properties": {
           "team_id": {
@@ -3800,6 +4587,100 @@
           "name"
         ],
         "title": "TeamSummary"
+      },
+      "Todo": {
+        "type": "string",
+        "enum": [
+          "delete_rule",
+          "fix_noise",
+          "fix_message",
+          "add_runbook",
+          "fix_message_add_runbook",
+          "migrate",
+          "verified"
+        ]
+      },
+      "Totals": {
+        "properties": {
+          "alerts": {
+            "type": "integer",
+            "title": "Alerts"
+          },
+          "cycles": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycles",
+            "description": "None when the week has no cycles (WK-3)."
+          },
+          "events": {
+            "type": "integer",
+            "title": "Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alerts",
+          "cycles",
+          "events"
+        ],
+        "title": "Totals"
+      },
+      "WeekRef": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "format": "date",
+            "title": "Key"
+          },
+          "window_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Window Start"
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Window End"
+          },
+          "latest": {
+            "type": "boolean",
+            "title": "Latest"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "window_start",
+          "window_end",
+          "latest"
+        ],
+        "title": "WeekRef"
+      },
+      "Weeks": {
+        "properties": {
+          "weeks": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryRow"
+            },
+            "type": "array",
+            "title": "Weeks"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/Phase"
+          }
+        },
+        "type": "object",
+        "required": [
+          "weeks",
+          "phase"
+        ],
+        "title": "Weeks"
       }
     }
   }
