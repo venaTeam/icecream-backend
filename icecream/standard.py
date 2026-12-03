@@ -7,10 +7,14 @@ view agrees with the per-rule verdicts of /api/rules/load.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
 from icecream.compliance.client import ComplianceClient
+from icecream.errors import COMPLIANCE_FAILED, ApiError
+
+log = logging.getLogger(__name__)
 
 OPERATOR_FIELD = "Appchi-$operator"
 OPERATOR_LABEL_PREFIX = "Appchi - "
@@ -43,7 +47,8 @@ class StandardSchemaCache:
             return self._schema
         response = await self._compliance.request("GET", "/standard/schema")
         if not response.is_success:
-            raise RuntimeError(f"Failed to load standard schema: {response.status_code}")
+            log.warning("[standard] schema load failed: HTTP %s", response.status_code)
+            raise ApiError(502, "compliance_error", COMPLIANCE_FAILED)
         self._schema = response.json()
         return self._schema
 

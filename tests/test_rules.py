@@ -233,8 +233,8 @@ class TestLoadFolderClassified:
         response = logged_in.post("/api/rules/load-folder-classified", json={"folder_url": "f1"})
         assert response.status_code == 502
         assert response.json() == {
-            "error": "request_failed",
-            "message": "Something went wrong.",
+            "error": "compliance_error",
+            "message": "The compliance service failed.",
         }
 
 
