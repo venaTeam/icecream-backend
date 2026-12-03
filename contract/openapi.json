@@ -3103,6 +3103,18 @@
           "migratable": {
             "type": "boolean",
             "title": "Migratable"
+          },
+          "rule_alerts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Alerts",
+            "description": "The named rule's alerts in the whole week, every application and filter. None when the row has no letter: no rule, a Deleted rule, a rule the caller may not View, or a rule with one alert."
           }
         },
         "type": "object",
@@ -3123,7 +3135,8 @@
           "rule_migrated",
           "rule_deleted",
           "letter",
-          "migratable"
+          "migratable",
+          "rule_alerts"
         ],
         "title": "AlertRow"
       },
@@ -3171,10 +3184,15 @@
           },
           "rules": {
             "items": {
-              "$ref": "#/components/schemas/RuleRef"
+              "$ref": "#/components/schemas/RuleChoice"
             },
             "type": "array",
             "title": "Rules"
+          },
+          "week_alerts": {
+            "type": "integer",
+            "title": "Week Alerts",
+            "description": "The week's alerts the caller may see with only the application filter, whatever the other filters, the search and the page: 0 is a week with none to show."
           }
         },
         "type": "object",
@@ -3186,7 +3204,8 @@
           "visible",
           "found",
           "omitted_folders",
-          "rules"
+          "rules",
+          "week_alerts"
         ],
         "title": "AlertsPage"
       },
@@ -3662,6 +3681,11 @@
           "events": {
             "type": "integer",
             "title": "Events"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "The alert's own message, the text of the Overview's link."
           }
         },
         "type": "object",
@@ -3669,7 +3693,8 @@
           "alert_id",
           "application",
           "component",
-          "events"
+          "events",
+          "message"
         ],
         "title": "Loudest"
       },
@@ -4013,6 +4038,16 @@
           "v2_meeting": {
             "type": "integer",
             "title": "V2 Meeting"
+          },
+          "lane_rules": {
+            "type": "integer",
+            "title": "Lane Rules",
+            "description": "The rules that fired this week and are in the four v1 lanes today: the sum of the lanes' totals, whatever the caller may View."
+          },
+          "lane_alerts": {
+            "type": "integer",
+            "title": "Lane Alerts",
+            "description": "The week's alerts of those rules, in all the lanes."
           }
         },
         "type": "object",
@@ -4024,7 +4059,9 @@
           "lanes",
           "v2",
           "v2_alerts",
-          "v2_meeting"
+          "v2_meeting",
+          "lane_rules",
+          "lane_alerts"
         ],
         "title": "Plan"
       },
@@ -4239,6 +4276,29 @@
           "events"
         ],
         "title": "RuleAlert"
+      },
+      "RuleChoice": {
+        "properties": {
+          "uid": {
+            "type": "string",
+            "title": "Uid"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/SchemaVersion"
+          }
+        },
+        "type": "object",
+        "required": [
+          "uid",
+          "title",
+          "schema"
+        ],
+        "title": "RuleChoice",
+        "description": "A choice of the Rule filter: the title is shown with the schema, `<title> (v1)`."
       },
       "RuleForm": {
         "properties": {
