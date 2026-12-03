@@ -91,11 +91,16 @@ class TestMigrationStatus:
         self, client: TestClient, mock: respx.MockRouter, registry: RegistryStore
     ) -> None:
         record(registry, "a", "a-v2")
-        for failure in (httpx.Response(500), httpx.Response(401)):
+        for failure, error in (
+            (httpx.Response(500), "grafana_error"),
+            (httpx.Response(401), "grafana_admin_error"),
+        ):
             mock.get(RULES).mock(return_value=failure)
-            assert client.post(PATH, json={"rule_uids": ["a"]}, headers=AUTH).status_code == 502
+            response = client.post(PATH, json={"rule_uids": ["a"]}, headers=AUTH)
+            assert (response.status_code, response.json()["error"]) == (502, error)
         mock.get(RULES).mock(side_effect=httpx.ConnectTimeout("slow"))
-        assert client.post(PATH, json={"rule_uids": ["a"]}, headers=AUTH).status_code == 502
+        response = client.post(PATH, json={"rule_uids": ["a"]}, headers=AUTH)
+        assert (response.status_code, response.json()["error"]) == (502, "grafana_error")
 
     def test_off_without_a_configured_token(self) -> None:
         settings = Settings(grafana_url=GRAFANA, grafana_admin_token="t")

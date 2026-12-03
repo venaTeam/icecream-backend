@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from icecream.deps import ServicesDep
-from icecream.errors import error_response
+from icecream.errors import error_response, grafana_error
 from icecream.grafana.errors import failure
 from icecream.validation import StrictBody, parse_body
 
@@ -61,5 +61,5 @@ async def migration_status(request: Request, services: ServicesDep) -> JSONRespo
         existing = {rule.get("uid") for rule in await services.admin.list_rules()}
     except Exception as exc:
         log.warning("[migration-status] Grafana listing failed: %s", failure(exc))
-        return error_response(502, "grafana_error", str(exc))
+        return grafana_error(exc)
     return JSONResponse({"migrated": [uid for uid in uids if copies.get(uid) in existing]})
