@@ -12,3 +12,5 @@ node local/sample/export_mock.mjs <tmp>/app.js
 ```
 
 The JSON is the source, not the script. Do not re-run the export to change the data; edit `mock_teams.json`. `export_mock.mjs` only records how the file was made.
+
+`node:vm` is not a security boundary: run the script only on our own committed mock `app.js`.

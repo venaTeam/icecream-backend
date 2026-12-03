@@ -33,15 +33,17 @@ poetry run python local/seed_grafana.py
 ```
 
 The seed uses Grafana's HTTP API rather than file provisioning, because rules loaded from files
-cannot be edited through the API, and Icecream edits and deletes rules. It creates:
+cannot be edited through the API, and Icecream edits and deletes rules. The data is the Icecream
+mock's invented sample in `local/sample/mock_teams.json` (six teams, 71 rules). It creates:
 
 - the data source `local-prom` (the Prometheus above);
-- folders `checkout` ("Checkout Platform") and `data` ("Data Platform");
-- the contact points and policy routes `Appchi - Checkout Platform` and `Appchi - Data Platform`,
+- the sample's 10 folders, titled as the sample has them (`ckt-api` is "Checkout / API");
+- a contact point and a policy route for each of the sample's 8 `Appchi - <operator>` policies,
   which the policy picker lists;
-- per folder, 3 v1 rules and 2 v2 rules with fixed UIDs (`chk-v1-1` to `chk-v2-2`, `data-v1-1` to
-  `data-v2-2`), in the group `local`. The last v2 rule of each folder has no `site`, so it fails
-  the standard but still sends to V2;
+- every rule of every team, with the mock's UID, title, folder, labels and annotations, in the
+  group `local`. A v1 rule has no `Send-Alert` (its shape is a placeholder, see below). A v2 rule
+  has `Send-Alert` and its `Appchi - <operator>` label set to `true`. A rule listed by two teams
+  is created once. Every rule queries `vector(0)`, so nothing fires locally;
 - the service account `icecream-local` (role Admin) and a token for it.
 
 It writes `GRAFANA_URL` and `GRAFANA_ADMIN_TOKEN` into the repository's `.env` (git-ignored, mode
@@ -50,8 +52,11 @@ It writes `GRAFANA_URL` and `GRAFANA_ADMIN_TOKEN` into the repository's `.env` (
 Run it again whenever you like: existing objects are updated in place. Each run replaces the
 token, so restart the backend afterwards.
 
-The v1 rules are a placeholder: their labels follow admin's `V1_FIELDS`, not a confirmed v1 rule
+The v1 rules are a placeholder: they carry the mock's fields as labels, not a confirmed v1 rule
 format. When the real shape is known, change `v1_rule` in `seed_data.py`; nothing else depends on it.
+
+The seed never deletes. Folders and rules from an older seed (`checkout`, `data`, `chk-*`) stay
+until you reset (below).
 
 ## Run the backend against it
 
@@ -68,7 +73,7 @@ Then, from this repository:
 poetry run python -m icecream
 ```
 
-Log in with `admin` / `admin`, and open the folder `checkout` or `data`.
+Log in with `admin` / `admin`, and open a folder such as `ckt-api` or `dp-etl`.
 
 ## Reset
 

@@ -1,14 +1,16 @@
 """What the local Grafana is seeded with: data only, no HTTP.
 
-Every rule is a Grafana provisioning body ready to send. The two shape builders,
-`v1_rule` and `v2_rule`, are the only place that decides what a rule looks like.
+The folders, policies and rules come from `sample/mock_teams.json`, the Icecream mock's invented
+teams. Every rule is a Grafana provisioning body ready to send. The two shape builders, `v1_rule`
+and `v2_rule`, are the only place that decides what a rule looks like.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
-from dataclasses import dataclass
-from typing import Any, NamedTuple
+from pathlib import Path
+from typing import Any
 
 DATA_SOURCE_UID = "local-prom"
 DATA_SOURCE: dict[str, Any] = {
@@ -23,73 +25,19 @@ RULE_GROUP = "local"
 OPERATOR_PREFIX = "Appchi - "
 # Grafana's built-in contact point: the policy tree's root receiver.
 ROOT_RECEIVER = "grafana-default-email"
+# The rule fields that are annotations in the V2 standard; every other mock field is a label.
+ANNOTATION_KEYS = ("message", "impact", "Runbook_url")
 
-
-class Alert(NamedTuple):
-    title: str
-    expr: str
-    threshold: float
-    has_site: bool = True
-
-
-@dataclass(frozen=True)
-class Team:
-    folder_uid: str
-    name: str
-    uid_prefix: str
-    v1: tuple[Alert, ...]
-    v2: tuple[Alert, ...]
-
-    @property
-    def operator(self) -> str:
-        """The contact point name, and the label that routes alerts to it."""
-        return OPERATOR_PREFIX + self.name
-
-    @property
-    def contact_point_uid(self) -> str:
-        return f"appchi-{self.folder_uid}"
-
-
-TEAMS = (
-    Team(
-        folder_uid="checkout",
-        name="Checkout Platform",
-        uid_prefix="chk",
-        v1=(
-            Alert("Kafka consumer lag high", "sum(kafka_consumergroup_lag)", 1000),
-            Alert("PostgreSQL replication delay", "max(pg_replication_lag_seconds)", 30),
-            Alert(
-                "Redis memory usage high", "redis_memory_used_bytes / redis_memory_max_bytes", 0.9
-            ),
-        ),
-        v2=(
-            Alert("HTTP 5xx rate high", 'sum(rate(http_requests_total{code=~"5.."}[5m]))', 5),
-            Alert("Disk space low", "min(node_filesystem_avail_bytes)", 1e9, has_site=False),
-        ),
-    ),
-    Team(
-        folder_uid="data",
-        name="Data Platform",
-        uid_prefix="data",
-        v1=(
-            Alert("Kafka broker offline", "3 - count(kafka_broker_info)", 0),
-            Alert(
-                "Elasticsearch cluster status red",
-                'elasticsearch_cluster_health_status{color="red"}',
-                0,
-            ),
-            Alert(
-                "Airflow scheduler heartbeat missing", "time() - airflow_scheduler_heartbeat", 60
-            ),
-        ),
-        v2=(
-            Alert("PostgreSQL connections near limit", "sum(pg_stat_activity_count)", 450),
-            Alert(
-                "Spark job failures", "sum(increase(spark_job_failed_total[1h]))", 3, has_site=False
-            ),
-        ),
-    ),
+SAMPLE: dict[str, Any] = json.loads(
+    (Path(__file__).parent / "sample" / "mock_teams.json").read_text()
 )
+FOLDERS: dict[str, str] = SAMPLE["folders"]
+# Each is a contact point and a policy route, and the label that sends an alert to it.
+POLICIES: list[str] = SAMPLE["policies"]
+
+
+def contact_point_uid(policy: str) -> str:
+    return "appchi-" + policy.removeprefix(OPERATOR_PREFIX).lower().replace(" ", "-")
 
 
 def prometheus_query(expr: str, threshold: float) -> list[dict[str, Any]]:
@@ -122,15 +70,16 @@ def prometheus_query(expr: str, threshold: float) -> list[dict[str, Any]]:
 
 
 def _rule(
-    team: Team, uid: str, alert: Alert, labels: dict[str, str], annotations: dict[str, str]
+    rule: dict[str, Any], labels: dict[str, str], annotations: dict[str, str]
 ) -> dict[str, Any]:
     return {
-        "uid": uid,
-        "title": alert.title,
-        "folderUID": team.folder_uid,
+        "uid": rule["uid"],
+        "title": rule["title"],
+        "folderUID": rule["folder"],
         "ruleGroup": RULE_GROUP,
         "condition": "C",
-        "data": prometheus_query(alert.expr, alert.threshold),
+        # Always 0, so nothing fires locally.
+        "data": prometheus_query("vector(0)", 1),
         # The seeded series do not exist, so a rule with no data stays Normal.
         "noDataState": "OK",
         "execErrState": "OK",
@@ -140,39 +89,39 @@ def _rule(
     }
 
 
-def v1_rule(team: Team, uid: str, alert: Alert) -> dict[str, Any]:
+def _split(obs: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """The mock's fields of one rule as (labels, annotations)."""
+    labels = {key: value for key, value in obs.items() if key not in ANNOTATION_KEYS}
+    annotations = {key: obs[key] for key in ANNOTATION_KEYS if key in obs}
+    return labels, annotations
+
+
+def v1_rule(rule: dict[str, Any]) -> dict[str, Any]:
     """A v1 rule. PLACEHOLDER shape, not a confirmed v1 format.
 
-    Guessed from the admin tool's V1_FIELDS; swap it for the real v1 example here, in this
-    one function. It has no `Send-Alert`, so it never reaches Appchi v2.
+    The mock's fields as they are (`object` stays `object`), guessed to fit the admin tool's
+    V1_FIELDS; swap it for the real v1 example here, in this one function. It has no `Send-Alert`,
+    so it never reaches Appchi v2.
     """
-    labels = {
-        "object": alert.title.split()[0].lower(),
-        "application": team.folder_uid,
-        "operator": team.folder_uid,
-        "severity": "error",
-    }
-    return _rule(team, uid, alert, labels, {"summary": alert.title})
+    # shortcut: the v1 shape is a guess, ICE-2 must give the real v1 rule format.
+    return _rule(rule, *_split(rule["obs"]))
 
 
-def v2_rule(team: Team, uid: str, alert: Alert) -> dict[str, Any]:
-    """A rule written to the V2 standard; `has_site=False` leaves out one required label."""
-    labels = {
-        "Send-Alert": "true",
-        team.operator: "true",
-        "component": alert.title.split()[0].lower(),
-        "application": team.folder_uid,
-        "severity": "warning",
-    }
-    if alert.has_site:
-        labels["site"] = "local"
-    return _rule(team, uid, alert, labels, {"message": alert.title})
+def v2_rule(rule: dict[str, Any]) -> dict[str, Any]:
+    """A rule written to the V2 standard: `Send-Alert`, and its operator as a label set to true."""
+    labels, annotations = _split(rule["obs"])
+    # The mock keeps the operator as a field; Grafana routes on a label named after it.
+    operator = labels.pop("operator")
+    return _rule(rule, {"Send-Alert": "true", operator: "true", **labels}, annotations)
 
 
 def all_rules() -> Iterator[dict[str, Any]]:
-    """Per team, its v1 rules (`chk-v1-1` ...) then its v2 rules (`chk-v2-1` ...)."""
-    for team in TEAMS:
-        for number, alert in enumerate(team.v1, start=1):
-            yield v1_rule(team, f"{team.uid_prefix}-v1-{number}", alert)
-        for number, alert in enumerate(team.v2, start=1):
-            yield v2_rule(team, f"{team.uid_prefix}-v2-{number}", alert)
+    """Every rule of every team once, in the mock's order; the first team to list a UID owns it."""
+    seen: set[str] = set()
+    for team in SAMPLE["teams"]:
+        for rule in team["rules"].values():
+            if rule["uid"] not in seen:
+                seen.add(rule["uid"])
+                # shortcut: V2 is the mock's `schema`, which is the `Appchi - ...` label it
+                # carries; ICE-2 must confirm how live Grafana shows V2 routing.
+                yield (v2_rule if rule["schema"] == "v2" else v1_rule)(rule)

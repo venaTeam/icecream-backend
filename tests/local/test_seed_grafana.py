@@ -21,14 +21,10 @@ GRAFANA = "http://grafana.test"
 TOKEN = "glsa_local_token_0123"
 RULES = "/api/v1/provisioning/alert-rules"
 CONTACT_POINTS = "/api/v1/provisioning/contact-points"
-CHECKOUT_OPERATOR = "Appchi - Checkout Platform"
-DATA_OPERATOR = "Appchi - Data Platform"
-RULE_UIDS = {
-    f"{prefix}-{version}-{number}"
-    for prefix in ("chk", "data")
-    for version, count in (("v1", 3), ("v2", 2))
-    for number in range(1, count + 1)
-}
+SAMPLE = json.loads((Path(seed_data.__file__).parent / "sample" / "mock_teams.json").read_text())
+RULE_UIDS = {rule["uid"] for team in SAMPLE["teams"] for rule in team["rules"].values()}
+POLICIES = SAMPLE["policies"]
+CHECKOUT_OPERATOR = "Appchi - checkout"
 # conftest's schema plus the two required labels the real standard adds.
 STANDARD = {
     "fields": [
@@ -59,10 +55,7 @@ def mock_grafana(router: respx.MockRouter, *, existing: bool) -> None:
     router.put(path__regex=r"/api/folders/[^/]+").respond(200, json={})
 
     default = {"uid": "", "name": "email receiver", "type": "email"}
-    seeded = [
-        {"uid": "appchi-checkout", "name": CHECKOUT_OPERATOR},
-        {"uid": "appchi-data", "name": DATA_OPERATOR},
-    ]
+    seeded = [{"uid": seed_data.contact_point_uid(name), "name": name} for name in POLICIES]
     router.get(CONTACT_POINTS).respond(200, json=[default, *(seeded if existing else [])])
     router.post(CONTACT_POINTS).respond(202, json={})
     router.put(path__regex=rf"{CONTACT_POINTS}/[^/]+").respond(202, json={})
@@ -126,22 +119,21 @@ def test_seed_creates_everything(grafana: respx.MockRouter, tmp_path: Path) -> N
         "http://prometheus:9090",
     )
     folders = {body(r)["uid"]: body(r)["title"] for r in sent(grafana, "POST", "/api/folders")}
-    assert folders == {"checkout": "Checkout Platform", "data": "Data Platform"}
+    assert folders == SAMPLE["folders"]
+    assert len(folders) == 10
+    assert folders["ckt-api"] == "Checkout / API"
     contact_points = {body(r)["name"] for r in sent(grafana, "POST", CONTACT_POINTS)}
-    assert contact_points == {CHECKOUT_OPERATOR, DATA_OPERATOR}
+    assert contact_points == set(POLICIES)
 
     [policy_tree] = [body(r) for r in sent(grafana, "PUT", "/api/v1/provisioning/policies")]
+    assert len(policy_tree["routes"]) == 8
     assert {
-        (route["receiver"], tuple(route["object_matchers"][0]))
-        for route in policy_tree["routes"]
-    } == {
-        (CHECKOUT_OPERATOR, (CHECKOUT_OPERATOR, "=", "true")),
-        (DATA_OPERATOR, (DATA_OPERATOR, "=", "true")),
-    }
+        (route["receiver"], tuple(route["object_matchers"][0])) for route in policy_tree["routes"]
+    } == {(name, (name, "=", "true")) for name in POLICIES}
 
     created = sent(grafana, "POST", RULES)
     assert {body(r)["uid"] for r in created} == RULE_UIDS
-    assert len(created) == 10
+    assert len(created) == 71
     assert all(r.headers["X-Disable-Provenance"] == "true" for r in created)
     assert not sent_below(grafana, "PUT", RULES)
 
@@ -158,13 +150,13 @@ def test_seed_is_idempotent(grafana: respx.MockRouter, tmp_path: Path) -> None:
     assert not sent(grafana, "POST", RULES)
     updated = sent_below(grafana, "PUT", RULES)
     assert {r.url.path.rsplit("/", 1)[1] for r in updated} == RULE_UIDS
-    assert len(updated) == 10
+    assert len(updated) == 71
     assert all(r.headers["X-Disable-Provenance"] == "true" for r in updated)
 
     assert not sent(grafana, "POST", "/api/datasources")
     assert not sent(grafana, "POST", "/api/folders")
     assert not sent(grafana, "POST", CONTACT_POINTS)
-    assert len(sent_below(grafana, "PUT", CONTACT_POINTS)) == 2
+    assert len(sent_below(grafana, "PUT", CONTACT_POINTS)) == 8
     # The service account is found by its exact name, and its old token is replaced.
     assert not sent(grafana, "POST", "/api/serviceaccounts")
     assert [r.url.path for r in sent_below(grafana, "DELETE", "/api/serviceaccounts")] == [
@@ -179,25 +171,78 @@ def test_rule_shapes() -> None:
     assert set(rules) == RULE_UIDS
     for rule in rules.values():
         assert rule["ruleGroup"] == "local"
-        queries = [q for q in rule["data"] if q["datasourceUid"] != "__expr__"]
-        assert [q["datasourceUid"] for q in queries] == ["local-prom"]
-        assert queries[0]["model"]["expr"]
+        assert rule["folderUID"] in SAMPLE["folders"]
+        # Nothing fires locally: the one query is `vector(0)` against a threshold of 1.
+        assert rule["data"] == seed_data.prometheus_query("vector(0)", 1)
 
-    for uid, rule in rules.items():
+    for rule in rules.values():
         verdict = classify_rule_against_schema(STANDARD, rule["labels"], rule["annotations"])
-        if "-v1-" in uid:
+        routes = {key for key in rule["labels"] if key.startswith("Appchi - ")}
+        if not routes:
             assert "Send-Alert" not in rule["labels"]
-            assert {"object", "application", "operator"} <= rule["labels"].keys()
-            assert rule["labels"]["severity"] == "error"
             assert "Send-Alert" in verdict
         else:
-            operator = CHECKOUT_OPERATOR if uid.startswith("chk") else DATA_OPERATOR
+            # V2 is decided from the label: `Appchi - <operator>` set to true, a known policy.
             assert rule["labels"]["Send-Alert"] == "true"
+            [operator] = routes
+            assert operator in POLICIES
             assert rule["labels"][operator] == "true"
-            # Only the last v2 rule of each folder lacks a required field: `site`.
-            assert verdict == (["site"] if uid.endswith("-v2-2") else [])
-    assert rules["chk-v1-1"]["folderUID"] == "checkout"
-    assert rules["data-v2-1"]["folderUID"] == "data"
+            assert "operator" not in rule["labels"]
+    # The mock's schema and the labels agree on which rules are V2.
+    mock_v2 = {
+        rule["uid"]
+        for team in SAMPLE["teams"]
+        for rule in team["rules"].values()
+        if rule["schema"] == "v2"
+    }
+    assert mock_v2 == {uid for uid, rule in rules.items() if "Send-Alert" in rule["labels"]}
+    assert len(mock_v2) == 24
+
+
+def test_a_v1_and_a_v2_rule_body() -> None:
+    rules = {rule["uid"]: rule for rule in seed_data.all_rules()}
+
+    v1 = rules["pg-disk-usage"]
+    assert (v1["title"], v1["folderUID"]) == ("Postgres disk usage > 90%", "ckt-db")
+    assert v1["labels"] == {
+        "application": "payments-db",
+        "node_name": "{{ $labels.instance }}",
+        "severity": "critical",
+        "object": "postgres",
+    }
+    assert v1["annotations"] == {"message": "Disk full on {{ $labels.instance }}"}
+
+    v2 = rules["apigw-cpu"]
+    assert (v2["title"], v2["folderUID"]) == ("API gateway CPU", "ckt-api")
+    assert v2["labels"] == {
+        "Send-Alert": "true",
+        CHECKOUT_OPERATOR: "true",
+        "component": "gateway",
+        "application": "api-gw",
+        "severity": "critical",
+        "site": "tlv-1",
+        "environment": "production",
+    }
+    assert v2["annotations"] == {"message": "CPU high on api-gw"}
+
+    # The two optional annotations travel with the rule that has them.
+    assert rules["card-auth-lat"]["annotations"] == {
+        "message": "Card auth latency above 800ms",
+        "impact": "Card payments are slow",
+        "Runbook_url": "https://wiki/payments/card-auth",
+    }
+
+
+def test_no_duplicate_uid(monkeypatch: pytest.MonkeyPatch) -> None:
+    uids = [rule["uid"] for rule in seed_data.all_rules()]
+    assert len(uids) == len(set(uids)) == 71
+
+    # A rule listed by two teams is sent once, owned by the first.
+    team = SAMPLE["teams"][0]
+    monkeypatch.setitem(seed_data.SAMPLE, "teams", [team, team])
+    assert [rule["uid"] for rule in seed_data.all_rules()] == [
+        rule["uid"] for rule in team["rules"].values()
+    ]
 
 
 def test_seed_never_prints_token(
