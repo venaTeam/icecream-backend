@@ -298,7 +298,9 @@ def test_the_section_head_equals_what_alerts_finds_in_the_four_lanes(
             found += response.json()["found"]["alerts"]
         return found
 
-    for role in ("Admin", "Viewer"):  # the head counts every rule, hidden or not
+    # The head counts every rule, hidden or not. The Viewer is first: the app keeps what a login
+    # may View for 30 s, and an Admin's answers, all yes, would be the Viewer's after them.
+    for role in ("Viewer", "Admin"):
         caller = sign_in(role)
         for app, rules_in_lanes, alerts_in_lanes, no_rule in (
             (None, 4, 9, 2),  # lat, disk, noise, quiet; 3 + 3 + 1 + 2
