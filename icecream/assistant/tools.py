@@ -9,7 +9,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -46,7 +45,8 @@ _EVIDENCE_REF = {
     "description": (
         "Where the value comes from, checked by the server: v1_label (label: the V1 label), "
         "query_filter (label: a key the rule's queries filter on), sibling (the value the V2 "
-        "rules in the group agree on), draft (impact only: your own draft), "
+        "rules in the group agree on), draft (any field: your best guess, which the card "
+        "marks for the user to confirm), "
         "query (label: the series label; a template must be exactly {{ $labels.<label> }}), "
         "message (quote: exact text from the rule's title or annotations), user (quote: the "
         "user's own words), known_values (after list_known_values)."
@@ -162,7 +162,7 @@ _PROPOSAL_PARAMETERS = {
         "evidence": {
             "type": "object",
             "description": "For each of site, application, component, network and environment "
-            "in labels: where its value comes from.",
+            "in labels, and any value that is your best guess (draft): where its value comes from.",
             "additionalProperties": _EVIDENCE_REF,
         },
     },
@@ -248,9 +248,9 @@ class Toolbox:
             ),
             _function(
                 "list_operators",
-                "The operators ('Appchi - ' labels) already used on rules the user can see. "
-                "Use it before suggesting an Appchi-$operator label. An empty list means none "
-                "is in use yet: ask the user which operator their team uses.",
+                "The v2 operators ('Appchi - ' labels) the admins mapped to this team, in order. "
+                "The Appchi-$operator label must be one of them. An empty list means the team "
+                "has none: an admin must map one first.",
                 {"type": "object", "properties": {}, "additionalProperties": False},
             ),
             _function(
@@ -271,15 +271,17 @@ class Toolbox:
                 "list_known_values",
                 "The site, application, component, network and environment values already "
                 "used by alert rules the user can see, most used first. The fallback when "
-                "gather_evidence gives nothing for a field; if no value fits, ask the user.",
+                "gather_evidence gives nothing for a field; if no value fits, put your best "
+                "guess on the card as a draft.",
                 {"type": "object", "properties": {}, "additionalProperties": False},
             ),
             _function(
                 "gather_evidence",
                 "Facts about one V1 rule for choosing its V2 values: its own labels that carry "
                 "over (v1_labels), the labels on the series its query returns now (query: on "
-                "the alert's own series; query_only: on other queries), and its title and "
-                "annotations (texts) with the labels they reference. Read-only.",
+                "the alert's own series; query_only: on other queries), its title and "
+                "annotations (texts) with the labels they reference, and whether its query can "
+                "never fire (query_can_never_fire). Read-only.",
                 _RULE_URL_PARAMETERS,
             ),
             _function(
@@ -305,7 +307,9 @@ class Toolbox:
             )
 
     async def _operators(self, _args: dict[str, Any]) -> dict[str, Any]:
-        return {"operators": await self._backend.visible_operators()}
+        if not self._team:
+            raise ToolError(NO_TEAM, "NO_TEAM")
+        return {"operators": await self._backend.team_operators(self._team)}
 
     async def _suggest(self, args: dict[str, Any]) -> dict[str, Any]:
         items = args.get("items")
@@ -491,7 +495,7 @@ class Toolbox:
         evidence: dict[str, dict[str, Any]] = {}
         unbacked: list[dict[str, Any]] = []
         drafted = {**annotations, **labels}
-        for name in (*EVIDENCE_FIELDS, *LABELLED_FIELDS):
+        for name in dict.fromkeys((*EVIDENCE_FIELDS, *LABELLED_FIELDS, *drafted)):
             if name not in drafted:
                 continue
             resolved, reason = check_evidence(
@@ -505,8 +509,13 @@ class Toolbox:
         if unbacked:
             return {"proposed": False, "problems": unbacked}
         operators = [key for key in labels if key.startswith(OPERATOR_LABEL_PREFIX)]
+        problem = None
         if len(operators) != 1:
             problem = operator_problem(labels, [], True, [])
+        # The operator is the team's, mapped by the admins: never the assistant's choice.
+        elif operators[0] not in await self._backend.team_operators(self._team):
+            problem = f"'{operators[0]}' is not one of this team's v2 operators; use list_operators"
+        if problem:
             return {
                 "proposed": False,
                 "problems": [{"field": OPERATOR_FIELD, "location": "label", "problem": problem}],
@@ -523,30 +532,15 @@ class Toolbox:
         built_labels, built_annotations = build_labels(self._schema, values, policy)
         # Check and show exactly what migrate will write: V1 annotations are kept.
         written_annotations = {**original, **built_annotations}
-        shown = await self._backend.visible_operators()
         problems = validate_draft(
             built_labels,
             written_annotations,
             self._schema,
             await self._backend.operators(),
-            shown=shown,
+            shown=await self._backend.visible_operators(),
         )
         if problems:
             return {"proposed": False, "problems": problems}
-        # An operator that exists but is on none of the person's rules pages someone else's
-        # on-call: only when the person named it themselves (EA-4 M1).
-        # The whole name, so "Appchi - opsx" never stands for "Appchi - ops".
-        named = re.compile(rf"(?<![\w-]){re.escape(policy.casefold())}(?![\w-])")
-        said = [text.casefold() for text in self.turn.user_texts]
-        if policy not in shown and not any(named.search(text) for text in said):
-            problem = (
-                f"'{policy}' is not on any rule the user can see; ask the user which operator "
-                "(notification policy) their team uses"
-            )
-            return {
-                "proposed": False,
-                "problems": [{"field": OPERATOR_FIELD, "location": "label", "problem": problem}],
-            }
         try:
             check_values(self._schema, values, v2=True)
         except ApiError as exc:

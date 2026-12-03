@@ -20,6 +20,7 @@ from icecream.assistant.evidence.extract import (
 )
 from icecream.assistant.evidence.names import template_key
 from icecream.assistant.grafana import AssistantGrafana
+from icecream.cant_fire import query_can_never_fire
 from icecream.grafana.errors import GrafanaAdminAuthError, GrafanaAPIError, failure
 from icecream.standard import StandardSchema, classify_rule_against_schema
 
@@ -105,6 +106,7 @@ async def rule_evidence(
         siblings=_siblings(group, str(rule.get("ruleGroup") or "")),
         impact_line=impact_line(texts),
         classic=_is_classic(rule, condition),
+        query_can_never_fire=query_can_never_fire(rule),
         application_split=split,
         blocked_application=blocked,
     )

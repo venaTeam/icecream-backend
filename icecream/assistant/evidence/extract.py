@@ -90,6 +90,8 @@ class Evidence:
     impact_line: tuple[str, str] | None = None
     # The condition is classic_conditions: its alerts carry no series labels, so no template.
     classic: bool = False
+    # The rule's condition reads no data at all (`icecream.cant_fire`).
+    query_can_never_fire: bool = False
 
 
 def is_http_url(value: str) -> bool:
@@ -326,6 +328,7 @@ def evidence_json(evidence: Evidence) -> dict[str, Any]:
         "texts": evidence.texts,
         "label_refs": evidence.label_refs,
         "classic_condition": evidence.classic,
+        "query_can_never_fire": evidence.query_can_never_fire,
         "application_split": (
             {
                 "product": evidence.application_split.product,

@@ -82,12 +82,12 @@ def check_evidence(
 ) -> Result:
     """(resolved evidence for the card, None) when accepted; (None, reason) when not.
 
-    Fields outside EVIDENCE_FIELDS need no evidence: (None, None). LABELLED_FIELDS need none
-    either, but evidence given for them is checked.
+    Fields outside EVIDENCE_FIELDS need no evidence: (None, None), or a draft when cited as
+    one. LABELLED_FIELDS need none either, but evidence given for them is checked. Any field may
+    be the assistant's draft, which the card marks for the user to confirm.
     """
-    if field_name == "impact" and (
-        evidence is None or (isinstance(evidence, dict) and evidence.get("source") == "draft")
-    ):
+    drafted = isinstance(evidence, dict) and evidence.get("source") == "draft"
+    if field_name == "impact" and (evidence is None or drafted):
         # An impact with no source is the assistant's own draft, and says so (Addendum 8).
         found = turn.by_rule.get(rule_uid or "")
         if found is not None and (found.impact_line or "impact" in found.texts):
@@ -96,7 +96,7 @@ def check_evidence(
     if field_name in LABELLED_FIELDS and evidence is None:
         return None, None
     if field_name not in EVIDENCE_FIELDS and field_name not in LABELLED_FIELDS:
-        return None, None
+        return ({"source": "draft"} if drafted else None), None
     if not isinstance(evidence, dict) or evidence.get("source") not in SOURCES:
         return None, (
             f"evidence is required for {field_name}; call gather_evidence and cite it as "
@@ -106,8 +106,6 @@ def check_evidence(
     value = proposed.strip()
     source = evidence["source"]
     allowed = allowed_values(schema, field_name)
-    if source == "draft":
-        return None, "a draft can back an impact only"
     if source == "guide":
         # The assistant's own judgement, per the guide: severity only (Addendum 7).
         if field_name != "severity":
@@ -119,6 +117,8 @@ def check_evidence(
         return None, "the V1 application is generic; ask the user"
     if "{{" in value and source not in ("query", "sibling"):
         return None, "a template can only come from the query's series labels"
+    if source == "draft":
+        return {"source": "draft"}, None
     if source in RULE_BOUND:
         found = turn.by_rule.get(rule_uid or "")
         if found is None:

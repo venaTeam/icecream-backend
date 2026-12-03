@@ -123,6 +123,8 @@ class AssistantBackend(Protocol):
 
     async def visible_operators(self) -> list[str]: ...
 
+    async def team_operators(self, team_id: str) -> list[str]: ...
+
     async def known_values(self) -> dict[str, list[dict[str, Any]]]: ...
 
     async def migration_target(self, rule_url: str) -> dict[str, Any]: ...
@@ -380,6 +382,14 @@ class IcecreamBackend:
                 if isinstance(key, str) and key.startswith(OPERATOR_LABEL_PREFIX):
                     found.add(key)
         return sorted(found)
+
+    async def team_operators(self, team_id: str) -> list[str]:
+        """The team's v2 operators as the admins mapped them (`team_operators`), in order."""
+        try:
+            record = await run_in_threadpool(self._services.teams.get, team_id)
+        except Exception as exc:
+            raise _tool_error(exc) from exc
+        return list(record.v2_operators) if record else []
 
     async def known_values(self) -> dict[str, list[dict[str, Any]]]:
         """Values of the common V2 labels, from rules in folders the caller can view."""

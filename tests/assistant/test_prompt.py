@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from icecream.assistant.prompt import KNOWLEDGE_DIR, OpenItem, build_system_prompt
+from icecream.assistant.prompt import DRY_RUN_ROLE, KNOWLEDGE_DIR, OpenItem, build_system_prompt
 from tests.conftest import SCHEMA
 
 # The alerts-bi-admin engine's copies at daf3f95. A local edit fails here; a new engine copy is
@@ -185,7 +185,7 @@ def test_the_prompt_answers_in_the_users_language() -> None:
 def test_the_dry_run_section_does_not_put_a_dry_run_on_the_card() -> None:
     # Task 6's card carries no dry run and no threshold or pending period.
     prompt = " ".join(build_system_prompt(SCHEMA, dry_run=True).split())
-    assert "on the card" not in prompt
+    assert "on the card" not in " ".join(DRY_RUN_ROLE.split())
     assert "The migration card never changes the threshold or pending period" in prompt
 
 
@@ -258,3 +258,25 @@ def test_the_prompt_does_not_describe_the_old_tools_screens(context: list[OpenIt
 )
 def test_the_approved_lines_are_in_the_prompt(line: str) -> None:
     assert line in build_system_prompt(SCHEMA)
+
+
+# Yarin approved these on 2026-12-03: migrate with less effort, and the operator is the team's.
+APPROVED_MIGRATION_TEXTS = (
+    "If gather_evidence says the query can never fire, say so first and recommend deleting the "
+    "rule; propose a migration card only if the user still asks for one.",
+    'When nothing fits, put your best guess on the card with {source: "draft"}; the card marks '
+    "it for the user to confirm. Propose the card in the same answer; don't stop to ask first.",
+    "Never invent an operator or a value the evidence doesn't support; a best guess goes on the "
+    "card as a draft.",
+    "The Appchi-$operator label is the team's v2 operator, mapped by the admins: call "
+    "list_operators and use it. If the team has several, ask which one; if it has none, say an "
+    "admin must map one first. Never pick an operator yourself.",
+)
+
+
+def test_the_approved_migration_texts_are_verbatim() -> None:
+    prompt = " ".join(build_system_prompt(SCHEMA).split())
+    for text in APPROVED_MIGRATION_TEXTS:
+        assert text in prompt
+    assert "Never guess a rule's contents." in prompt  # the assistant still reads the rule
+    assert "ask instead of guessing" not in prompt

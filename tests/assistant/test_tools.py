@@ -122,8 +122,8 @@ async def test_runs_folder_and_operators() -> None:
     assert (folder.ok, folder.label) == (True, "Scanned folder")
     assert (operators.ok, operators.label) == (True, "Listed operators")
     assert operators.content == {"operators": ["Appchi - ops"]}
-    # Only operators on rules the user can see; never the org-wide policy list.
-    assert backend.calls == [("folder_scan", "f"), ("visible_operators", "")]
+    # The open team's v2 operators as the admins mapped them; never the org-wide policy list.
+    assert backend.calls == [("folder_scan", "f"), ("team_operators", "t1")]
     bad = await toolbox.run("review_folder", "{}")
     assert bad.content["code"] == "BAD_ARGUMENTS"
 
@@ -380,10 +380,10 @@ async def test_migrates_refusal_becomes_the_problems(
 async def test_refuses_invalid_draft() -> None:
     toolbox = toolbox_for()
     outcome = await toolbox.run(
-        "propose_migration", proposal(labels={"Send-Alert": "true", "Appchi - nobody": "true"})
+        "propose_migration", proposal(labels={"Send-Alert": "true", "Appchi - ops": "true"})
     )
     assert outcome.content["proposed"] is False
-    assert {p["field"] for p in outcome.content["problems"]} >= {"Appchi-$operator", "component"}
+    assert {p["field"] for p in outcome.content["problems"]} >= {"component"}
     assert toolbox.migrations == {}
 
 
@@ -767,16 +767,41 @@ async def test_the_model_hears_which_v1_annotations_the_card_keeps() -> None:
     assert toolbox.migrations["o1"]["annotations"]["description"] == "injected-site"
 
 
-async def test_an_operator_only_another_team_uses_needs_the_users_own_words() -> None:
-    """M1: 'Appchi - other-team' exists but is on none of the person's rules."""
+async def test_the_operator_must_be_one_the_admins_mapped_to_the_team() -> None:
+    """The operator is never the assistant's choice, nor one the user names: only the team's."""
     labels = {**GOOD_DRAFT["labels"], "Appchi - other-team": "true"}
     labels.pop("Appchi - ops")
-    steered = toolbox_for()
-    outcome = await steered.run("propose_migration", proposal(labels=labels))
-    assert outcome.content["proposed"] is False and steered.migrations == {}
-    assert "ask the user which operator" in outcome.content["problems"][0]["problem"]
-    named = toolbox_for(user_texts=["Send it to appchi - other-team please"])
-    assert (await named.run("propose_migration", proposal(labels=labels))).content["proposed"]
+    toolbox = toolbox_for(user_texts=["Send it to Appchi - other-team please"])
+    outcome = await toolbox.run("propose_migration", proposal(labels=labels))
+    assert outcome.content == {
+        "proposed": False,
+        "problems": [
+            {
+                "field": "Appchi-$operator",
+                "location": "label",
+                "problem": "'Appchi - other-team' is not one of this team's v2 operators; "
+                "use list_operators",
+            }
+        ],
+    }
+    assert toolbox.migrations == {}
+    backend = FakeBackend()
+    backend.team_ops = {"t1": ["Appchi - other-team"]}
+    mapped = toolbox_for(backend)
+    assert (await mapped.run("propose_migration", proposal(labels=labels))).content["proposed"]
+
+
+async def test_a_team_with_no_operator_gets_no_card() -> None:
+    backend = FakeBackend()
+    backend.team_ops = {}
+    toolbox = toolbox_for(backend)
+    assert (await toolbox.run("list_operators", "{}")).content == {"operators": []}
+    assert (await toolbox.run("propose_migration", proposal())).content["proposed"] is False
+
+
+async def test_list_operators_needs_the_team_page() -> None:
+    outcome = await toolbox_for(team=None).run("list_operators", "{}")
+    assert outcome.content == {"error": NO_TEAM, "code": "NO_TEAM"}
 
 
 @pytest.mark.parametrize(
@@ -792,21 +817,3 @@ async def test_with_a_folder_open_a_card_is_only_for_its_rules(folder: str, prop
     outcome = await toolbox.run("propose_migration", proposal())
     assert outcome.content["proposed"] is proposed
     assert bool(toolbox.migrations) is proposed
-
-
-@pytest.mark.parametrize(
-    ("said", "proposed"),
-    [
-        ("Use Appchi - other-team.", True),
-        ("use appchi - other-team please", True),
-        ("Use Appchi - other-teamx", False),
-        ("Use Appchi - other-team-eu", False),
-    ],
-)
-async def test_the_users_operator_must_be_named_whole(said: str, proposed: bool) -> None:
-    """N6: "Appchi - other-teamx" never stands for "Appchi - other-team"."""
-    labels = {**GOOD_DRAFT["labels"], "Appchi - other-team": "true"}
-    labels.pop("Appchi - ops")
-    toolbox = toolbox_for(user_texts=[said])
-    outcome = await toolbox.run("propose_migration", proposal(labels=labels))
-    assert outcome.content["proposed"] is proposed

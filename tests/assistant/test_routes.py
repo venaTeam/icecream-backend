@@ -830,10 +830,10 @@ def test_a_turn_stops_when_the_person_leaves(
     assert app.state.assistant.in_flight == set()
 
 
-def test_a_card_for_an_operator_the_person_cannot_see_is_refused(
+def test_a_card_for_an_operator_the_team_is_not_mapped_to_is_refused(
     logged_in: TestClient, mock: respx.MockRouter
 ) -> None:
-    """M1: an operator that exists, on none of the person's rules, only when they named it."""
+    """The admins mapped team t1 to "Appchi - ops" only: naming another one changes nothing."""
     mock_rule(mock)
     mock.get(f"{COMPLIANCE}/api/v1/notification-policies").respond(
         json={"policies": ["Appchi - ops", "Appchi - vendorx"]}
@@ -844,13 +844,10 @@ def test_a_card_for_an_operator_the_person_cannot_see_is_refused(
     }
     open_rule = {"rule_url": f"{GRAFANA}/alerting/grafana/o1/view", "team": "t1"}
     mock.post(LLM).mock(
-        side_effect=[llm_tool_call("propose_migration", draft), llm_text("Review the card.")] * 2
+        side_effect=[llm_tool_call("propose_migration", draft), llm_text("Review the card.")]
     )
-    steered = ask("Migrate this rule, component broker", **open_rule)
-    assert logged_in.post("/api/assistant/chat", json=steered).json()["migrations"] == []
     named = ask("Migrate this rule, component broker, use Appchi - vendorx", **open_rule)
-    [card] = logged_in.post("/api/assistant/chat", json=named).json()["migrations"]
-    assert card["policy"] == "Appchi - vendorx"
+    assert logged_in.post("/api/assistant/chat", json=named).json()["migrations"] == []
 
 
 def test_mount_says_the_assistant_is_on_and_names_only_the_model(

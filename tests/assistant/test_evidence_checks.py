@@ -541,13 +541,18 @@ def test_sibling_checked() -> None:
     assert chk("site", "hfa", {"source": "sibling"}, e)[1]
 
 
-def test_draft_only_for_impact() -> None:
+def test_any_field_may_be_a_draft() -> None:
+    """The assistant's best guess goes on the card as a draft for the user to confirm."""
     e = ev8()
-    assert chk("impact", "Checkout is down for all buyers", {"source": "draft"}, e) == (
-        {"source": "draft"},
-        None,
-    )
-    assert chk("site", "tlv", {"source": "draft"}, e)[1]
+    draft = ({"source": "draft"}, None)
+    assert chk("impact", "Checkout is down for all buyers", {"source": "draft"}, e) == draft
+    assert chk("site", "tlv", {"source": "draft"}, e) == draft
+    assert chk("application", "kafka", {"source": "draft"}, e) == draft
+    assert chk("message", "Broker down on broker-3", {"source": "draft"}, e) == draft
+    assert chk("message", "Broker down", None, e) == (None, None)
+    # A draft is still held to what no source may give.
+    assert chk("site", "{{ $labels.dc }}", {"source": "draft"}, e)[1]
+    assert chk("Runbook_url", "see the wiki", {"source": "draft"}, e)[1]
 
 
 def test_draft_refused_when_rule_states_impact() -> None:

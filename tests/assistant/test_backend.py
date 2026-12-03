@@ -511,6 +511,14 @@ async def test_the_viewable_rules_are_read_once_per_backend(
     assert checks.call_count == 1
 
 
+async def test_team_operators_are_the_admins_mapping(
+    app: FastAPI, backend: IcecreamBackend
+) -> None:
+    """The open team's v2 operators from `team_operators`, in order; none for another team."""
+    assert await backend.team_operators("t1") == ["Appchi - ops"]
+    assert await backend.team_operators("t2") == []
+
+
 # The migration target
 
 
