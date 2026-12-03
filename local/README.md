@@ -57,6 +57,8 @@ format. When the real shape is known, change `v1_rule` in `seed_data.py`; nothin
 
 The seed never deletes. Folders and rules from an older seed (`checkout`, `data`, `chk-*`) stay
 until you reset (below).
+Delete the old `checkout` and `data` folders in Grafana (that deletes their rules), or reset
+(below), and Grafana holds exactly the sample's rules.
 
 ## Run the backend against it
 

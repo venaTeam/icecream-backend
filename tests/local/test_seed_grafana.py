@@ -15,7 +15,6 @@ import respx
 import seed_data
 import seed_grafana
 from icecream.standard import classify_rule_against_schema
-from tests.conftest import SCHEMA
 
 GRAFANA = "http://grafana.test"
 TOKEN = "glsa_local_token_0123"
@@ -25,14 +24,33 @@ SAMPLE = json.loads((Path(seed_data.__file__).parent / "sample" / "mock_teams.js
 RULE_UIDS = {rule["uid"] for team in SAMPLE["teams"] for rule in team["rules"].values()}
 POLICIES = SAMPLE["policies"]
 CHECKOUT_OPERATOR = "Appchi - checkout"
-# conftest's schema plus the two required labels the real standard adds.
+
+
+def _field(name: str, location: str, required: bool, **constraints: Any) -> dict[str, Any]:
+    return {"name": name, "location": location, "required": required, "constraints": constraints}
+
+
+# The real V2 standard's fields and constraints (migration-compliance, src/standard/schema.json,
+# version 0.1.0), copied here because that repository is not part of this one's checkout.
 STANDARD = {
     "fields": [
-        *SCHEMA["fields"],
-        *(
-            {"name": name, "location": "label", "required": True, "constraints": {"min_length": 2}}
-            for name in ("application", "site")
+        _field("Send-Alert", "label", True, exact_value="true"),
+        _field("Appchi-$operator", "label", True, starts_with="Appchi - "),
+        _field("component", "label", True, min_length=2, max_length=200),
+        _field("application", "label", True, min_length=2, max_length=50),
+        _field("node_name", "label", False, min_length=2, max_length=200),
+        _field("severity", "label", False, allowed_values=["critical", "high", "warning"]),
+        _field("network", "label", False, min_length=2, max_length=200),
+        _field("site", "label", True, min_length=2, max_length=200),
+        _field(
+            "environment",
+            "label",
+            False,
+            allowed_values=["production", "integration", "load", "development", "test"],
         ),
+        _field("message", "annotation", True, min_length=2, max_length=800),
+        _field("impact", "annotation", False, min_length=2, max_length=200),
+        _field("Runbook_url", "annotation", False, min_length=2, max_length=200),
     ]
 }
 
@@ -188,6 +206,7 @@ def test_rule_shapes() -> None:
             assert operator in POLICIES
             assert rule["labels"][operator] == "true"
             assert "operator" not in rule["labels"]
+            assert verdict == [], rule["uid"]
     # The mock's schema and the labels agree on which rules are V2.
     mock_v2 = {
         rule["uid"]
