@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from icecream.assistant.backend import (
     FOLDER_NOT_FOUND_MESSAGE,
+    NOT_A_FOLDER_URL,
     RULE_NOT_FOUND_MESSAGE,
     IcecreamBackend,
     ToolError,
@@ -283,7 +284,12 @@ async def test_folder_scan_caps_and_notes(backend: IcecreamBackend, mock: respx.
     assert len(result["v1"]) == 50
     assert result["counts"] == {"v1": 60, "v2": 1}
     assert set(result["v1"][0]) == {"title", "rule_url", "missing_fields", "migrated"}
-    assert "check_rule" in result["note"]
+    # Yarin approved this text on 2026-12-03 (final-review.md, "Texts for Yarin", item 8).
+    assert result["note"] == (
+        "Quick scan by Icecream, not the compliance engine. "
+        "Run check_rule for an exact verdict on a rule."
+    )
+    assert "migration tool" not in result["note"]
 
 
 async def test_folder_scan_splits_as_the_screens_do(
@@ -374,9 +380,18 @@ async def test_folder_scan_hidden_and_missing_read_the_same(
 
 async def test_folder_scan_bad_url(backend: IcecreamBackend) -> None:
     assert (await failure_of(backend.folder_scan("hello world"))).code == "INVALID_URL"
-    # Another Grafana's folder link is not this one's folder.
+    # Another Grafana's folder link is not this one's folder. Yarin approved the text on
+    # 2026-12-03 (final-review.md, "Texts for Yarin", item 9).
     other = "https://elsewhere.test/dashboards/f/f1/"
-    assert (await failure_of(backend.folder_scan(other))).code == "INVALID_URL"
+    refused = await failure_of(backend.folder_scan(other))
+    assert refused.code == "INVALID_URL"
+    assert refused.message == (
+        f"That folder link is not on this Grafana. Send a link from {GRAFANA} or the folder's UID."
+    )
+    assert "Could not parse folder UID" not in refused.message
+    # Text that is no link at all, and a bad path on this Grafana, keep the parse message.
+    for text in ("hello world", f"{GRAFANA}/nope"):
+        assert (await failure_of(backend.folder_scan(text))).message == NOT_A_FOLDER_URL
 
 
 async def test_operators(backend: IcecreamBackend, mock: respx.MockRouter) -> None:

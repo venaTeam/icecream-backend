@@ -317,7 +317,7 @@ class Toolbox:
                 rejected.append(
                     {
                         "index": index,
-                        "reason": "cards apply to the rule open in the form; cite that rule's "
+                        "reason": "cards are for the rule open beside the chat; cite that rule's "
                         "own evidence",
                     }
                 )

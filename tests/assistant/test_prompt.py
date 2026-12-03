@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import re
 
-from icecream.assistant.prompt import KNOWLEDGE_DIR, build_system_prompt
+import pytest
+
+from icecream.assistant.prompt import KNOWLEDGE_DIR, OpenItem, build_system_prompt
 from tests.conftest import SCHEMA
 
 # The alerts-bi-admin engine's copies at daf3f95. A local edit fails here; a new engine copy is
@@ -46,7 +49,7 @@ def test_explains_migration_flow() -> None:
     assert "list_known_values" in prompt
     assert "validate_draft" in prompt
     assert "propose_migration" in prompt
-    assert "press Create" in prompt
+    assert "press Create v2 rule" in prompt
 
 
 def test_dry_run_section_only_with_the_flag() -> None:
@@ -107,8 +110,6 @@ def test_prompt_keeps_sources_out_of_card_reasons() -> None:
 
 
 def test_prompt_keeps_earlier_answers_about_other_rules() -> None:
-    from icecream.assistant.prompt import OpenItem
-
     prompt = " ".join(
         build_system_prompt(
             SCHEMA, context=[OpenItem("rule", "http://g/alerting/grafana/o1/view")]
@@ -195,3 +196,51 @@ def test_threshold_advice_only_after_a_dry_run() -> None:
     for safeguard in ("only after a dry run", "name the incidents V2 would miss"):
         assert safeguard in with_flag
         assert safeguard not in without
+
+
+# Yarin approved these texts on 2026-12-03 (final-review.md, "Texts for Yarin", items 4-6).
+RULE_LINK = "http://g/alerting/grafana/o1/view"
+FOLDER_LINK = "http://g/dashboards/f/f1/"
+RULE_SECTION = (
+    "## The rule open beside the chat\n"
+    f"The user has this rule open in Icecream: {RULE_LINK}\n"
+    'When they say "this alert" or "this rule", they mean it. Read it with your tools before '
+    "judging it. Suggestion cards (suggest_changes) are for the user to copy; only a migration "
+    "card's Create v2 rule button writes anything, and the V1 rule is kept."
+)
+FOLDER_SECTION = (
+    "## The folder open beside the chat\n"
+    f"The user has this folder open in Icecream: {FOLDER_LINK}\n"
+    'When they say "this folder" or "these rules", they mean it. Scan it with review_folder '
+    "before answering, and check single rules with check_rule."
+)
+
+
+def test_the_open_rule_section_is_the_approved_text() -> None:
+    prompt = build_system_prompt(SCHEMA, context=[OpenItem("rule", RULE_LINK)])
+    assert RULE_SECTION in prompt
+    for old in ("The rule open in the migration form", "applied straight into", "Apply button"):
+        assert old not in prompt
+
+
+def test_the_open_folder_section_is_the_approved_text() -> None:
+    prompt = build_system_prompt(SCHEMA, context=[OpenItem("folder", FOLDER_LINK)])
+    assert FOLDER_SECTION in prompt
+    for old in ("The folder open in the migration tool", "folder overview", "no form on this"):
+        assert old not in prompt
+
+
+def test_the_migration_step_names_the_create_v2_rule_button() -> None:
+    prompt = " ".join(build_system_prompt(SCHEMA).split())
+    assert "review the card and press Create v2 rule; the new rule is created as" in prompt
+    assert "review the card and press Create; the" not in prompt
+
+
+@pytest.mark.parametrize(
+    "context", [None, [OpenItem("rule", RULE_LINK)], [OpenItem("folder", FOLDER_LINK)]]
+)
+def test_the_prompt_does_not_describe_the_old_tools_screens(context: list[OpenItem] | None) -> None:
+    prompt = build_system_prompt(SCHEMA, dry_run=True, context=context)
+    for old in ("the migration form", "the migration tool", "Apply button"):
+        assert old not in prompt
+    assert not re.search(r"press Create(?! v2 rule)", prompt)

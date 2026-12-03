@@ -633,7 +633,10 @@ async def test_card_for_another_rule_refused_while_a_rule_is_open() -> None:
         "suggest_changes", json.dumps({"items": [item("component", "cpu", ev, rule_url="other")]})
     )
     assert outcome.content["accepted"] == 0
-    assert "open" in outcome.content["rejected"][0]["reason"]
+    # Yarin approved this text on 2026-12-03 (final-review.md, "Texts for Yarin", item 7).
+    reason = outcome.content["rejected"][0]["reason"]
+    assert reason == "cards are for the rule open beside the chat; cite that rule's own evidence"
+    assert "cards apply" not in reason and "in the form" not in reason
 
 
 async def test_the_open_rule_is_the_default_rule() -> None:
