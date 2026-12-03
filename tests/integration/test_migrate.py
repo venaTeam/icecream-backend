@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import secrets
 import threading
 from collections.abc import Callable, Iterator
@@ -28,6 +29,7 @@ from alerts_bi_shared.db.connection import WebDatabasePool, connect
 from fastapi.testclient import TestClient
 
 from icecream.actions import lock
+from icecream.actions import migrate as migrate_action
 from icecream.config import Settings
 from icecream.contract.models import TeamIn
 from icecream.errors import RegistryUnavailableError
@@ -69,6 +71,14 @@ VALUES = {
     "severity": "critical",
 }
 NOT_CREATED = "The v2 rule could not be created. The original is still in Grafana."
+NEW_UID = migrate_action._new_uid
+
+
+@pytest.fixture(autouse=True)
+def copy_uids(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The copies' uids, in the order they are chosen: COPY, then COPY2, COPY3, ..."""
+    uids = iter([COPY, *(f"{COPY}{n}" for n in range(2, 10))])
+    monkeypatch.setattr(migrate_action, "_new_uid", lambda: next(uids))
 
 
 @pytest.fixture
@@ -177,12 +187,10 @@ class Grafana:
             ]
         )
 
-    def copy_uid(self) -> str:
-        return COPY if not self.posted else f"{COPY}{len(self.posted) + 1}"
-
     def _create(self, request: httpx.Request) -> httpx.Response:
-        uid = self.copy_uid()
-        rule = {**json.loads(request.content), "uid": uid, "updated": UPDATED}
+        sent = json.loads(request.content)
+        uid = sent["uid"]  # the provisioning API keeps the uid it is sent
+        rule = {**sent, "updated": UPDATED}
         self.posted.append(rule)
         self.copy(uid).respond(json=rule)  # Grafana has it from now on
         return httpx.Response(201, json=rule)
@@ -378,6 +386,20 @@ def test_wrong_value_names_the_field(client: TestClient, grafana: Grafana, team_
     )
 
 
+def test_v2_original_refused(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
+) -> None:
+    grafana.original.respond(json=original_rule(labels={POLICY: "true", "team": "ops"}))
+
+    assert error(migrate(client, team_id)) == (
+        409,
+        "unavailable",
+        "This rule is no longer available for creation or migration.",
+    )
+    assert grafana.writes() == []
+    assert records(pool) == []
+
+
 def test_changed_refused(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
@@ -493,13 +515,86 @@ def test_no_source_view_says_nothing_of_the_rule(
 # What fails after the checks.
 
 
+def test_the_copys_uid_is_chosen_before_the_post(
+    client: TestClient, grafana: Grafana, team_id: str
+) -> None:
+    assert migrate(client, team_id).status_code == 200
+    assert json.loads(grafana.post.calls.last.request.content)["uid"] == COPY
+    for _ in range(50):
+        assert re.fullmatch(r"[A-Za-z0-9_-]{1,40}", NEW_UID())  # a uid Grafana takes
+    assert NEW_UID() != NEW_UID()
+
+
 def test_create_fails(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
     grafana.post.mock(side_effect=None).respond(500, json={"message": "boom"})
+    removed = grafana.delete().respond(404)  # a 5xx may come after the save: it was not
 
     assert error(migrate(client, team_id)) == (502, "create_failed", NOT_CREATED)
+    assert removed.call_count == 1
     assert records(pool) == []
+
+
+def test_create_refused_deletes_nothing(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
+) -> None:
+    grafana.post.mock(side_effect=None).respond(400, json={"message": "bad rule"})
+
+    assert error(migrate(client, team_id)) == (502, "create_failed", NOT_CREATED)
+    assert grafana.writes() == [f"POST {RULES.removeprefix(GRAFANA)}"]
+
+
+def saved_then_timed_out(grafana: Grafana) -> None:
+    def create(request: httpx.Request) -> httpx.Response:
+        grafana._create(request)
+        raise httpx.ReadTimeout("slow", request=request)
+
+    grafana.post.mock(side_effect=create)
+
+
+def test_timeout_after_save_removes_copy(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
+) -> None:
+    saved_then_timed_out(grafana)
+    grafana.delete()
+
+    assert error(migrate(client, team_id)) == (502, "create_failed", NOT_CREATED)
+    assert grafana.writes() == [
+        f"POST {RULES.removeprefix(GRAFANA)}",
+        f"DELETE {RULES.removeprefix(GRAFANA)}/{COPY}",
+    ]
+    assert records(pool) == []
+
+
+def test_timeout_and_undo_fail_names_copy(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
+) -> None:
+    saved_then_timed_out(grafana)
+    grafana.delete().respond(500)
+
+    assert error(migrate(client, team_id)) == (
+        502,
+        "create_and_undo_failed",
+        "The v2 rule “Checkout latency-v2” may have been created in Grafana and could not be "
+        "removed. Check the folder in Grafana, delete it if it is there, then try again.",
+    )
+    assert records(pool) == []
+
+
+@pytest.mark.parametrize("answer", [{}, {"uid": COPY, "title": None}, []])
+def test_answer_lacking_fields_uses_what_was_sent(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str, answer: Any
+) -> None:
+    grafana.post.mock(side_effect=None).respond(201, json=answer)
+
+    response = migrate(client, team_id)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["copy"] == {"uid": COPY, "title": "Checkout latency-v2"}
+    assert [(row["created_uid"], row["created_title"]) for row in records(pool)] == [
+        (COPY, "Checkout latency-v2")
+    ]
 
 
 def test_record_fails_copy_deleted(
@@ -689,7 +784,8 @@ def test_logs_no_values(
     with registry_down(client):
         assert error(migrate(client, team_id, values=values))[1] == "record_and_undo_failed"
     grafana.post.mock(side_effect=None).respond(500, json={"message": SECRET_LABEL})
-    assert migrate(client, team_id, values=values).status_code == 502
+    grafana.delete(f"{COPY}3").respond(404)
+    assert error(migrate(client, team_id, values=values))[1] == "create_failed"
 
     assert caplog.records  # the failures were logged
     for secret in (SECRET_LABEL, SECRET_VALUE, ADMIN_TOKEN, "Latency"):

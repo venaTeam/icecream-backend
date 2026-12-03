@@ -46,8 +46,12 @@ async def migration_lock(pool: WebDatabasePool, uid: str) -> AsyncIterator[None]
     connections are rolled back and reused), and goes when that connection closes.
 
     shortcut: each migration in flight holds one SQL connection outside the web pool (5 + 5),
-    so concurrent migrations are bounded only by SQL Server's connection limit; put a
-    semaphore here if a bulk migration ever runs many at once.
+    so concurrent migrations are bounded only by SQL Server's connection limit, and each one
+    waiting here holds a threadpool thread for up to 15 s (Starlette's default is 40 threads,
+    shared with every other blocking call). The lock is per original uid, so the title check
+    is too: two originals with the same title migrated into one folder at once can both pass
+    it. Put a semaphore here, and a lock on the destination's title, if a bulk migration ever
+    runs many at once.
     """
     stack = ExitStack()
     try:
@@ -64,5 +68,9 @@ async def migration_lock(pool: WebDatabasePool, uid: str) -> AsyncIterator[None]
         yield
     finally:
         # Closing the session releases the lock: also when the request is cancelled.
+        # A failed close must not replace the request's answer.
         with anyio.CancelScope(shield=True):
-            await run_in_threadpool(stack.close)
+            try:
+                await run_in_threadpool(stack.close)
+            except Exception as exc:
+                log.warning("[migrate] the lock of %s did not close cleanly: %s", uid, failure(exc))
