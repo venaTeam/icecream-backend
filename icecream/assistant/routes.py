@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
@@ -11,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, FastAPI
 
 from icecream.assistant.config import AssistantSettings
+from icecream.assistant.llm import ChatModel, build_client
 from icecream.assistant.runtime import AssistantRuntime, RuntimeDep
 from icecream.deps import Services, ServicesDep, require_session
 
@@ -32,7 +34,13 @@ async def status(services: ServicesDep, runtime: RuntimeDep) -> dict[str, Any]:
 def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None) -> None:
     """Build the runtime and add the routes; raises ValueError for a bad assistant configuration."""
     settings = AssistantSettings.from_env(os.environ if env is None else env)
-    runtime = AssistantRuntime(settings, asyncio.Semaphore(settings.max_concurrency))
+    # The SDK logs each request, the whole chat included, at DEBUG.
+    logging.getLogger("openai").setLevel(logging.WARNING)
+    client = build_client(settings)
+    model = ChatModel(
+        client, settings.llm_model, max_completion_tokens=settings.llm_max_completion_tokens
+    )
+    runtime = AssistantRuntime(settings, asyncio.Semaphore(settings.max_concurrency), model, client)
     app.state.assistant = runtime
     app.include_router(router)
 

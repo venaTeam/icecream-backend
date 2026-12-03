@@ -63,11 +63,30 @@ def test_requires_url_and_model() -> None:
         ("ASSISTANT_MAX_CONCURRENCY", "0", "ASSISTANT_MAX_CONCURRENCY must be at least 1"),
         ("ASSISTANT_TURN_DEADLINE_MS", "1000", "ASSISTANT_TURN_DEADLINE_MS must be at least 30000"),
         ("LLM_TIMEOUT_MS", "soon", "LLM_TIMEOUT_MS must be a number"),
+        ("LLM_TIMEOUT_MS", "0", "LLM_TIMEOUT_MS must be at least 1000"),
+        ("LLM_TIMEOUT_MS", "", "LLM_TIMEOUT_MS must be at least 1000"),
+        ("LLM_TIMEOUT_MS", "999", "LLM_TIMEOUT_MS must be at least 1000"),
+        ("ASSISTANT_MAX_TOOL_STEPS", "2.5", "ASSISTANT_MAX_TOOL_STEPS must be a whole number"),
+        ("ASSISTANT_MAX_CONCURRENCY", "1.5", "ASSISTANT_MAX_CONCURRENCY must be a whole number"),
+        ("LLM_MAX_COMPLETION_TOKENS", "10.5", "LLM_MAX_COMPLETION_TOKENS must be a whole number"),
     ],
 )
 def test_limits_are_checked(name: str, value: str, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         AssistantSettings.from_env({**ASSISTANT_ENV, name: value})
+
+
+def test_the_smallest_timeout_and_whole_numbers_in_other_spellings_pass() -> None:
+    settings = AssistantSettings.from_env(
+        {**ASSISTANT_ENV, "LLM_TIMEOUT_MS": "1000", "ASSISTANT_MAX_TOOL_STEPS": "3.0"}
+    )
+    assert (settings.llm_timeout_ms, settings.max_tool_steps) == (1000, 3)
+
+
+def test_one_bad_number_is_reported_once() -> None:
+    with pytest.raises(ValueError) as info:
+        AssistantSettings.from_env({**ASSISTANT_ENV, "ASSISTANT_MAX_TOOL_STEPS": "many"})
+    assert str(info.value).count("ASSISTANT_MAX_TOOL_STEPS") == 1
 
 
 def test_dry_run_flag() -> None:

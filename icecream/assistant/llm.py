@@ -1,0 +1,115 @@
+"""The assistant's model: any OpenAI-compatible `/chat/completions` endpoint with tool calling,
+through the official `openai` SDK.
+
+The on-prem model and Anthropic's compatibility endpoint both speak this format, so the
+assistant is pointed at either through LLM_BASE_URL.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, cast
+
+import openai
+from openai import AsyncOpenAI, omit
+
+from icecream.assistant.config import AssistantSettings
+
+USAGE_KEYS = ("prompt_tokens", "completion_tokens")
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    # The raw JSON text the model produced; parsed by the tool runner.
+    arguments: str
+
+
+@dataclass(frozen=True)
+class ModelReply:
+    content: str | None
+    tool_calls: list[ToolCall]
+    usage: dict[str, int]
+
+
+class ModelError(Exception):
+    """The model could not give a usable answer."""
+
+
+class ModelTimeoutError(ModelError):
+    """The model did not answer within the call's timeout."""
+
+
+def build_client(settings: AssistantSettings) -> AsyncOpenAI:
+    # No retries: the turn owns its deadline, and a hidden retry would run past it.
+    return AsyncOpenAI(
+        base_url=settings.llm_base_url,
+        api_key=settings.llm_api_key.get_secret_value() if settings.llm_api_key else "not-used",
+        max_retries=0,
+        timeout=settings.llm_timeout_ms / 1000,
+    )
+
+
+class ChatModel:
+    def __init__(self, client: AsyncOpenAI, model: str, *, max_completion_tokens: int) -> None:
+        self._client = client
+        self._model = model
+        self._max_completion_tokens = max_completion_tokens
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None,
+        timeout_s: float,
+    ) -> ModelReply:
+        # Raised `from None` throughout: the SDK's own text can carry the model's error body.
+        try:
+            completion = await self._client.chat.completions.create(
+                model=self._model,
+                # Plain dicts, not the SDK's param types.
+                messages=cast(Any, messages),
+                tools=cast(Any, tools) if tools is not None else omit,
+                tool_choice="auto" if tools is not None else omit,
+                max_completion_tokens=(
+                    self._max_completion_tokens if self._max_completion_tokens > 0 else omit
+                ),
+                timeout=timeout_s,
+            )
+            return _parse(completion)
+        except openai.APITimeoutError:
+            raise ModelTimeoutError(f"The model did not answer within {timeout_s:.0f}s") from None
+        except openai.APIStatusError as exc:
+            raise ModelError(f"The model answered HTTP {exc.status_code}") from None
+        except openai.OpenAIError:
+            raise ModelError("Could not reach the model") from None
+        # A 200 that isn't an answer: the SDK builds what it can from the body, or hands back text.
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            raise ModelError("The model's answer could not be read") from None
+
+
+def _arguments(value: Any) -> str:
+    """Arguments as JSON text; some servers send an object instead of a string."""
+    if isinstance(value, dict | list):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value or "{}")
+
+
+def _parse(completion: Any) -> ModelReply:
+    message = completion.choices[0].message
+    calls = [
+        ToolCall(
+            id=str(call.id),
+            name=str(call.function.name),
+            arguments=_arguments(call.function.arguments),
+        )
+        for call in message.tool_calls or []
+    ]
+    content = message.content
+    raw_usage = completion.usage
+    usage = {
+        key: value for key in USAGE_KEYS if isinstance(value := getattr(raw_usage, key, None), int)
+    }
+    return ModelReply(content if isinstance(content, str) else None, calls, usage)
