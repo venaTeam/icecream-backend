@@ -33,11 +33,12 @@ NOT_A_FOLDER_URL = (
     "That isn't a Grafana folder URL. Copy it from the folder's page; it contains /dashboards/f/."
 )
 NAME_TAKEN = "A team with this name already exists."
-# Texts to approve (neither the spec nor the mock gives them).
-VERSION_CHANGED = "Someone else saved this team. Reload to see their changes."
+# Texts that neither the spec nor the mock give (VERSION_CHANGED is the controller's).
+VERSION_CHANGED = "Someone else changed this team. Reload it to see their changes."
 OPERATOR_EMPTY = "An operator can't be empty."
 VERSION_REQUIRED = "Send the version you loaded."
 TEAM_NOT_FOUND = "Team not found."
+NO_FOLDER_ACCESS = "You don't have access to that folder in Grafana."
 INVALID = "Some fields are not valid."  # the message of every 422
 
 
@@ -83,6 +84,10 @@ class CleanTeam:
     folders: list[tuple[str, str]]  # (uid, url), the first URL of each folder
 
     @property
+    def folder_uids(self) -> list[str]:
+        return [uid for uid, _ in self.folders]
+
+    @property
     def key(self) -> str:
         """What two names are compared by (TM-3)."""
         return self.name.lower()
@@ -97,8 +102,9 @@ def _units(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
-def validate_team(body: TeamIn, *, saving: bool = False) -> CleanTeam:
-    """The window's rules in one 422 with `fields`; `saving` is an edit, which needs `version`."""
+def validate_team(body: TeamIn, grafana_url: str, *, saving: bool = False) -> CleanTeam:
+    """The window's rules in one 422 with `fields`; folder URLs must be of `grafana_url`.
+    `saving` is an edit, which needs `version`."""
     fields: dict[str, str] = {}
     name = body.name.strip()
     if not name:
@@ -109,7 +115,7 @@ def validate_team(body: TeamIn, *, saving: bool = False) -> CleanTeam:
     folders: dict[str, str] = {}
     for raw in body.folders:
         url = raw.strip()
-        uid = parse_folder_url(url)
+        uid = parse_folder_url(url, grafana_url)
         if uid is None:
             fields["folders"] = NOT_A_FOLDER_URL
         elif _units(url) > URL_MAX:
@@ -185,6 +191,13 @@ def _read(db: Database, team_id: str, *, lock: bool = False) -> TeamRecord | Non
     )
 
 
+def _written(record: TeamRecord | None) -> TeamRecord:
+    """The team just written, read back in the same transaction; without it, all is undone."""
+    if record is None:
+        raise RuntimeError("A team written in this transaction was not found")
+    return record
+
+
 def _refuse_taken_name(db: Database, team: CleanTeam, own_id: str | None) -> None:
     # The range lock is held to the end of the transaction, so a second save of the same name
     # waits here and then finds it.
@@ -231,8 +244,11 @@ def _record_change(
 class TeamStore:
     """Teams in SQL, synchronous: a route calls it through the thread pool."""
 
-    def __init__(self, pool: WebDatabasePool, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self, pool: WebDatabasePool, grafana_url: str, clock: Callable[[], float] = time.time
+    ) -> None:
         self._pool = pool
+        self._grafana_url = grafana_url
         self._clock = clock
 
     @contextmanager
@@ -252,7 +268,7 @@ class TeamStore:
             return _read(db, team_id)
 
     def create(self, body: TeamIn, actor: str) -> TeamRecord:
-        team = validate_team(body)
+        team = validate_team(body, self._grafana_url)
         now = utc_naive(self._clock())
         with self._db() as db, db.transaction():
             # Read under a range lock, so two creates of the same name never take the same id.
@@ -277,17 +293,18 @@ class TeamStore:
             )
             _write_children(db, team_id, team)
             _record_change(db, team_id, actor, now, None, team.snapshot())
-            created = _read(db, team_id)
-        assert created is not None
-        return created
+            return _written(_read(db, team_id))
 
     def update(self, team_id: str, body: TeamIn, actor: str) -> TeamRecord:
-        team = validate_team(body, saving=True)
+        team = validate_team(body, self._grafana_url, saving=True)
         now = utc_naive(self._clock())
         with self._db() as db, db.transaction():
             before = _read(db, team_id, lock=True)
             if before is None:
                 raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+            # Before the name: a stale form has to reload first, whatever else is wrong with it.
+            if before.version != body.version:
+                raise ApiError(409, "version_changed", VERSION_CHANGED)
             _refuse_taken_name(db, team, team_id)
             moved = db.query(
                 """UPDATE teams SET display_name = :name, name_key = :key, version = version + 1,
@@ -303,7 +320,7 @@ class TeamStore:
                     "version": body.version,
                 },
             )
-            if not moved:
+            if not moved:  # not reached while the row is locked; never a silent write
                 raise ApiError(409, "version_changed", VERSION_CHANGED)
             db.execute("DELETE FROM team_operators WHERE team_id = :id", {"id": team_id})
             db.execute("DELETE FROM team_folders WHERE team_id = :id", {"id": team_id})
@@ -315,9 +332,7 @@ class TeamStore:
                 [folder.url for folder in before.folders],
             )
             _record_change(db, team_id, actor, now, was, team.snapshot())
-            updated = _read(db, team_id)
-        assert updated is not None
-        return updated
+            return _written(_read(db, team_id))
 
     def v2_users(self) -> dict[str, list[str]]:
         """Each policy a team uses as a v2 operator, with the teams' names in order."""

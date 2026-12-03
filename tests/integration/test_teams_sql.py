@@ -9,7 +9,7 @@ other teams, the schema and the migrations are never touched. Run with
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any
@@ -27,7 +27,7 @@ from icecream.contract.models import TeamIn
 from icecream.errors import ApiError, DatabaseUnavailableError
 from icecream.main import create_app
 from icecream.sql import open_pool, utc_naive
-from icecream.teams import NAME_TAKEN, VERSION_CHANGED, TeamStore
+from icecream.teams import NAME_TAKEN, NO_FOLDER_ACCESS, VERSION_CHANGED, TeamStore
 from tests.conftest import (
     COMPLIANCE,
     GRAFANA,
@@ -36,13 +36,15 @@ from tests.conftest import (
     grafana_rule,
     login,
     mock_login,
+    mock_permissions,
 )
 from tests.fakes import MemorySessionStore
+from tests.test_permissions import grant
 
 pytestmark = pytest.mark.integration
 
 ID_PREFIX = "icecream-it-"
-G = "https://g.example"
+G = GRAFANA  # a folder URL must be of the Grafana in use
 NOW = 1_000_000_000.0  # 2001-09-09 01:46:40 UTC
 CHILD_TABLES = ("team_operators", "team_folders", "team_changes")
 
@@ -78,7 +80,7 @@ def clock() -> FakeClock:
 
 @pytest.fixture
 def store(pool: WebDatabasePool, clock: FakeClock) -> TeamStore:
-    return TeamStore(pool, clock)
+    return TeamStore(pool, GRAFANA, clock)
 
 
 def team(name: str = "Icecream IT Checkout Platform", **fields: Any) -> TeamIn:
@@ -453,6 +455,41 @@ def test_the_widest_values_are_stored(store: TeamStore) -> None:
     )
 
 
+def test_a_stale_version_is_told_before_a_taken_name(store: TeamStore) -> None:
+    store.create(team("Icecream IT Checkout Platform"), "alice")
+    other = store.create(team("Icecream IT Other"), "alice")
+    store.update(other.team_id, team("Icecream IT Other", version=1), "bob")
+
+    # Stale, and the name is taken too: the form has to be reloaded first.
+    with pytest.raises(ApiError) as caught:
+        store.update(other.team_id, team("Icecream IT Checkout Platform", version=1), "carol")
+
+    assert (caught.value.status, caught.value.error) == (409, "version_changed")
+
+
+def test_a_team_that_cannot_be_read_back_is_undone(
+    store: TeamStore, pool: WebDatabasePool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(icecream.teams, "_read", lambda *_args, **_kwargs: None)
+
+    with pytest.raises(DatabaseUnavailableError):
+        store.create(team("Icecream IT Unreadable", v1_operators=["x"]), "alice")
+
+    monkeypatch.undo()
+    assert [count(pool, t) for t in ("teams", "team_operators", "team_changes")] == [0, 0, 0]
+
+
+def test_a_folder_url_of_another_host_is_refused_by_the_store(
+    store: TeamStore, pool: WebDatabasePool
+) -> None:
+    for url in ("https://evil.example/folders/a", "http://grafana.test:3000/folders/a"):
+        with pytest.raises(ApiError) as caught:
+            store.create(team(folders=[f"{G}/folders/ok", url]), "alice")
+        assert (caught.value.status, list(caught.value.fields or {})) == (422, ["folders"])
+
+    assert count(pool, "teams") == 0
+
+
 def test_v2_users(store: TeamStore) -> None:
     store.create(
         team("Icecream IT Zed", v2_operators=["Appchi - kafka", "Appchi - kafka"]), "alice"
@@ -496,7 +533,7 @@ def test_a_failed_write_leaves_nothing(
 
 def test_the_database_down_is_503(sql_settings: Settings, clock: FakeClock) -> None:
     down = open_pool(replace(sql_settings, sql_database="icecream_it_does_not_exist"))
-    store = TeamStore(down, clock)
+    store = TeamStore(down, GRAFANA, clock)
     try:
         for call in (
             store.list,
@@ -515,7 +552,9 @@ def test_concurrent_creates_of_one_name_make_one_team(
 ) -> None:
     def create(_: int) -> str:
         try:
-            return TeamStore(pool, clock).create(team("Icecream IT Racing"), "alice").team_id
+            return (
+                TeamStore(pool, GRAFANA, clock).create(team("Icecream IT Racing"), "alice").team_id
+            )
         except ApiError as refusal:
             return refusal.error
 
@@ -533,7 +572,9 @@ def test_concurrent_creates_with_one_id_take_different_ones(
 
     with ThreadPoolExecutor(4) as threads:
         ids = list(
-            threads.map(lambda n: TeamStore(pool, clock).create(team(n), "alice").team_id, names)
+            threads.map(
+                lambda n: TeamStore(pool, GRAFANA, clock).create(team(n), "alice").team_id, names
+            )
         )
 
     assert sorted(ids) == [
@@ -545,12 +586,14 @@ def test_concurrent_creates_with_one_id_take_different_ones(
 
 
 def test_concurrent_saves_of_one_version_one_wins(pool: WebDatabasePool, clock: FakeClock) -> None:
-    created = TeamStore(pool, clock).create(team(), "alice")
+    created = TeamStore(pool, GRAFANA, clock).create(team(), "alice")
 
     def save(n: int) -> str:
         try:
             body = team(v1_operators=[f"op-{n}"], version=1)
-            return TeamStore(pool, clock).update(created.team_id, body, f"user-{n}").team_id
+            return (
+                TeamStore(pool, GRAFANA, clock).update(created.team_id, body, f"user-{n}").team_id
+            )
         except ApiError as refusal:
             return refusal.error
 
@@ -571,20 +614,34 @@ def test_concurrent_saves_of_one_version_one_wins(pool: WebDatabasePool, clock: 
 
 
 @pytest.fixture
-def client(
+def sign_in(
     sql_settings: Settings, mock: respx.MockRouter, pool: WebDatabasePool
-) -> Iterator[TestClient]:
+) -> Iterator[Callable[[str], TestClient]]:
+    """The app on the database; calling it signs `alice` in with the org role given."""
     # The real time: the test client judges the session cookie's expiry by it.
     now = FakeClock()
     app = create_app(sql_settings, clock=now, sessions=MemorySessionStore(sql_settings, now))
     mock.get(RULES).respond(json=[grafana_rule("r1", "Rule one")])
     mock.get(f"{GRAFANA}/api/search").respond(
-        json=[{"uid": "ckt-api", "title": "Checkout API", "type": "dash-folder"}]
+        json=[
+            {"uid": "ckt-api", "title": "Checkout API", "type": "dash-folder"},
+            {"uid": "ckt-db", "title": "Checkout DB", "type": "dash-folder"},
+            {"uid": "ckt-new", "title": "Checkout New", "type": "dash-folder"},
+        ]
     )
     with TestClient(app) as test_client:
-        mock_login(mock)
-        assert login(test_client).status_code == 200
-        yield test_client
+
+        def sign(role: str) -> TestClient:
+            mock_login(mock, role=role)
+            assert login(test_client).status_code == 200
+            return test_client
+
+        yield sign
+
+
+@pytest.fixture
+def client(sign_in: Callable[[str], TestClient]) -> TestClient:
+    return sign_in("Admin")  # an org Admin may View every folder
 
 
 def body(name: str = "Icecream IT Checkout Platform", **fields: Any) -> dict[str, Any]:
@@ -724,3 +781,73 @@ def test_policies_used_by(client: TestClient, mock: respx.MockRouter) -> None:
     assert by_name["Appchi - kafka"] == ["icecream IT alpha", "Icecream IT Zed"]
     assert by_name["Appchi - redis"] == ["icecream IT alpha"]
     assert by_name["Appchi - unused"] == []
+
+
+def test_routes_show_a_title_only_for_a_folder_the_caller_may_view(
+    sign_in: Callable[[str], TestClient], mock: respx.MockRouter, store: TeamStore
+) -> None:
+    created = store.create(team(folders=[f"{G}/folders/ckt-api", f"{G}/folders/ckt-db"]), "alice")
+    mock_permissions(mock, [grant("View", builtInRole="Viewer")], "ckt-api")
+    mock_permissions(mock, [], "ckt-db")
+    viewer = sign_in("Viewer")
+
+    read = viewer.get(f"/api/teams/{created.team_id}")
+
+    assert read.status_code == 200
+    assert {f["uid"]: f["title"] for f in read.json()["folders"]} == {
+        "ckt-api": "Checkout API",
+        "ckt-db": "ckt-db",
+    }
+
+
+def test_routes_refuse_a_new_folder_the_caller_cannot_view_and_save_nothing(
+    sign_in: Callable[[str], TestClient],
+    mock: respx.MockRouter,
+    store: TeamStore,
+    pool: WebDatabasePool,
+) -> None:
+    created = store.create(team(v1_operators=["kept"], folders=[f"{G}/folders/ckt-db"]), "alice")
+    mock_permissions(mock, [grant("View", builtInRole="Viewer")], "ckt-api")
+    mock_permissions(mock, [], "ckt-db")  # on the team already, not viewable by this caller
+    mock_permissions(mock, [], "ckt-new")
+    viewer = sign_in("Viewer")
+    path = f"/api/teams/{created.team_id}"
+
+    refused = viewer.put(
+        path, json=body(folders=[f"{G}/folders/ckt-db", f"{G}/folders/ckt-new"], version=1)
+    )
+    refused_create = viewer.post(
+        "/api/teams", json=body("Icecream IT Second", folders=[f"{G}/folders/ckt-new"])
+    )
+    saved = viewer.put(
+        path,
+        json=body(
+            v1_operators=["changed"],
+            folders=[f"{G}/folders/ckt-db", f"{G}/folders/ckt-api"],
+            version=1,
+        ),
+    )
+
+    for answer in (refused, refused_create):
+        assert answer.status_code == 422
+        assert answer.json()["fields"] == {"folders": NO_FOLDER_ACCESS}
+    assert saved.status_code == 200
+    assert saved.json()["version"] == 2  # the refused saves did not move it
+    assert {f["uid"]: f["title"] for f in saved.json()["folders"]} == {
+        "ckt-db": "ckt-db",
+        "ckt-api": "Checkout API",
+    }
+    assert count(pool, "teams") == 1
+    assert count(pool, "team_changes") == 2
+
+
+def test_routes_refuse_a_folder_url_of_another_host(
+    client: TestClient, pool: WebDatabasePool
+) -> None:
+    response = client.post(
+        "/api/teams", json=body(folders=["https://evil.example/dashboards/f/ckt-api/x"])
+    )
+
+    assert response.status_code == 422
+    assert list(response.json()["fields"]) == ["folders"]
+    assert count(pool, "teams") == 0

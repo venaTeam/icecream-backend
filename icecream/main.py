@@ -110,7 +110,7 @@ def create_app(
         settings=settings,
         pool=sql_pool,
         registry=registry,
-        teams=TeamStore(sql_pool, clock),
+        teams=TeamStore(sql_pool, settings.grafana_url, clock),
         sessions=sessions,
         compliance=compliance,
         admin=admin,

@@ -1,0 +1,269 @@
+"""A team's folders and who may see them: titles only for a caller who may View the folder, and
+no new folder the caller can't View. The store is a fake; Grafana is faked over HTTP."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from icecream.contract.models import FolderRef, TeamIn
+from icecream.teams import NO_FOLDER_ACCESS, TeamRecord
+from tests.conftest import GRAFANA, RULES, login, mock_login, mock_permissions
+from tests.test_permissions import grant
+
+SEARCH = f"{GRAFANA}/api/search"
+TITLES = {"a": "Checkout API", "b": "Checkout DB", "c": "Platform"}
+VIEWABLE = [grant("View", builtInRole="Viewer")]
+HIDDEN = [grant("Edit", teamId=99, team="other")]
+
+
+def url(uid: str) -> str:
+    return f"{GRAFANA}/dashboards/f/{uid}/x"
+
+
+def record(*uids: str, version: int = 1) -> TeamRecord:
+    folders = [FolderRef(uid=uid, title=uid, url=url(uid)) for uid in uids]
+    return TeamRecord(
+        team_id="checkout",
+        name="Checkout",
+        v1_operators=[],
+        v2_operators=[],
+        folders=folders,
+        version=version,
+        folder_uids=list(uids),
+    )
+
+
+class FakeTeams:
+    """What a route asks of the store: the team it holds, and the saves it was handed."""
+
+    def __init__(self, current: TeamRecord | None = None) -> None:
+        self.current = current
+        self.saved: list[tuple[str, TeamIn]] = []
+
+    def get(self, team_id: str) -> TeamRecord | None:
+        return self.current
+
+    def _save(self, how: str, body: TeamIn) -> TeamRecord:
+        self.saved.append((how, body))
+        uids = [u.split("/dashboards/f/")[1].split("/")[0] for u in body.folders]
+        return record(*uids, version=(body.version or 0) + 1)
+
+    def create(self, body: TeamIn, actor: str) -> TeamRecord:
+        return self._save("create", body)
+
+    def update(self, team_id: str, body: TeamIn, actor: str) -> TeamRecord:
+        return self._save("update", body)
+
+
+@pytest.fixture
+def teams(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> FakeTeams:
+    fake = FakeTeams(record("a"))
+    monkeypatch.setattr(app.state.services, "teams", fake)
+    return fake
+
+
+@pytest.fixture
+def folders(mock: respx.MockRouter) -> dict[str, respx.Route]:
+    """Grafana lists a and b by title (not c); `a` may be viewed, `b` and `c` may not."""
+    mock.get(RULES).respond(json=[])
+    mock.get(SEARCH).respond(
+        json=[{"uid": u, "title": t, "type": "dash-folder"} for u, t in list(TITLES.items())[:2]]
+    )
+    return {
+        "a": mock_permissions(mock, VIEWABLE, "a"),
+        "b": mock_permissions(mock, HIDDEN, "b"),
+        "c": mock_permissions(mock, HIDDEN, "c"),
+    }
+
+
+def body(*uids: str, version: int | None = 1) -> dict[str, Any]:
+    return {
+        "name": "Checkout",
+        "v1_operators": [],
+        "v2_operators": [],
+        "folders": [url(uid) for uid in uids],
+        "version": version,
+    }
+
+
+def titles(response: Any) -> dict[str, str]:
+    return {f["uid"]: f["title"] for f in response.json()["folders"]}
+
+
+def test_a_title_only_for_a_folder_the_caller_may_view(
+    logged_in: TestClient, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    teams.current = record("a", "b", "c")
+
+    response = logged_in.get("/api/teams/checkout")
+
+    assert response.status_code == 200
+    # `a` is viewable and listed; `b` is listed but not viewable; `c` is not listed at all.
+    assert titles(response) == {"a": "Checkout API", "b": "b", "c": "c"}
+    assert "Checkout DB" not in response.text
+    # Nothing is asked about a folder that has no title to show.
+    assert [r.call_count for r in folders.values()] == [1, 1, 0]
+
+
+def test_an_org_admin_is_never_asked(
+    client: TestClient, mock: respx.MockRouter, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    mock_login(mock, role="Admin")
+    assert login(client).status_code == 200
+    teams.current = record("a", "b", "c")
+
+    response = client.get("/api/teams/checkout")
+
+    assert titles(response) == {"a": "Checkout API", "b": "Checkout DB", "c": "c"}
+    assert [r.call_count for r in folders.values()] == [0, 0, 0]
+
+
+def test_a_failed_permission_call_shows_no_title(
+    logged_in: TestClient,
+    mock: respx.MockRouter,
+    teams: FakeTeams,
+    folders: dict[str, respx.Route],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mock.get(f"{GRAFANA}/api/access-control/folders/a").respond(500, text="sk-SECRET answer")
+    mock.get(f"{GRAFANA}/api/folders/a").respond(200, json={})
+
+    response = logged_in.get("/api/teams/checkout")
+
+    # The team itself is answered; a title is shown only on a yes.
+    assert (response.status_code, titles(response)) == (200, {"a": "a"})
+    assert "sk-SECRET" not in caplog.text
+
+
+def test_a_created_team_shows_titles_by_the_same_rule(
+    logged_in: TestClient, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    response = logged_in.post("/api/teams", json=body("a"))
+
+    assert (response.status_code, titles(response)) == (200, {"a": "Checkout API"})
+    # One check per folder for the whole request: the one that allowed it also shows its title.
+    assert folders["a"].call_count == 1
+
+
+def test_create_refuses_a_folder_the_caller_cannot_view(
+    logged_in: TestClient, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    response = logged_in.post("/api/teams", json=body("a", "b"))
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "error": "invalid_request",
+        "message": "Some fields are not valid.",
+        "fields": {"folders": NO_FOLDER_ACCESS},
+    }
+    assert teams.saved == []
+
+
+def test_a_folder_grafana_does_not_know_is_refused_the_same_way(
+    logged_in: TestClient, mock: respx.MockRouter, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    mock.get(f"{GRAFANA}/api/access-control/folders/gone").respond(404)
+
+    response = logged_in.post("/api/teams", json=body("gone"))
+
+    assert (response.status_code, response.json()["fields"]) == (422, {"folders": NO_FOLDER_ACCESS})
+    assert teams.saved == []
+
+
+def test_a_failed_permission_call_refuses_the_save(
+    logged_in: TestClient,
+    mock: respx.MockRouter,
+    teams: FakeTeams,
+    folders: dict[str, respx.Route],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    mock.get(f"{GRAFANA}/api/access-control/folders/a").respond(500, text="sk-SECRET answer")
+    mock.get(f"{GRAFANA}/api/folders/a").respond(200, json={})
+
+    created = logged_in.post("/api/teams", json=body("a"))
+    saved = logged_in.put("/api/teams/checkout", json=body("a", "a2"))
+
+    assert created.status_code == saved.status_code == 502
+    assert created.json()["error"] == "grafana_error"
+    assert teams.saved == []
+    assert "sk-SECRET" not in created.text + caplog.text
+
+
+def test_a_team_without_folders_asks_nothing(
+    logged_in: TestClient, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    assert logged_in.post("/api/teams", json=body()).status_code == 200
+    assert [r.call_count for r in folders.values()] == [0, 0, 0]
+
+
+def test_an_org_admin_may_add_any_folder(
+    client: TestClient, mock: respx.MockRouter, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    mock_login(mock, role="Admin")
+    assert login(client).status_code == 200
+
+    response = client.post("/api/teams", json=body("a", "b", "c"))
+
+    assert response.status_code == 200
+    assert [r.call_count for r in folders.values()] == [0, 0, 0]
+    assert len(teams.saved) == 1
+
+
+def test_update_asks_only_about_folders_added(
+    logged_in: TestClient, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    # The team has `b` already, which this caller can't View: it stays, and is not asked about
+    # to allow the save (once for its title, which then shows as its UID).
+    teams.current = record("b")
+
+    response = logged_in.put("/api/teams/checkout", json=body("b", "a"))
+
+    assert response.status_code == 200
+    assert titles(response) == {"b": "b", "a": "Checkout API"}
+    assert [r.call_count for r in folders.values()] == [1, 1, 0]
+    assert [how for how, _ in teams.saved] == ["update"]
+
+
+def test_update_refuses_an_added_folder_the_caller_cannot_view(
+    logged_in: TestClient, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    teams.current = record("a")
+
+    response = logged_in.put("/api/teams/checkout", json=body("a", "c"))
+
+    assert (response.status_code, response.json()["fields"]) == (422, {"folders": NO_FOLDER_ACCESS})
+    assert teams.saved == []
+    # `a` was on the team, so only `c` was asked about.
+    assert [r.call_count for r in folders.values()] == [0, 0, 1]
+
+
+def test_update_of_an_unknown_team_is_404_before_any_check(
+    logged_in: TestClient, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    teams.current = None
+
+    response = logged_in.put("/api/teams/nobody", json=body("c"))
+
+    assert (response.status_code, response.json()["error"]) == (404, "not_found")
+    assert [r.call_count for r in folders.values()] == [0, 0, 0]
+
+
+def test_a_folder_url_of_another_host_is_a_422_before_any_check(
+    logged_in: TestClient, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    response = logged_in.post(
+        "/api/teams", json={**body("a"), "folders": ["https://evil.example/dashboards/f/a/x"]}
+    )
+
+    assert response.status_code == 422
+    assert list(response.json()["fields"]) == ["folders"]
+    assert response.json()["fields"]["folders"] != NO_FOLDER_ACCESS
+    assert teams.saved == []
+    assert folders["a"].call_count == 0

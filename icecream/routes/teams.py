@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from icecream.aio import gather_limited
 from icecream.contract import errors, not_built
 from icecream.contract.models import Policy, RulesPage, State, Team, TeamIn, TeamSummary
-from icecream.deps import CallerDep, Services, ServicesDep, require_session
-from icecream.errors import COMPLIANCE_FAILED, ApiError, compliance_error
+from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
+from icecream.errors import COMPLIANCE_FAILED, ApiError, compliance_error, grafana_error
+from icecream.grafana.errors import FolderNotFoundError, failure
 from icecream.grafana.rule_cache import GrafanaUnavailable
+from icecream.permissions import FolderPermission, check_folder_permission
 from icecream.standard import OPERATOR_LABEL_PREFIX
-from icecream.teams import TEAM_NOT_FOUND
+from icecream.teams import INVALID, NO_FOLDER_ACCESS, TEAM_NOT_FOUND, TeamRecord, validate_team
 from icecream.urls import quote_component
 
 log = logging.getLogger(__name__)
@@ -33,29 +37,99 @@ async def _folder_titles(services: Services) -> Mapping[str, str]:
         return {}
 
 
+class _Views:
+    """Which folders the caller may View, each asked of Grafana at most once per request.
+
+    An org Admin is never asked (`check_folder_permission` lets them through).
+    """
+
+    def __init__(self, services: Services, caller: Caller) -> None:
+        self._services = services
+        self._caller = caller
+        self._answers: dict[str, bool] = {}
+
+    async def _ask(self, uid: str) -> bool:
+        try:
+            return await check_folder_permission(
+                self._services.admin, uid, self._caller, FolderPermission.VIEW
+            )
+        except FolderNotFoundError:
+            return False  # as one the caller can't see: no hint which UIDs exist
+
+    async def may_view(self, uids: Sequence[str]) -> dict[str, bool]:
+        """Any other failure raises: the caller decides what an unknown answer means."""
+        ask = [uid for uid in dict.fromkeys(uids) if uid not in self._answers]
+        answers = await gather_limited(partial(self._ask, uid) for uid in ask)
+        self._answers.update(zip(ask, answers, strict=True))
+        return {uid: self._answers[uid] for uid in uids}
+
+
+async def _answer(services: Services, views: _Views, record: TeamRecord) -> Team:
+    """The team, with a folder's title only for a caller who may View the folder (else its UID)."""
+    titles = await _folder_titles(services)
+    listed = [uid for uid in record.folder_uids if uid in titles]
+    try:
+        may = await views.may_view(listed)
+    except Exception as exc:
+        # Fail closed: no titles, the team itself is still answered.
+        log.warning("[teams] folder permission check failed: %s", failure(exc))
+        may = {}
+    return record.titled({uid: titles[uid] for uid in listed if may.get(uid)})
+
+
+async def _refuse_unviewable(views: _Views, uids: Sequence[str]) -> JSONResponse | None:
+    """422 under `folders` when the caller can't View one of the folders just added; the
+    Grafana error when that can't be told (nothing is saved either way)."""
+    try:
+        may = await views.may_view(uids)
+    except Exception as exc:
+        log.error("[teams] folder permission check failed: %s", failure(exc))
+        return grafana_error(exc)
+    if not all(may.values()):
+        raise ApiError(422, "invalid_request", INVALID, {"folders": NO_FOLDER_ACCESS})
+    return None
+
+
 @router.get("/api/teams", responses=errors())
 async def list_teams(services: ServicesDep) -> list[TeamSummary]:
     return await run_in_threadpool(services.teams.list)
 
 
 @router.get("/api/teams/{team_id}", responses=errors(404))
-async def get_team(team_id: str, services: ServicesDep) -> Team:
+async def get_team(team_id: str, caller: CallerDep, services: ServicesDep) -> Team:
     record = await run_in_threadpool(services.teams.get, team_id)
     if record is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
-    return record.titled(await _folder_titles(services))
+    return await _answer(services, _Views(services, caller), record)
 
 
-@router.post("/api/teams", responses=errors(409))
-async def create_team(body: TeamIn, caller: CallerDep, services: ServicesDep) -> Team:
+@router.post("/api/teams", response_model=Team, responses=errors(409))
+async def create_team(
+    body: TeamIn, caller: CallerDep, services: ServicesDep
+) -> Team | JSONResponse:
+    clean = validate_team(body, services.settings.grafana_url)
+    views = _Views(services, caller)
+    if (refusal := await _refuse_unviewable(views, clean.folder_uids)) is not None:
+        return refusal
     record = await run_in_threadpool(services.teams.create, body, caller.login)
-    return record.titled(await _folder_titles(services))
+    return await _answer(services, views, record)
 
 
-@router.put("/api/teams/{team_id}", responses=errors(404, 409))
-async def update_team(team_id: str, body: TeamIn, caller: CallerDep, services: ServicesDep) -> Team:
+@router.put("/api/teams/{team_id}", response_model=Team, responses=errors(404, 409))
+async def update_team(
+    team_id: str, body: TeamIn, caller: CallerDep, services: ServicesDep
+) -> Team | JSONResponse:
+    clean = validate_team(body, services.settings.grafana_url, saving=True)
+    current = await run_in_threadpool(services.teams.get, team_id)
+    if current is None:
+        raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+    views = _Views(services, caller)
+    # Folders the team already has are not asked about again.
+    added = [uid for uid in clean.folder_uids if uid not in current.folder_uids]
+    if (refusal := await _refuse_unviewable(views, added)) is not None:
+        return refusal
     record = await run_in_threadpool(services.teams.update, team_id, body, caller.login)
-    return record.titled(await _folder_titles(services))
+    return await _answer(services, views, record)
 
 
 @router.get("/api/teams/{team_id}/rules", responses=errors(404, 501))
@@ -83,7 +157,8 @@ async def list_policies(services: ServicesDep) -> list[Policy] | JSONResponse:
             # The status only: what compliance answered is neither logged nor passed on.
             log.warning("[policies] load failed: HTTP %s", response.status_code)
             raise ApiError(502, "compliance_error", COMPLIANCE_FAILED)
-        names = _policy_names(response.json())
+        # Compliance filters by the prefix already; the route does not rely on it.
+        names = [n for n in _policy_names(response.json()) if n.startswith(OPERATOR_LABEL_PREFIX)]
     except Exception as exc:
         return compliance_error(exc)
     used_by = await run_in_threadpool(services.teams.v2_users)

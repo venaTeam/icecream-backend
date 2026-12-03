@@ -57,10 +57,29 @@ def parse_folder_uid(value: str) -> str | None:
     return None
 
 
-def parse_folder_url(value: str) -> str | None:
-    """Folder UID from an absolute http(s) folder URL; a bare UID is no URL (TM-3)."""
-    parts = parse_absolute_url(value)
-    if parts is None or parts.scheme.lower() not in ("http", "https"):
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(parts: SplitResult) -> tuple[str, str | None, int | None]:
+    """Scheme, host and port, with the scheme's default port filled in; ValueError on a bad port."""
+    scheme = parts.scheme.lower()
+    return scheme, parts.hostname, parts.port or _DEFAULT_PORTS.get(scheme)
+
+
+def parse_folder_url(value: str, grafana_url: str) -> str | None:
+    """Folder UID from a folder URL of this Grafana (TM-3): the same scheme, host and port as
+    `grafana_url`, below its path, with `/dashboards/f/<uid>` or `/folders/<uid>`. A bare UID,
+    another host and a path outside `grafana_url`'s are refused: the URL is stored and shown."""
+    parts, root = parse_absolute_url(value), parse_absolute_url(grafana_url)
+    if parts is None or root is None:
+        return None
+    try:
+        if _origin(parts) != _origin(root):
+            return None
+    except ValueError:
+        return None
+    prefix = root.path.rstrip("/")
+    if parts.path != prefix and not parts.path.startswith(f"{prefix}/"):
         return None
     return parse_folder_uid(value)
 

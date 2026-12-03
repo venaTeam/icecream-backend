@@ -14,18 +14,21 @@ from icecream.contract.models import TeamIn
 from icecream.errors import ApiError
 from icecream.teams import (
     NAME_REQUIRED,
+    NO_FOLDER_ACCESS,
     NOT_A_FOLDER_URL,
     OPERATOR_EMPTY,
+    VERSION_CHANGED,
     VERSION_REQUIRED,
+    CleanTeam,
     new_team_id,
     too_long,
     validate_team,
 )
 from icecream.urls import parse_folder_url
-from tests.conftest import COMPLIANCE
+from tests.conftest import COMPLIANCE, GRAFANA
 
 POLICIES = f"{COMPLIANCE}/api/v1/notification-policies"
-G = "https://g.example"
+G = GRAFANA  # a folder URL is of the Grafana the service is set to
 
 
 def team(**fields: Any) -> TeamIn:
@@ -34,9 +37,13 @@ def team(**fields: Any) -> TeamIn:
     )
 
 
+def validated(body: TeamIn, *, saving: bool = False) -> CleanTeam:
+    return validate_team(body, GRAFANA, saving=saving)
+
+
 def refused(body: TeamIn, *, saving: bool = False) -> dict[str, str]:
     with pytest.raises(ApiError) as caught:
-        validate_team(body, saving=saving)
+        validate_team(body, GRAFANA, saving=saving)
     assert (caught.value.status, caught.value.error) == (422, "invalid_request")
     assert caught.value.fields is not None
     return caught.value.fields
@@ -47,7 +54,7 @@ def refused(body: TeamIn, *, saving: bool = False) -> dict[str, str]:
     [
         (f"{G}/dashboards/f/ckt-api/checkout-api", "ckt-api"),
         (f"{G}/folders/ckt-db", "ckt-db"),
-        (f"{G}/grafana/dashboards/f/ckt-api?orgId=1", "ckt-api"),  # a sub-path, a query
+        (f"{G}/dashboards/f/ckt-api?orgId=1", "ckt-api"),  # a query
         (f"{G}/dashboards/f/ckt-api/", "ckt-api"),
         ("ckt-api", None),  # a bare UID is no URL (TM-3)
         (f"{G}/d/x", None),
@@ -59,7 +66,56 @@ def refused(body: TeamIn, *, saving: bool = False) -> dict[str, str]:
     ],
 )
 def test_parse_folder_url(value: str, uid: str | None) -> None:
-    assert parse_folder_url(value) == uid
+    assert parse_folder_url(value, GRAFANA) == uid
+
+
+@pytest.mark.parametrize(
+    ("value", "grafana_url", "uid"),
+    [
+        # Another host: a link a person would click, stored and shown by the team window.
+        ("https://evil.example/dashboards/f/ckt-api/x", "https://grafana.example", None),
+        ("https://grafana.example.evil.example/folders/a", "https://grafana.example", None),
+        ("https://grafana.example@evil.example/folders/a", "https://grafana.example", None),
+        (
+            "https://evil.example/folders/a?next=https://grafana.example",
+            "https://grafana.example",
+            None,
+        ),
+        # The same host on another port, or with the other scheme.
+        ("https://grafana.example:8443/folders/a", "https://grafana.example", None),
+        ("http://grafana.example:3000/folders/a", "http://grafana.example", None),
+        ("http://grafana.example/folders/a", "https://grafana.example", None),
+        ("https://grafana.example/folders/a", "http://grafana.example", None),
+        ("https://grafana.example:abc/folders/a", "https://grafana.example", None),
+        # The same origin: case, a default port written out, a port that is the root's own.
+        ("HTTPS://Grafana.Example/folders/a", "https://grafana.example", "a"),
+        ("https://grafana.example:443/folders/a", "https://grafana.example", "a"),
+        ("https://grafana.example/folders/a", "https://grafana.example:443", "a"),
+        ("http://grafana.example:3000/folders/a", "http://grafana.example:3000/", "a"),
+        # A GRAFANA_URL with a sub-path: the URL must be below it, at a segment boundary.
+        ("https://g.example/grafana/dashboards/f/a/x", "https://g.example/grafana", "a"),
+        ("https://g.example/grafana/folders/a", "https://g.example/grafana/", "a"),
+        ("https://g.example/dashboards/f/a/x", "https://g.example/grafana", None),
+        ("https://g.example/grafana-other/folders/a", "https://g.example/grafana", None),
+        ("https://g.example/other/grafana/folders/a", "https://g.example/grafana", None),
+        ("https://g.example/grafana", "https://g.example/grafana", None),
+    ],
+)
+def test_parse_folder_url_is_of_the_grafana_in_use(
+    value: str, grafana_url: str, uid: str | None
+) -> None:
+    assert parse_folder_url(value, grafana_url) == uid
+
+
+def test_a_folder_url_of_another_host_is_refused_with_the_folder_text() -> None:
+    fields = refused(team(folders=[f"{G}/folders/ok", "https://evil.example/folders/ok"]))
+
+    assert fields == {"folders": NOT_A_FOLDER_URL}
+
+
+def test_the_texts_of_the_conflicts_and_refusals() -> None:
+    assert VERSION_CHANGED == "Someone else changed this team. Reload it to see their changes."
+    assert NO_FOLDER_ACCESS == "You don't have access to that folder in Grafana."
 
 
 def test_new_team_id() -> None:
@@ -93,7 +149,7 @@ def test_new_team_id_clashes_by_exact_text() -> None:
 
 
 def test_a_valid_team_is_kept_as_sent() -> None:
-    clean = validate_team(
+    clean = validated(
         team(
             name="  Checkout Platform ",
             v1_operators=["Kafka-A", "kafka-a", "Kafka-A", " spaced "],
@@ -110,7 +166,7 @@ def test_a_valid_team_is_kept_as_sent() -> None:
 
 
 def test_only_the_name_is_required() -> None:
-    clean = validate_team(team())
+    clean = validated(team())
 
     assert (clean.v1_operators, clean.v2_operators, clean.folders) == ([], [], [])
 
@@ -127,7 +183,7 @@ def test_bad_folder_url() -> None:
 
 
 def test_second_url_of_a_folder_is_dropped_the_first_kept() -> None:
-    clean = validate_team(
+    clean = validated(
         team(folders=[f"{G}/folders/ckt-api", f"{G}/dashboards/f/ckt-api/checkout-api"])
     )
 
@@ -135,7 +191,7 @@ def test_second_url_of_a_folder_is_dropped_the_first_kept() -> None:
 
 
 def test_folder_uids_are_compared_exactly() -> None:
-    clean = validate_team(team(folders=[f"{G}/folders/Abc", f"{G}/folders/abc"]))
+    clean = validated(team(folders=[f"{G}/folders/Abc", f"{G}/folders/abc"]))
 
     assert [uid for uid, _ in clean.folders] == ["Abc", "abc"]
 
@@ -163,8 +219,8 @@ def test_all_problems_in_one_answer() -> None:
 
 def test_an_edit_needs_the_version_a_create_does_not() -> None:
     assert refused(team(), saving=True) == {"version": VERSION_REQUIRED}
-    validate_team(team())
-    validate_team(team(version=3), saving=True)
+    validated(team())
+    validated(team(version=3), saving=True)
 
 
 @pytest.mark.parametrize(
@@ -184,13 +240,13 @@ def test_a_value_wider_than_its_column_is_refused(
 
 def test_width_counts_utf16_units_as_sql_server_does() -> None:
     # 100 emoji are 200 units and fit; 101 do not.
-    assert validate_team(team(name="\U0001f600" * 100)).name == "\U0001f600" * 100
+    assert validated(team(name="\U0001f600" * 100)).name == "\U0001f600" * 100
     assert refused(team(name="\U0001f600" * 101)) == {"name": too_long(200)}
     assert refused(team(v1_operators=["\U0001f600" * 129])) == {"v1_operators": too_long(256)}
 
 
 def test_the_widest_values_pass() -> None:
-    clean = validate_team(team(name="n" * 200, v1_operators=["o" * 256]))
+    clean = validated(team(name="n" * 200, v1_operators=["o" * 256]))
 
     assert (len(clean.name), len(clean.v1_operators[0])) == (200, 256)
 
@@ -315,3 +371,14 @@ def test_policies_when_compliance_is_down(logged_in: TestClient, mock: respx.Moc
 
     assert response.status_code == 502
     assert SECRET not in response.text
+
+
+def test_policies_without_the_prefix_are_dropped(
+    logged_in: TestClient, mock: respx.MockRouter, used_by: dict[str, list[str]]
+) -> None:
+    # Compliance filters by the prefix, but the route does not rely on it.
+    mock.get(POLICIES).respond(
+        json={"policies": ["Other - x", "Appchi - kafka", "appchi - lower", "Appchi -no-space"]}
+    )
+
+    assert [p["name"] for p in logged_in.get("/api/policies").json()] == ["Appchi - kafka"]
