@@ -150,6 +150,8 @@ def settings() -> Settings:
         grafana_url=GRAFANA,
         compliance_service_url=COMPLIANCE,
         session_secret="test-secret-0123456789",
+        # TestClient talks http, where a Secure cookie is never sent back.
+        session_cookie_secure="auto",
         grafana_admin_token=ADMIN_TOKEN,
         migration_status_token=STATUS_TOKEN,
     )

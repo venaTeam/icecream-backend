@@ -16,6 +16,7 @@ def client_for(cors_origin: str) -> TestClient:
     settings = Settings(
         grafana_url=GRAFANA,
         grafana_admin_token="t",
+        session_cookie_secure="auto",
         cors_origins=parse_origins(cors_origin),
     )
     return TestClient(memory_app(settings))

@@ -233,8 +233,8 @@ class TestLoadFolderClassified:
         response = logged_in.post("/api/rules/load-folder-classified", json={"folder_url": "f1"})
         assert response.status_code == 502
         assert response.json() == {
-            "error": "request_failed",
-            "message": "Failed to load standard schema: 500",
+            "error": "compliance_error",
+            "message": "The compliance service failed.",
         }
 
 
@@ -573,11 +573,14 @@ class TestAdminVariants:
     def test_a_grafana_sub_path(self, mock: respx.MockRouter) -> None:
         grafana = f"{GRAFANA}/grafana"
         settings = Settings(
-            grafana_url=grafana, compliance_service_url=COMPLIANCE, grafana_admin_token=ADMIN_TOKEN
+            grafana_url=grafana,
+            compliance_service_url=COMPLIANCE,
+            grafana_admin_token=ADMIN_TOKEN,
+            session_cookie_secure="auto",
         )
         mock.get(f"{grafana}/api/user").respond(json={"id": 1, "login": USERNAME, "orgId": 1})
         mock.get(f"{grafana}/api/user/teams").respond(json=[{"id": 7, "name": "ops"}])
-        mock.get(f"{grafana}/api/user/orgs").respond(json=[{"orgId": 1, "builtInRole": "Viewer"}])
+        mock.get(f"{grafana}/api/user/orgs").respond(json=[{"orgId": 1, "role": "Viewer"}])
         mock.get(f"{grafana}/api/org").respond(json={"id": 1})
         mock.get(f"{grafana}/api/v1/provisioning/alert-rules/o1").respond(
             json=grafana_rule("o1", "X")

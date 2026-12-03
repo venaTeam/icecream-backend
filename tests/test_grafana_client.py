@@ -132,7 +132,9 @@ class TestSignIn:
         caplog.set_level(logging.DEBUG)
         mock_login(mock)
         mock.get(f"{GRAFANA}/api/user/teams").respond(500, text=SECRET_BODY)
-        assert login(client).status_code == 200
+        response = login(client)
+        assert response.status_code == 502
+        assert SECRET_BODY not in response.text
         assert "/api/user/teams" in caplog.text
         assert SECRET_BODY not in caplog.text
 
@@ -146,7 +148,8 @@ class TestAdminToken:
             Settings.from_env({"GRAFANA_ADMIN_USERNAME": "admin", "GRAFANA_ADMIN_PASSWORD": "pw"})
         with pytest.raises(ValueError, match="GRAFANA_ADMIN_TOKEN"):
             create_app(Settings())
-        assert Settings.from_env({"GRAFANA_ADMIN_TOKEN": "glsa_x"}).grafana_admin_token == "glsa_x"
+        settings = Settings.from_env({"GRAFANA_ADMIN_TOKEN": "glsa_x", "SESSION_SECRET": "s" * 16})
+        assert settings.grafana_admin_token == "glsa_x"
 
     def test_the_admin_client_takes_a_token_only(self) -> None:
         http = httpx.AsyncClient()

@@ -111,6 +111,9 @@ class SessionRechecker:
             self._retry_at[sid] = self._clock() + RECHECK_RETRY_SECONDS
             return True
 
+        # Another user now holds the login (deleted and re-created): not the one who signed in.
+        if user is not None and data.user_id is not None and user.user_id != data.user_id:
+            user = None
         if user is None:
             log.info("[recheck] %s is gone from Grafana; ending the session", data.login)
             await session.destroy()
@@ -131,7 +134,8 @@ class SessionRechecker:
             del self._retry_at[sid]
 
     async def _verify(self, login: str) -> VerifiedUser | None:
-        """The user's current role and teams, or None when Grafana no longer has them."""
+        """The user's current role and teams, or None when Grafana no longer has them
+        or they are no longer in the service account's org."""
         try:
             user = await self._admin.lookup_user(login)
         except GrafanaForbiddenError:
@@ -145,7 +149,10 @@ class SessionRechecker:
             self._admin.get_user_teams(user_id),
             self._admin.current_org_id(),
         )
-        return VerifiedUser(user_id, role_in_org(orgs, admin_org), team_refs(teams))
+        role = role_in_org(orgs, admin_org)
+        if role is None:
+            return None
+        return VerifiedUser(user_id, role, team_refs(teams))
 
     async def _verify_in_org(self, login: str) -> VerifiedUser | None:
         member = await self._admin.find_org_user(login)
@@ -153,8 +160,7 @@ class SessionRechecker:
         if member is None or member.get("isDisabled"):
             return None
         role = member.get("role")
-        return VerifiedUser(
-            member.get("userId"),
-            role if isinstance(role, str) else None,
-            await self._teams.teams_of(login),
-        )
+        # No role in the org reads as gone, as on the server-admin path.
+        if not isinstance(role, str):
+            return None
+        return VerifiedUser(member.get("userId"), role, await self._teams.teams_of(login))

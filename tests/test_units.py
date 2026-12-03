@@ -9,7 +9,7 @@ from icecream.standard import classify_rule_against_schema
 from icecream.urls import parse_folder_uid, parse_rule_uid, rule_view_url
 from tests.conftest import COMPLIANT_ANNOTATIONS, COMPLIANT_LABELS, SCHEMA
 
-ADMIN_ENV = {"GRAFANA_ADMIN_TOKEN": "glsa_x"}
+ADMIN_ENV = {"GRAFANA_ADMIN_TOKEN": "glsa_x", "SESSION_SECRET": "test-secret-0123456789"}
 
 
 @pytest.mark.parametrize(
@@ -62,7 +62,7 @@ class TestSettings:
             300,
             24,
         )
-        assert settings.session_cookie_secure == "auto"
+        assert settings.session_cookie_secure == "true"
         assert settings.cors_origins == ("http://localhost:5173",)
         assert settings.migration_status_token is None
 
@@ -83,6 +83,12 @@ class TestSettings:
         message = str(info.value)
         for name in ("SESSION_COOKIE_SECURE", "SESSION_MAX_TTL_DAYS", "SESSION_SECRET"):
             assert name in message
+
+    def test_session_secret_is_required(self) -> None:
+        with pytest.raises(ValueError, match="SESSION_SECRET must be set"):
+            Settings.from_env({"GRAFANA_ADMIN_TOKEN": "glsa_x"})
+        with pytest.raises(ValueError, match="SESSION_SECRET must not be the example default"):
+            Settings.from_env({**ADMIN_ENV, "SESSION_SECRET": "change-me-in-production"})
 
 
 class TestClassification:

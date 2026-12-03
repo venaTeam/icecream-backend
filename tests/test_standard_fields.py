@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from icecream.compliance.client import ComplianceClient
 from icecream.contract.models import StandardField
+from icecream.errors import COMPLIANCE_FAILED, ApiError
 from icecream.standard import (
     FieldState,
     StandardSchemaCache,
@@ -362,8 +363,9 @@ def test_first_load_failing_is_an_error(
 ) -> None:
     async def scenario(cache: StandardSchemaCache) -> None:
         source.fail(500)
-        with pytest.raises(RuntimeError, match="Failed to load standard schema: 500"):
+        with pytest.raises(ApiError) as caught:
             await cache.get()
+        assert (caught.value.status, caught.value.error) == (502, "compliance_error")
 
     run_with_cache(scenario)
 
@@ -388,9 +390,8 @@ def test_get_standard_route_when_compliance_fails(
         response = logged_in.get("/api/standard")
     assert response.status_code == 502
     assert set(response.json()) == {"error", "message"}
-    assert response.json()["error"] == "compliance_error"
-    assert "Failed to load standard schema" not in caplog.text  # the log names the type only
-    assert "RuntimeError" in caplog.text
+    assert response.json() == {"error": "compliance_error", "message": COMPLIANCE_FAILED}
+    assert "HTTP 500" in caplog.text  # the log names the status only
 
 
 def test_get_standard_route_needs_a_session(client: TestClient) -> None:
