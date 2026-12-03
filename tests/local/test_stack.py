@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from alerts_bi_shared import logging_setup
 from alerts_bi_shared.config.sql import SqlConfig
 from alerts_bi_shared.db.connection import encryption_connect_args
 from dotenv import dotenv_values
@@ -34,6 +35,13 @@ import stack
 from env_file import update_env_file
 from icecream.config import Settings
 from icecream.main import create_app
+
+
+@pytest.fixture(autouse=True)
+def _keep_test_logging(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`stack.main` sets the process's log level to error; undo it so later tests still see logs."""
+    monkeypatch.setattr(logging_setup, "_settings", logging_setup._settings)
+
 
 REPO = Path(stack.__file__).resolve().parents[1]
 GRAFANA = "http://grafana.test"
