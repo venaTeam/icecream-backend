@@ -161,8 +161,9 @@ def test_create_then_get(store: TeamStore, pool: WebDatabasePool) -> None:
     assert created.v2_operators == ["Appchi - kafka"]
     assert created.folder_uids == ["ckt-api", "ckt-db"]
     assert [(f.uid, f.title, f.url) for f in created.folders] == [
-        ("ckt-api", "ckt-api", f"{G}/dashboards/f/ckt-api/checkout-api"),
-        ("ckt-db", "ckt-db", f"{G}/folders/ckt-db"),
+        # What the person typed is not kept: the URL is built from the UID.
+        ("ckt-api", "ckt-api", f"{G}/dashboards/f/ckt-api/"),
+        ("ckt-db", "ckt-db", f"{G}/dashboards/f/ckt-db/"),
     ]
     (row,) = rows(pool, "SELECT * FROM teams WHERE team_id = :t", t=created.team_id)
     assert row["name_key"] == "icecream it checkout platform"
@@ -382,7 +383,7 @@ def test_change_recorded(store: TeamStore, pool: WebDatabasePool, clock: FakeClo
         "name": "Icecream IT Checkout Platform",
         "v1_operators": ["kafka-a"],
         "v2_operators": ["Appchi - kafka"],
-        "folders": [f"{G}/folders/a"],
+        "folders": [f"{G}/dashboards/f/a/"],
     }
     assert (second["changed_by"], second["changed_at"]) == ("bob", utc_naive(NOW + 60))
     assert second["before_"] == first["after"]
@@ -390,7 +391,7 @@ def test_change_recorded(store: TeamStore, pool: WebDatabasePool, clock: FakeClo
         "name": "Icecream IT Checkout Renamed",
         "v1_operators": ["kafka-a", "kafka-b"],
         "v2_operators": [],
-        "folders": [f"{G}/folders/a", f"{G}/dashboards/f/b/b"],
+        "folders": [f"{G}/dashboards/f/a/", f"{G}/dashboards/f/b/"],
     }
 
 
@@ -418,8 +419,24 @@ def test_folder_both_url_forms_one_folder(store: TeamStore, pool: WebDatabasePoo
     )
 
     assert created.folder_uids == ["ckt-api"]
-    assert [f.url for f in created.folders] == [f"{G}/dashboards/f/ckt-api/checkout-api"]
+    assert [f.url for f in created.folders] == [f"{G}/dashboards/f/ckt-api/"]
+    (row,) = rows(pool, "SELECT url FROM team_folders WHERE team_id = :t", t=created.team_id)
+    assert row["url"] == f"{G}/dashboards/f/ckt-api/"
     assert count(pool, "team_folders") == 1
+
+
+def test_a_stored_url_is_never_answered(store: TeamStore, pool: WebDatabasePool) -> None:
+    created = store.create(team(folders=[f"{G}/folders/ckt-api"]), "alice")
+    with pool.connect() as db, db.transaction():  # a row some other writer left
+        db.execute(
+            "UPDATE team_folders SET url = :url WHERE team_id = :t",
+            {"url": "https://evil.example/phish", "t": created.team_id},
+        )
+
+    read = store.get(created.team_id)
+
+    assert read is not None
+    assert [f.url for f in read.folders] == [f"{G}/dashboards/f/ckt-api/"]
 
 
 def test_folders_replaced_in_the_order_given(store: TeamStore) -> None:
@@ -443,15 +460,16 @@ def test_a_folder_is_not_unique_across_teams(store: TeamStore) -> None:
 def test_the_widest_values_are_stored(store: TeamStore) -> None:
     name = "Icecream IT " + "n" * 188
     operator = "o" * 256
-    url = f"{G}/folders/a?"
-    url += "q" * (1024 - len(url))
+    uid = "u" * 40
 
-    created = store.create(team(name, v1_operators=[operator], folders=[url]), "x" * 256)
+    created = store.create(
+        team(name, v1_operators=[operator], folders=[f"{G}/folders/{uid}"]), "x" * 256
+    )
 
-    assert (len(created.name), created.v1_operators, created.folders[0].url) == (
+    assert (len(created.name), created.v1_operators, created.folder_uids) == (
         200,
         [operator],
-        url,
+        [uid],
     )
 
 
@@ -482,7 +500,14 @@ def test_a_team_that_cannot_be_read_back_is_undone(
 def test_a_folder_url_of_another_host_is_refused_by_the_store(
     store: TeamStore, pool: WebDatabasePool
 ) -> None:
-    for url in ("https://evil.example/folders/a", "http://grafana.test:3000/folders/a"):
+    for url in (
+        "https://evil.example/folders/a",
+        "http://grafana.test:3000/folders/a",
+        # urlsplit reads the host grafana.test; a browser opens evil.example
+        "http://evil.example\\@grafana.test/folders/a",
+        "http://u@grafana.test/folders/a",
+        "http://grafana.test/folders/../folders/a",
+    ):
         with pytest.raises(ApiError) as caught:
             store.create(team(folders=[f"{G}/folders/ok", url]), "alice")
         assert (caught.value.status, list(caught.value.fields or {})) == (422, ["folders"])
@@ -669,9 +694,9 @@ def test_routes_create_get_update(client: TestClient, pool: WebDatabasePool) -> 
             {
                 "uid": "ckt-api",
                 "title": "Checkout API",
-                "url": f"{G}/dashboards/f/ckt-api/checkout-api",
+                "url": f"{G}/dashboards/f/ckt-api/",
             },
-            {"uid": "unlisted", "title": "unlisted", "url": f"{G}/folders/unlisted"},
+            {"uid": "unlisted", "title": "unlisted", "url": f"{G}/dashboards/f/unlisted/"},
         ],
         "version": 1,
     }
@@ -841,13 +866,19 @@ def test_routes_refuse_a_new_folder_the_caller_cannot_view_and_save_nothing(
     assert count(pool, "team_changes") == 2
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example/dashboards/f/ckt-api/x",
+        # urlsplit reads the host grafana.test; a browser opens evil.example
+        "http://evil.example\\@grafana.test/folders/ckt-api",
+    ],
+)
 def test_routes_refuse_a_folder_url_of_another_host(
-    client: TestClient, pool: WebDatabasePool
+    client: TestClient, pool: WebDatabasePool, url: str
 ) -> None:
-    response = client.post(
-        "/api/teams", json=body(folders=["https://evil.example/dashboards/f/ckt-api/x"])
-    )
+    created = client.post("/api/teams", json=body(folders=[url]))
 
-    assert response.status_code == 422
-    assert list(response.json()["fields"]) == ["folders"]
+    assert created.status_code == 422
+    assert list(created.json()["fields"]) == ["folders"]
     assert count(pool, "teams") == 0

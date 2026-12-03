@@ -6,13 +6,15 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import httpx
 import pytest
 import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from icecream.contract.models import FolderRef, TeamIn
-from icecream.teams import NO_FOLDER_ACCESS, TeamRecord
+from icecream.grafana.client import GRAFANA_UNREACHABLE
+from icecream.teams import NO_FOLDER_ACCESS, VERSION_CHANGED, TeamRecord
 from tests.conftest import GRAFANA, RULES, login, mock_login, mock_permissions
 from tests.test_permissions import grant
 
@@ -176,24 +178,142 @@ def test_a_folder_grafana_does_not_know_is_refused_the_same_way(
     assert teams.saved == []
 
 
-def test_a_failed_permission_call_refuses_the_save(
+PERMISSIONS = f"{GRAFANA}/api/access-control/folders/c"
+
+
+@pytest.fixture
+def new_folder(mock: respx.MockRouter) -> respx.Route:
+    """`c` as Grafana answers it when its permissions can't be read (set per test); it exists."""
+    mock.get(f"{GRAFANA}/api/folders/c").respond(200, json={})
+    return mock.get(PERMISSIONS)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_grafana_saying_no_is_the_no_access_text(
     logged_in: TestClient,
-    mock: respx.MockRouter,
+    teams: FakeTeams,
+    folders: dict[str, respx.Route],
+    new_folder: respx.Route,
+    status: int,
+) -> None:
+    new_folder.respond(status, text="sk-SECRET answer")
+
+    created = logged_in.post("/api/teams", json=body("c"))
+    saved = logged_in.put("/api/teams/checkout", json=body("a", "c"))
+
+    for answer in (created, saved):
+        assert answer.status_code == 422
+        assert answer.json() == {
+            "error": "invalid_request",
+            "message": "Some fields are not valid.",
+            "fields": {"folders": NO_FOLDER_ACCESS},
+        }
+    assert teams.saved == []
+
+
+@pytest.mark.parametrize("status", [400, 429, 500, 502, 503])
+def test_grafana_failing_refuses_the_save_as_502_with_a_fixed_text(
+    logged_in: TestClient,
+    teams: FakeTeams,
+    folders: dict[str, respx.Route],
+    new_folder: respx.Route,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    new_folder.respond(status, text="sk-SECRET answer")
+
+    created = logged_in.post("/api/teams", json=body("c"))
+    saved = logged_in.put("/api/teams/checkout", json=body("a", "c"))
+
+    for answer in (created, saved):
+        assert (answer.status_code, answer.json()) == (
+            502,
+            {"error": "grafana_error", "message": GRAFANA_UNREACHABLE},
+        )
+    assert teams.saved == []
+    assert "sk-SECRET" not in created.text + saved.text + caplog.text
+
+
+def test_grafana_unreachable_refuses_the_save_as_502(
+    logged_in: TestClient,
+    teams: FakeTeams,
+    folders: dict[str, respx.Route],
+    new_folder: respx.Route,
+) -> None:
+    new_folder.mock(side_effect=httpx.ConnectError("sk-SECRET connection refused"))
+
+    response = logged_in.post("/api/teams", json=body("c"))
+
+    assert (response.status_code, response.json()) == (
+        502,
+        {"error": "grafana_error", "message": GRAFANA_UNREACHABLE},
+    )
+    assert teams.saved == []
+
+
+def test_the_service_account_being_rejected_is_its_own_502(
+    logged_in: TestClient,
+    teams: FakeTeams,
+    folders: dict[str, respx.Route],
+    new_folder: respx.Route,
+) -> None:
+    new_folder.respond(401)
+
+    response = logged_in.post("/api/teams", json=body("c"))
+
+    assert (response.status_code, response.json()["error"]) == (502, "grafana_admin_error")
+    assert teams.saved == []
+
+
+def test_a_403_shows_no_title_and_is_not_a_failure(
+    logged_in: TestClient,
     teams: FakeTeams,
     folders: dict[str, respx.Route],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.DEBUG)
-    mock.get(f"{GRAFANA}/api/access-control/folders/a").respond(500, text="sk-SECRET answer")
-    mock.get(f"{GRAFANA}/api/folders/a").respond(200, json={})
+    folders["a"].respond(403)
+    teams.current = record("a")
 
-    created = logged_in.post("/api/teams", json=body("a"))
-    saved = logged_in.put("/api/teams/checkout", json=body("a", "a2"))
+    response = logged_in.get("/api/teams/checkout")
 
-    assert created.status_code == saved.status_code == 502
-    assert created.json()["error"] == "grafana_error"
+    assert (response.status_code, titles(response)) == (200, {"a": "a"})
+    assert "failed" not in caplog.text
+
+
+def test_update_with_another_version_is_409_before_any_permission_call(
+    logged_in: TestClient, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    # The folders to check are the ones added to the team as it is now (v1): a form from
+    # another version has no such list.
+    teams.current = record("a", version=1)
+
+    for version in (0, 2):
+        response = logged_in.put("/api/teams/checkout", json=body("a", "c", version=version))
+
+        assert response.status_code == 409
+        assert response.json() == {"error": "version_changed", "message": VERSION_CHANGED}
+
     assert teams.saved == []
-    assert "sk-SECRET" not in created.text + caplog.text
+    assert [r.call_count for r in folders.values()] == [0, 0, 0]
+
+
+def test_update_at_the_current_version_checks_the_added_folders_and_saves(
+    logged_in: TestClient, teams: FakeTeams, folders: dict[str, respx.Route]
+) -> None:
+    teams.current = record("a", version=1)
+
+    response = logged_in.put("/api/teams/checkout", json=body("a", "b", version=1))
+
+    # `b` is added and not viewable: asked about, refused, nothing saved.
+    assert response.status_code == 422
+    assert [r.call_count for r in folders.values()] == [0, 1, 0]
+    assert teams.saved == []
+
+    response = logged_in.put("/api/teams/checkout", json=body("a", version=1))
+
+    assert response.status_code == 200
+    assert [how for how, _ in teams.saved] == ["update"]
 
 
 def test_a_team_without_folders_asks_nothing(

@@ -16,12 +16,31 @@ from icecream.aio import gather_limited
 from icecream.contract import errors, not_built
 from icecream.contract.models import Policy, RulesPage, State, Team, TeamIn, TeamSummary
 from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
-from icecream.errors import COMPLIANCE_FAILED, ApiError, compliance_error, grafana_error
-from icecream.grafana.errors import FolderNotFoundError, failure
+from icecream.errors import (
+    COMPLIANCE_FAILED,
+    ApiError,
+    compliance_error,
+    error_response,
+    grafana_error,
+)
+from icecream.grafana.client import GRAFANA_UNREACHABLE
+from icecream.grafana.errors import (
+    FolderNotFoundError,
+    GrafanaAdminAuthError,
+    GrafanaAPIError,
+    failure,
+)
 from icecream.grafana.rule_cache import GrafanaUnavailable
 from icecream.permissions import FolderPermission, check_folder_permission
 from icecream.standard import OPERATOR_LABEL_PREFIX
-from icecream.teams import INVALID, NO_FOLDER_ACCESS, TEAM_NOT_FOUND, TeamRecord, validate_team
+from icecream.teams import (
+    INVALID,
+    NO_FOLDER_ACCESS,
+    TEAM_NOT_FOUND,
+    VERSION_CHANGED,
+    TeamRecord,
+    validate_team,
+)
 from icecream.urls import quote_component
 
 log = logging.getLogger(__name__)
@@ -55,6 +74,14 @@ class _Views:
             )
         except FolderNotFoundError:
             return False  # as one the caller can't see: no hint which UIDs exist
+        except GrafanaAdminAuthError as exc:
+            if exc.status_code == 403:  # the service account is not let in either
+                return False
+            raise
+        except GrafanaAPIError as exc:
+            if exc.status_code in (403, 404):
+                return False
+            raise
 
     async def may_view(self, uids: Sequence[str]) -> dict[str, bool]:
         """Any other failure raises: the caller decides what an unknown answer means."""
@@ -78,13 +105,16 @@ async def _answer(services: Services, views: _Views, record: TeamRecord) -> Team
 
 
 async def _refuse_unviewable(views: _Views, uids: Sequence[str]) -> JSONResponse | None:
-    """422 under `folders` when the caller can't View one of the folders just added; the
-    Grafana error when that can't be told (nothing is saved either way)."""
+    """422 under `folders` when the caller can't View one of the folders just added (Grafana
+    says no, 403 or 404, counts); when it can't be told, 502 and nothing is saved."""
     try:
         may = await views.may_view(uids)
     except Exception as exc:
         log.error("[teams] folder permission check failed: %s", failure(exc))
-        return grafana_error(exc)
+        if isinstance(exc, GrafanaAdminAuthError):  # 401: the service account is misconfigured
+            return grafana_error(exc)
+        # Unreachable, 5xx or any other answer: never Grafana's own status or text.
+        return error_response(502, "grafana_error", GRAFANA_UNREACHABLE)
     if not all(may.values()):
         raise ApiError(422, "invalid_request", INVALID, {"folders": NO_FOLDER_ACCESS})
     return None
@@ -123,6 +153,10 @@ async def update_team(
     current = await run_in_threadpool(services.teams.get, team_id)
     if current is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+    # The write checks this version under a lock, so the folders checked below are the ones
+    # compared with what is written.
+    if body.version != current.version:
+        raise ApiError(409, "version_changed", VERSION_CHANGED)
     views = _Views(services, caller)
     # Folders the team already has are not asked about again.
     added = [uid for uid in clean.folder_uids if uid not in current.folder_uids]

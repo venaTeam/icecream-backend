@@ -26,7 +26,7 @@ from alerts_bi_shared.logging_setup import log
 from icecream.contract.models import FolderRef, Team, TeamIn, TeamSummary
 from icecream.errors import ApiError, DatabaseUnavailableError
 from icecream.sql import utc_naive
-from icecream.urls import parse_folder_url
+from icecream.urls import folder_url, parse_folder_url
 
 NAME_REQUIRED = "Enter a team name."
 NOT_A_FOLDER_URL = (
@@ -47,7 +47,7 @@ def too_long(limit: int) -> str:
 
 
 # The column widths of migration 023, in UTF-16 units as SQL Server counts them.
-NAME_MAX, OPERATOR_MAX, URL_MAX = 200, 256, 1024
+NAME_MAX, OPERATOR_MAX = 200, 256
 
 _NOT_ID = re.compile(r"[^a-z0-9]+")
 # The window's own: a collation that ignores case, whatever the database default is.
@@ -81,7 +81,7 @@ class CleanTeam:
     name: str  # trimmed
     v1_operators: list[str]  # exactly as sent
     v2_operators: list[str]
-    folders: list[tuple[str, str]]  # (uid, url), the first URL of each folder
+    folders: list[tuple[str, str]]  # (uid, canonical URL), each folder once
 
     @property
     def folder_uids(self) -> list[str]:
@@ -113,15 +113,14 @@ def validate_team(body: TeamIn, grafana_url: str, *, saving: bool = False) -> Cl
         fields["name"] = too_long(NAME_MAX)
 
     folders: dict[str, str] = {}
-    for raw in body.folders:
-        url = raw.strip()
+    for url in body.folders:
         uid = parse_folder_url(url, grafana_url)
         if uid is None:
             fields["folders"] = NOT_A_FOLDER_URL
-        elif _units(url) > URL_MAX:
-            fields.setdefault("folders", too_long(URL_MAX))
         else:
-            folders.setdefault(uid, url)  # another URL of a listed folder adds nothing
+            # What the person typed is never stored or answered, only this; another URL of a
+            # folder already listed adds nothing.
+            folders.setdefault(uid, folder_url(grafana_url, uid))
 
     for field, operators in (
         ("v1_operators", body.v1_operators),
@@ -161,7 +160,7 @@ def _snapshot(name: str, v1: list[str], v2: list[str], urls: list[str]) -> str:
     )
 
 
-def _read(db: Database, team_id: str, *, lock: bool = False) -> TeamRecord | None:
+def _read(db: Database, team_id: str, grafana_url: str, *, lock: bool = False) -> TeamRecord | None:
     row = db.query_one(
         f"SELECT display_name, version FROM teams {'WITH (UPDLOCK) ' if lock else ''}"
         "WHERE team_id = :id",
@@ -175,7 +174,7 @@ def _read(db: Database, team_id: str, *, lock: bool = False) -> TeamRecord | Non
         {"id": team_id},
     )
     folders = db.query(
-        "SELECT folder_uid, url FROM team_folders WHERE team_id = :id ORDER BY position",
+        "SELECT folder_uid FROM team_folders WHERE team_id = :id ORDER BY position",
         {"id": team_id},
     )
     return TeamRecord(
@@ -184,7 +183,13 @@ def _read(db: Database, team_id: str, *, lock: bool = False) -> TeamRecord | Non
         v1_operators=[o["operator"] for o in operators if o["schema"] == "v1"],
         v2_operators=[o["operator"] for o in operators if o["schema"] == "v2"],
         folders=[
-            FolderRef(uid=f["folder_uid"], title=f["folder_uid"], url=f["url"]) for f in folders
+            # Built from the UID, not read from `url`: no stored text is ever answered.
+            FolderRef(
+                uid=f["folder_uid"],
+                title=f["folder_uid"],
+                url=folder_url(grafana_url, f["folder_uid"]),
+            )
+            for f in folders
         ],
         version=row["version"],
         folder_uids=[f["folder_uid"] for f in folders],
@@ -265,7 +270,7 @@ class TeamStore:
 
     def get(self, team_id: str) -> TeamRecord | None:
         with self._db() as db:
-            return _read(db, team_id)
+            return _read(db, team_id, self._grafana_url)
 
     def create(self, body: TeamIn, actor: str) -> TeamRecord:
         team = validate_team(body, self._grafana_url)
@@ -293,13 +298,13 @@ class TeamStore:
             )
             _write_children(db, team_id, team)
             _record_change(db, team_id, actor, now, None, team.snapshot())
-            return _written(_read(db, team_id))
+            return _written(_read(db, team_id, self._grafana_url))
 
     def update(self, team_id: str, body: TeamIn, actor: str) -> TeamRecord:
         team = validate_team(body, self._grafana_url, saving=True)
         now = utc_naive(self._clock())
         with self._db() as db, db.transaction():
-            before = _read(db, team_id, lock=True)
+            before = _read(db, team_id, self._grafana_url, lock=True)
             if before is None:
                 raise ApiError(404, "not_found", TEAM_NOT_FOUND)
             # Before the name: a stale form has to reload first, whatever else is wrong with it.
@@ -332,7 +337,7 @@ class TeamStore:
                 [folder.url for folder in before.folders],
             )
             _record_change(db, team_id, actor, now, was, team.snapshot())
-            return _written(_read(db, team_id))
+            return _written(_read(db, team_id, self._grafana_url))
 
     def v2_users(self) -> dict[str, list[str]]:
         """Each policy a team uses as a v2 operator, with the teams' names in order."""

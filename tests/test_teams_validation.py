@@ -24,7 +24,7 @@ from icecream.teams import (
     too_long,
     validate_team,
 )
-from icecream.urls import parse_folder_url
+from icecream.urls import folder_url, parse_folder_url
 from tests.conftest import COMPLIANCE, GRAFANA
 
 POLICIES = f"{COMPLIANCE}/api/v1/notification-policies"
@@ -107,6 +107,87 @@ def test_parse_folder_url_is_of_the_grafana_in_use(
     assert parse_folder_url(value, grafana_url) == uid
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        # A backslash is a slash to a browser: it opens evil.example, urlsplit reads grafana.test.
+        "http://evil.example\\@grafana.test/folders/x",
+        "http://evil.example\\.grafana.test/folders/x",
+        "http://grafana.test\\@evil.example/folders/x",
+        "http://grafana.test/folders\\x",
+        "http:\\\\grafana.test/folders/x",
+        # User info
+        "http://u@grafana.test/folders/x",
+        "http://u:p@grafana.test/folders/x",
+        "http://@grafana.test/folders/x",
+        "http://grafana.test:80@grafana.test/folders/x",
+        "http://grafana.test@grafana.test/folders/x",
+        # Spaces and controls, inside or around: a browser drops some of them, urlsplit others
+        " http://grafana.test/folders/x",
+        "http://grafana.test/folders/x ",
+        "http://grafana.test/folders/x y",
+        "http://grafana.test/fol\tders/x",
+        "http://graf\nana.test/folders/x",
+        "http://grafana.test/folders/x\r\n",
+        "http://grafana.test/folders/x\x00",
+        "http://grafana.test/folders/x\x7f",
+        "http://grafana.test/folders/x\u00a0",
+        "http://grafana.test/folders/x\u2028",
+        "http://grafana.test/folders/x?a=\x01",
+        # Dot segments, plain, percent-encoded, twice encoded
+        "http://grafana.test/folders/x/..",
+        "http://grafana.test/folders/../folders/x",
+        "http://grafana.test/./folders/x",
+        "http://grafana.test/%2e%2e/folders/x",
+        "http://grafana.test/%2E%2E/folders/x",
+        "http://grafana.test/%2e/folders/x",
+        "http://grafana.test/.%2e/folders/x",
+        "http://grafana.test/%252e%252e/folders/x",
+        "http://grafana.test/dashboards/f/x/./slug",
+        "http://grafana.test/dashboards/f/x/%2e%2e/slug",
+        # Not the folder's own page, or not a Grafana UID
+        "http://grafana.test/other/folders/x",
+        "http://grafana.test/d/abc/dashboards/f/x",
+        "http://grafana.test/folders/x.y",
+        "http://grafana.test/folders/x;y",
+        "http://grafana.test/folders/x%20y",
+        "http://grafana.test/folders/x%2fy",
+        "http://grafana.test/folders//x",
+    ],
+)
+def test_parse_folder_url_refuses_what_parsers_read_differently(value: str) -> None:
+    assert parse_folder_url(value, "http://grafana.test") is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://grafana.test/folders/x?next=../..",  # a query is not a path
+        "http://grafana.test/folders/x#a/../b",
+        "http://grafana.test/dashboards/f/x/slug-with.dots/?orgId=1&x=%2e%2e",
+        "http://grafana.test/folders/x/...",  # three dots are a name
+        "http://grafana.test:80/folders/x",
+    ],
+)
+def test_parse_folder_url_reads_only_the_path_for_dot_segments(value: str) -> None:
+    assert parse_folder_url(value, "http://grafana.test") == "x"
+
+
+def test_the_stored_url_is_built_from_grafana_url_and_the_uid() -> None:
+    clean = validate_team(
+        team(folders=["https://g.example/grafana/folders/a?orgId=1#top"]),
+        "https://g.example/grafana/",
+    )
+
+    assert clean.folders == [("a", "https://g.example/grafana/dashboards/f/a/")]
+    assert folder_url("http://grafana.test", "a") == "http://grafana.test/dashboards/f/a/"
+    assert folder_url("http://grafana.test///", "a") == "http://grafana.test/dashboards/f/a/"
+
+
+def test_a_url_with_a_space_around_it_is_refused_not_trimmed() -> None:
+    assert refused(team(folders=[f" {G}/folders/a"])) == {"folders": NOT_A_FOLDER_URL}
+
+
 def test_a_folder_url_of_another_host_is_refused_with_the_folder_text() -> None:
     fields = refused(team(folders=[f"{G}/folders/ok", "https://evil.example/folders/ok"]))
 
@@ -148,13 +229,13 @@ def test_new_team_id_clashes_by_exact_text() -> None:
     assert new_team_id("Kafka", ["KAFKA"]) == "kafka"
 
 
-def test_a_valid_team_is_kept_as_sent() -> None:
+def test_a_valid_team_is_kept_as_sent_with_canonical_folder_urls() -> None:
     clean = validated(
         team(
             name="  Checkout Platform ",
             v1_operators=["Kafka-A", "kafka-a", "Kafka-A", " spaced "],
             v2_operators=["Appchi - kafka", "Appchi - kafka"],
-            folders=[f" {G}/dashboards/f/a/x ", f"{G}/folders/b"],
+            folders=[f"{G}/dashboards/f/a/x", f"{G}/folders/b?orgId=1"],
         )
     )
 
@@ -162,7 +243,8 @@ def test_a_valid_team_is_kept_as_sent() -> None:
     assert clean.key == "checkout platform"
     assert clean.v1_operators == ["Kafka-A", "kafka-a", "Kafka-A", " spaced "]
     assert clean.v2_operators == ["Appchi - kafka", "Appchi - kafka"]
-    assert clean.folders == [("a", f"{G}/dashboards/f/a/x"), ("b", f"{G}/folders/b")]
+    # Never what the person typed: the UID is read, and the URL built from GRAFANA_URL.
+    assert clean.folders == [("a", f"{G}/dashboards/f/a/"), ("b", f"{G}/dashboards/f/b/")]
 
 
 def test_only_the_name_is_required() -> None:
@@ -182,12 +264,12 @@ def test_bad_folder_url() -> None:
     assert fields == {"folders": NOT_A_FOLDER_URL}
 
 
-def test_second_url_of_a_folder_is_dropped_the_first_kept() -> None:
+def test_second_url_of_a_folder_is_dropped_the_canonical_url_kept() -> None:
     clean = validated(
         team(folders=[f"{G}/folders/ckt-api", f"{G}/dashboards/f/ckt-api/checkout-api"])
     )
 
-    assert clean.folders == [("ckt-api", f"{G}/folders/ckt-api")]
+    assert clean.folders == [("ckt-api", f"{G}/dashboards/f/ckt-api/")]
 
 
 def test_folder_uids_are_compared_exactly() -> None:
@@ -229,7 +311,6 @@ def test_an_edit_needs_the_version_a_create_does_not() -> None:
         ({"name": "n" * 201}, "name", 200),
         ({"v1_operators": ["o" * 257]}, "v1_operators", 256),
         ({"v2_operators": ["ok", "o" * 257]}, "v2_operators", 256),
-        ({"folders": [f"{G}/folders/a?{'q' * 1024}"]}, "folders", 1024),
     ],
 )
 def test_a_value_wider_than_its_column_is_refused(

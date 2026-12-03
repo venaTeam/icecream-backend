@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import SplitResult, quote, urlsplit
+from urllib.parse import SplitResult, quote, unquote, urlsplit
 
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*")
 _HOST_REQUIRED = {"http", "https", "ws", "wss", "ftp"}
@@ -58,6 +58,8 @@ def parse_folder_uid(value: str) -> str | None:
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+# Right after GRAFANA_URL's own path: a folder's page.
+_FOLDER_PATH = re.compile(r"/(?:dashboards/f|folders)/([^/]+)")
 
 
 def _origin(parts: SplitResult) -> tuple[str, str | None, int | None]:
@@ -66,12 +68,25 @@ def _origin(parts: SplitResult) -> tuple[str, str | None, int | None]:
     return scheme, parts.hostname, parts.port or _DEFAULT_PORTS.get(scheme)
 
 
+def _ambiguous(value: str) -> bool:
+    """A character that parsers read differently: a backslash (a slash to a browser, not to
+    urlsplit), a control or a space (a browser drops some, urlsplit others)."""
+    return "\\" in value or any(ord(c) <= 0x20 or ord(c) == 0x7F or c.isspace() for c in value)
+
+
+def _dot_segment(path: str) -> bool:
+    """`.` or `..`, which a browser or a proxy resolves; percent-encoded or twice encoded too."""
+    return any(unquote(unquote(segment)) in (".", "..") for segment in path.split("/"))
+
+
 def parse_folder_url(value: str, grafana_url: str) -> str | None:
-    """Folder UID from a folder URL of this Grafana (TM-3): the same scheme, host and port as
-    `grafana_url`, below its path, with `/dashboards/f/<uid>` or `/folders/<uid>`. A bare UID,
-    another host and a path outside `grafana_url`'s are refused: the URL is stored and shown."""
+    """The folder UID of a page of this Grafana (TM-3), else None. The URL must have the scheme,
+    host and port of `grafana_url`, lie below its path, and start there with `/dashboards/f/<uid>`
+    or `/folders/<uid>`; `<uid>` is a Grafana UID. Anything a browser could read as another URL
+    (a backslash, user info, a space or control character, a dot segment) is refused, and so is
+    a bare UID. Use `folder_url` to store the folder: never the person's own text."""
     parts, root = parse_absolute_url(value), parse_absolute_url(grafana_url)
-    if parts is None or root is None:
+    if _ambiguous(value) or parts is None or root is None or "@" in parts.netloc:
         return None
     try:
         if _origin(parts) != _origin(root):
@@ -81,7 +96,13 @@ def parse_folder_url(value: str, grafana_url: str) -> str | None:
     prefix = root.path.rstrip("/")
     if parts.path != prefix and not parts.path.startswith(f"{prefix}/"):
         return None
-    return parse_folder_uid(value)
+    match = None if _dot_segment(parts.path) else _FOLDER_PATH.match(parts.path[len(prefix) :])
+    return match.group(1) if match and _UID.fullmatch(match.group(1)) else None
+
+
+def folder_url(grafana_url: str, uid: str) -> str:
+    """The one URL a team stores and answers for a folder (the UID must be a valid one)."""
+    return f"{grafana_url.rstrip('/')}/dashboards/f/{uid}/"
 
 
 def parse_rule_uid(value: str) -> str | None:
