@@ -191,6 +191,33 @@ def test_an_unreadable_answer_is_a_model_error(
         complete(model(), TOOLS)
 
 
+def test_an_unreadable_answer_is_logged_by_type_only(
+    mock: respx.MockRouter, caplog: pytest.LogCaptureFixture
+) -> None:
+    mock.post(LLM).mock(
+        return_value=httpx.Response(
+            200, text="{sk-BODY-canary", headers={"content-type": "application/json"}
+        )
+    )
+    caplog.set_level(logging.WARNING)
+    with pytest.raises(ModelError, match="answer could not be read"):
+        complete(model(), TOOLS)
+    records = [r for r in caplog.records if r.name == "icecream.assistant.llm"]
+    assert [r.levelno for r in records] == [logging.WARNING]
+    assert "JSONDecodeError" in records[0].getMessage()
+    assert "sk-BODY-canary" not in caplog.text
+
+
+def test_a_request_building_bug_is_not_an_unreadable_answer(mock: respx.MockRouter) -> None:
+    # Not JSON-serialisable: the SDK fails before anything is sent.
+    route = mock.post(LLM).respond(json=ANSWER)
+    with pytest.raises(TypeError):
+        asyncio.run(
+            model().complete([{"role": "user", "content": object()}], tools=None, timeout_s=5)
+        )
+    assert route.call_count == 0
+
+
 def test_the_runtime_holds_the_model_and_closes_its_client(app: FastAPI) -> None:
     runtime: AssistantRuntime = app.state.assistant
     assert isinstance(runtime.model, ChatModel)

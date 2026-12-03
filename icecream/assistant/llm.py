@@ -8,6 +8,7 @@ assistant is pointed at either through LLM_BASE_URL.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -16,6 +17,9 @@ from openai import AsyncOpenAI, omit
 
 from icecream.assistant.config import AssistantSettings
 
+log = logging.getLogger(__name__)
+
+UNREADABLE = "The model's answer could not be read"
 USAGE_KEYS = ("prompt_tokens", "completion_tokens")
 
 
@@ -78,16 +82,23 @@ class ChatModel:
                 ),
                 timeout=timeout_s,
             )
-            return _parse(completion)
         except openai.APITimeoutError:
             raise ModelTimeoutError(f"The model did not answer within {timeout_s:.0f}s") from None
         except openai.APIStatusError as exc:
             raise ModelError(f"The model answered HTTP {exc.status_code}") from None
         except openai.OpenAIError:
             raise ModelError("Could not reach the model") from None
+        # Only the SDK's JSON decode error of a 200 that isn't JSON: a bug in building the
+        # request (a TypeError, say) must not pass for an unreadable answer.
+        except ValueError as exc:
+            log.warning("[assistant] model answer unreadable: %s", type(exc).__name__)
+            raise ModelError(UNREADABLE) from None
         # A 200 that isn't an answer: the SDK builds what it can from the body, or hands back text.
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-            raise ModelError("The model's answer could not be read") from None
+        try:
+            return _parse(completion)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            log.warning("[assistant] model answer unreadable: %s", type(exc).__name__)
+            raise ModelError(UNREADABLE) from None
 
 
 def _arguments(value: Any) -> str:
