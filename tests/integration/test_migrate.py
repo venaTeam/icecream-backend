@@ -398,6 +398,14 @@ def test_without_created_via_the_values_are_unchanged(
     assert [row["created_via"] for row in records(pool)] == ["clone", "clone-and-delete"]
 
 
+def test_the_route_ignores_a_created_via_in_the_body(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
+) -> None:
+    assert migrate(client, team_id, created_via="assistant").status_code == 200
+
+    assert [row["created_via"] for row in records(pool)] == ["clone"]
+
+
 # What is refused before anything changes.
 
 

@@ -17,3 +17,12 @@ def test_a_named_surface_never_deletes_the_original() -> None:
     # Services and caller are None: the refusal comes before any read.
     with pytest.raises(ValueError):
         asyncio.run(migrate(cast(Any, None), cast(Any, None), "u1", body, created_via="assistant"))
+
+
+@pytest.mark.parametrize("via", ["assitant", "clone-and-delete", "create", "clone", ""])
+def test_only_a_named_surface_may_be_given(via: str) -> None:
+    body = MigrateIn(team="t1", values={}, policy="p", delete_original=False, updated="x")
+    with pytest.raises(ValueError):
+        asyncio.run(
+            migrate(cast(Any, None), cast(Any, None), "u1", body, created_via=cast(Any, via))
+        )
