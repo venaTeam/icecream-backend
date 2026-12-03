@@ -115,7 +115,10 @@ Dry run (available on this server):
 - dry_run replays the rule as it is (V1) and with a new threshold and/or pending period
   (V2) over the past 7 days with Grafana's own evaluation, and compares their incidents:
   passed, missed (V2 would miss a V1 incident), extra (V2 adds incidents) or nothing.
-- The migration card never changes the threshold or pending period. Give that advice in your answer with the dry run's verdict; the person changes it after the V2 rule exists."""
+- The migration card never changes the threshold or pending period. Advise a new threshold
+  or pending period only to fix a real problem and only after a dry run; give its verdict,
+  and when it is missed, name the incidents V2 would miss. The person changes it after the
+  V2 rule exists."""
 
 
 @dataclass(frozen=True)

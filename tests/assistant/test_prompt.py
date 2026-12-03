@@ -187,3 +187,12 @@ def test_the_dry_run_section_does_not_put_a_dry_run_on_the_card() -> None:
     prompt = " ".join(build_system_prompt(SCHEMA, dry_run=True).split())
     assert "on the card" not in prompt
     assert "The migration card never changes the threshold or pending period" in prompt
+
+
+def test_threshold_advice_only_after_a_dry_run() -> None:
+    """Yarin, 2026-12-03: the dry-run safeguards stay in the prompt."""
+    with_flag = " ".join(build_system_prompt(SCHEMA, dry_run=True).split())
+    without = " ".join(build_system_prompt(SCHEMA).split())
+    for safeguard in ("only after a dry run", "name the incidents V2 would miss"):
+        assert safeguard in with_flag
+        assert safeguard not in without
