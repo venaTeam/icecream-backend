@@ -559,7 +559,14 @@ class Toolbox:
             "summary": summary.strip() if isinstance(summary, str) else "",
             "evidence": evidence,
         }
-        return {"proposed": True}
+        # build_labels keeps only the standard's fields: tell the model what its draft lost, so
+        # its summary doesn't describe them.
+        not_on_card = [
+            key
+            for key in {**annotations, **labels}
+            if key not in fields and not key.startswith(OPERATOR_LABEL_PREFIX)
+        ]
+        return {"proposed": True, "not_on_card": sorted(not_on_card)}
 
     async def run(self, name: str, arguments: str) -> ToolOutcome:
         label = TOOL_LABELS.get(name, "Unknown tool")

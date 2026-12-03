@@ -207,7 +207,7 @@ def proposal(**extra: Any) -> str:
 async def test_proposal_is_collected() -> None:
     toolbox = toolbox_for()
     outcome = await toolbox.run("propose_migration", proposal())
-    assert outcome.content == {"proposed": True}
+    assert outcome.content == {"proposed": True, "not_on_card": []}
     assert outcome.label == "Prepared the V2 rule"
     assert toolbox.migrations == {
         "o1": {
@@ -249,7 +249,7 @@ async def proposed_card(
             }
         ),
     )
-    assert outcome.content == {"proposed": True}
+    assert outcome.content["proposed"] is True
     return toolbox.migrations["o1"]
 
 
@@ -267,6 +267,16 @@ async def test_the_card_is_what_migrate_will_write() -> None:
     assert card["updated"] == "2026-01-01T00:00:00Z" and card["team"] == "t1"
     assert "Appchi-$operator" not in card["values"]
     assert "condition" not in card and "dry_run" not in card
+
+
+async def test_the_model_hears_what_its_draft_lost() -> None:
+    toolbox = toolbox_for()
+    outcome = await toolbox.run(
+        "propose_migration", proposal(labels={**GOOD_DRAFT["labels"], "team": "payments"})
+    )
+    assert outcome.content == {"proposed": True, "not_on_card": ["team"]}
+    card = toolbox.migrations["o1"]
+    assert "team" not in card["labels"] and "team" not in card["values"]
 
 
 async def test_the_card_keeps_the_original_message() -> None:
@@ -466,7 +476,7 @@ async def test_a_proposal_never_runs_a_dry_run() -> None:
     backend = FakeBackend()
     toolbox = toolbox_for(backend, dry_run=True)
     outcome = await toolbox.run("propose_migration", proposal(threshold=90, **{"for": "10m"}))
-    assert outcome.content == {"proposed": True}
+    assert outcome.content == {"proposed": True, "not_on_card": []}
     assert "condition" not in toolbox.migrations["o1"]
     assert not any(name == "dry_run" for name, _ in backend.calls)
 
@@ -593,7 +603,10 @@ async def test_proposal_needs_evidence_for_each_evidence_field() -> None:
 async def test_proposal_gathers_its_rules_evidence() -> None:
     backend = FakeBackend()
     toolbox = toolbox_for(backend)
-    assert (await toolbox.run("propose_migration", proposal())).content == {"proposed": True}
+    assert (await toolbox.run("propose_migration", proposal())).content == {
+        "proposed": True,
+        "not_on_card": [],
+    }
     assert [name for name, _ in backend.calls].count("evidence") == 1
 
 
@@ -656,7 +669,7 @@ async def test_proposal_accepts_a_backed_runbook() -> None:
         "evidence": {**GOOD_EVIDENCE, "Runbook_url": {"source": "v1_label", "label": "runbook"}},
     }
     outcome = await toolbox.run("propose_migration", proposal(**draft))
-    assert outcome.content == {"proposed": True}
+    assert outcome.content == {"proposed": True, "not_on_card": []}
     assert toolbox.migrations["o1"]["evidence"]["Runbook_url"] == {
         "source": "v1_label",
         "label": "runbook",
