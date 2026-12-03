@@ -7,10 +7,13 @@ view agrees with the per-rule verdicts of /api/rules/load.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from icecream.compliance.client import ComplianceClient
+from icecream.contract.models import StandardField
 
 OPERATOR_FIELD = "Appchi-$operator"
 OPERATOR_LABEL_PREFIX = "Appchi - "
@@ -32,20 +35,37 @@ def _js_trim(value: str) -> str:
 
 
 class StandardSchemaCache:
-    """The standard schema, fetched once per process."""
+    """The standard schema, kept `ttl_seconds`; a refresh that fails keeps the old copy."""
 
-    def __init__(self, compliance: ComplianceClient) -> None:
+    def __init__(
+        self,
+        compliance: ComplianceClient,
+        *,
+        clock: Callable[[], float] = time.time,
+        ttl_seconds: float = 600,
+    ) -> None:
         self._compliance = compliance
+        self._clock = clock
+        self._ttl = ttl_seconds
         self._schema: StandardSchema | None = None
+        self._fetched_at = 0.0
 
     async def get(self) -> StandardSchema:
-        if self._schema:
+        if self._schema is not None and self._clock() - self._fetched_at < self._ttl:
             return self._schema
-        response = await self._compliance.request("GET", "/standard/schema")
-        if not response.is_success:
-            raise RuntimeError(f"Failed to load standard schema: {response.status_code}")
-        self._schema = response.json()
-        return self._schema
+        try:
+            response = await self._compliance.request("GET", "/standard/schema")
+            if not response.is_success:
+                raise RuntimeError(f"Failed to load standard schema: {response.status_code}")
+            schema: StandardSchema = response.json()
+        except Exception:
+            # shortcut: a stale copy is retried on every call while compliance is down,
+            # upgrade to a back-off if that load ever matters.
+            if self._schema is None:
+                raise
+            return self._schema
+        self._schema, self._fetched_at = schema, self._clock()
+        return schema
 
 
 def _operator_label(labels: Mapping[str, str]) -> str | None:
@@ -149,3 +169,95 @@ def validate_clone_payload(
         if raw is None or _js_trim(raw) == "":
             missing.append(name)
     return missing
+
+
+# shortcut: routing read from the operator label, ICE-2 must confirm how live Grafana shows V2 routing
+def sends_to_v2(labels: Mapping[str, str]) -> bool:
+    """Whether the rule sends to Appchi V2 (ST-1): an `Appchi - ` label whose value is `true`,
+    whatever its case and surrounding whitespace. It does not need the rest of the standard."""
+    return any(
+        key.startswith(OPERATOR_LABEL_PREFIX) and _js_trim(value).lower() == "true"
+        for key, value in labels.items()
+    )
+
+
+def standard_fields(schema: StandardSchema) -> list[StandardField]:
+    """Every field of the schema, in its order, as the contract's `StandardField`."""
+    return [_standard_field(field) for field in schema["fields"]]
+
+
+def _standard_field(field: Mapping[str, Any]) -> StandardField:
+    constraints = field.get("constraints") or {}
+    return StandardField(
+        name=field["name"],
+        kind=field["location"],
+        required=bool(field.get("required")),
+        allowed=constraints.get("allowed_values"),
+        max_length=constraints.get("max_length"),
+        min_length=constraints.get("min_length"),
+        default=_text(field.get("default_value")),
+        exact=_text(constraints.get("exact_value")),
+        starts_with=constraints.get("starts_with"),
+        description=field.get("explanation") or "",
+    )
+
+
+def _text(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
+@dataclass(frozen=True)
+class FieldState:
+    kind: Literal["carried", "default", "needs", "empty", "optional"]
+    reason: str | None = None
+
+
+def _valid(field: StandardField, value: str) -> bool:
+    """The mock's `valid`: every constraint the field has."""
+    return not (
+        (field.exact is not None and value != field.exact)
+        or (field.starts_with is not None and not value.startswith(field.starts_with))
+        or (field.allowed is not None and value not in field.allowed)
+        or (field.min_length is not None and len(value) < field.min_length)
+        or (field.max_length is not None and len(value) > field.max_length)
+    )
+
+
+def _invalid_reason(field: StandardField, value: str) -> str:
+    """The mock's `invalidReason`; the texts are shown to people, so they are the mock's."""
+    if field.allowed is not None and value not in field.allowed:
+        return f"“{value}” is not an allowed value"
+    if field.min_length is not None and len(value) < field.min_length:
+        return f"Shorter than {field.min_length} characters"
+    if field.max_length is not None and len(value) > field.max_length:
+        return f"Longer than {field.max_length} characters"
+    return "Value does not meet the standard"
+
+
+def field_state(field: StandardField, value: str | None) -> FieldState:
+    """What a field's value is worth against the standard: the mock's `fieldState`.
+
+    A wrong value of a field with a default is `default` (the default replaces it), not `needs`.
+    """
+    if value is not None and value != "":
+        if _valid(field, value):
+            return FieldState("carried")
+        if field.default is not None:
+            return FieldState("default")
+        return FieldState("needs", _invalid_reason(field, value))
+    if field.required:
+        return FieldState("empty")
+    return FieldState("default" if field.default is not None else "optional")
+
+
+def invalid_values(schema: StandardSchema, values: Mapping[str, str]) -> dict[str, str]:
+    """Field name to reason, for each non-empty value the standard refuses (MG-6)."""
+    refused: dict[str, str] = {}
+    for field in standard_fields(schema):
+        value = values.get(field.name)
+        if value is None or value == "":
+            continue
+        state = field_state(field, value)
+        if state.kind == "needs" and state.reason is not None:
+            refused[field.name] = state.reason
+    return refused

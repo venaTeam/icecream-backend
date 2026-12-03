@@ -185,6 +185,14 @@ def test_v2_rule_takes_the_worst_category() -> None:
     assert rule_state(V2_RULE, [v2(Bit.GENERIC_MESSAGE), v2(Bit.HEARTBEAT)]) == "v2_delete"
 
 
+def test_v2_rule_state_ignores_fixed_problems() -> None:
+    # The mock's `v2Cat` reads open problems; a fixed one is in no count, lane or filter (WK-8).
+    fixed = RuleFacts("v2", migrated=False, deleted=False, fixed_mask=Bit.HEARTBEAT)
+    assert rule_state(fixed, [v2(Bit.HEARTBEAT)]) == "v2"
+    assert rule_state(fixed, [v2(Bit.HEARTBEAT | Bit.GENERIC_MESSAGE)]) == "v2_better_message"
+    assert rule_state(V2_RULE, [v2(Bit.HEARTBEAT)]) == "v2_delete"
+
+
 # The mock's own answer (`ruleState` of app.js, run on seedTeams()[0]) for every Checkout rule.
 MOCK_CHECKOUT_STATES: dict[str, State] = {
     "disk": "delete_first",
@@ -319,6 +327,17 @@ def test_start_here_orders_inside_a_lane() -> None:
     assert start_here([z, x, y]) == [z, y]
     # A rule not in a lane (migrated, v2) never starts the plan.
     assert start_here([candidate("m", "migrated"), candidate("v", "v2")]) == []
+
+
+def test_start_here_title_ties_ignore_case() -> None:
+    upper = candidate("Beta", "delete_first", uid="1")
+    lower = candidate("alpha", "delete_first", uid="2")
+    # Plain string order puts "Beta" before "alpha"; casefold puts "alpha" first.
+    assert start_here([upper, lower]) == [lower, upper]
+    # Titles equal once folded fall back to the exact title, then the UID.
+    a, b = candidate("ALPHA", "delete_first", uid="9"), candidate("alpha", "delete_first", uid="1")
+    assert start_here([b, a]) == [a, b]
+    assert start_here([a, candidate("ALPHA", "delete_first", uid="3")])[0].uid == "3"
 
 
 def test_mock_checkout_start_here() -> None:

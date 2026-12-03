@@ -149,7 +149,10 @@ def rule_state(rule: RuleFacts, alerts: Iterable[AlertFacts]) -> State:
         return _most_urgent((alert_lane(a, rule) for a in alerts), "ready_to_migrate")
     if rule.deleted:
         return "deleted"
-    return _most_urgent((V2_STATE_OF[v2_category(a.mask, a.checked)] for a in alerts), "v2")
+    # A fixed problem is in no count, lane or filter (WK-8), so the open bits decide.
+    return _most_urgent(
+        (V2_STATE_OF[v2_category(a.mask & ~rule.fixed_mask, a.checked)] for a in alerts), "v2"
+    )
 
 
 def to_fix(alert: AlertFacts, rule: RuleFacts | None) -> bool:
@@ -181,12 +184,12 @@ class PlanCandidate:
 def start_here(rules: Sequence[PlanCandidate]) -> list[PlanCandidate]:
     """The lanes in order, two a lane, five in all (AP-1).
 
-    Inside a lane: most alerts, then most cycles, then title, then UID.
+    Inside a lane: most alerts, then most cycles, then title (case-folded), then UID.
     """
     picked: list[PlanCandidate] = []
     for lane in LANES:
         in_lane = [r for r in rules if r.review_state == lane]
-        in_lane.sort(key=lambda r: (-r.alerts, -r.cycles, r.title, r.uid))
+        in_lane.sort(key=lambda r: (-r.alerts, -r.cycles, r.title.casefold(), r.title, r.uid))
         picked += in_lane[:_START_PER_LANE]
     return picked[:_START_TOTAL]
 

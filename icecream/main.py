@@ -112,7 +112,7 @@ def create_app(
         compliance=compliance,
         admin=admin,
         grafana_http=grafana_http,
-        standard_schema=StandardSchemaCache(compliance),
+        standard_schema=StandardSchemaCache(compliance, clock=clock),
         rechecker=rechecker,
         clock=clock,
     )
