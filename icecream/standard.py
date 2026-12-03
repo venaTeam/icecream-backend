@@ -251,13 +251,14 @@ def field_state(field: StandardField, value: str | None) -> FieldState:
 
 
 def invalid_values(schema: StandardSchema, values: Mapping[str, str]) -> dict[str, str]:
-    """Field name to reason, for each non-empty value the standard refuses (MG-6)."""
-    refused: dict[str, str] = {}
-    for field in standard_fields(schema):
-        value = values.get(field.name)
-        if value is None or value == "":
-            continue
-        state = field_state(field, value)
-        if state.kind == "needs" and state.reason is not None:
-            refused[field.name] = state.reason
-    return refused
+    """Field name to reason, for each non-empty value that breaks the standard (MG-6).
+
+    This is write validation: a field's default does not excuse a wrong value, because a write
+    must never store or replace a value the user sent. (`field_state` is for prefilling, where
+    a default does replace it.)
+    """
+    return {
+        field.name: _invalid_reason(field, value)
+        for field in standard_fields(schema)
+        if (value := values.get(field.name)) and not _valid(field, value)
+    }

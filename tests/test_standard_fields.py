@@ -196,16 +196,28 @@ def test_field_cases_cover_every_kind_and_reason() -> None:
         "Longer than 800 characters",
         "Value does not meet the standard",
     }
-    assert all(set(c) == {"field", "value", "kind", "reason"} for c in cases)
+    assert all(set(c) == {"field", "value", "kind", "reason", "invalid"} for c in cases)
     assert all((c["kind"] == "needs") == (c["reason"] is not None) for c in cases)
+    # A `needs` value is refused with its own reason; the other kinds only when the value is
+    # not empty and wrong (a default does not excuse it).
+    assert all(c["invalid"] == c["reason"] for c in cases if c["kind"] == "needs")
+    assert all(c["invalid"] is None for c in cases if c["kind"] in ("carried", "empty", "optional"))
+    wrong_with_default = {
+        c["field"]: c["invalid"] for c in cases if c["kind"] == "default" and c["invalid"]
+    }
+    assert wrong_with_default["severity"] == "\u201cwarn\u201d is not an allowed value"
+    # Lengths are code points: a case where UTF-16 units would give another answer (the frontend
+    # runs it too).
+    assert any(
+        len(c["value"] or "") != len((c["value"] or "").encode("utf-16-le")) // 2 for c in cases
+    )
 
 
 @pytest.mark.parametrize("case", _cases(), ids=lambda c: f"{c['field']}={str(c['value'])[:12]!r}")
 def test_field_cases(case: dict[str, Any]) -> None:
     field, value = FIELDS[case["field"]], case["value"]
     assert field_state(field, value) == FieldState(case["kind"], case["reason"])
-    # The backend refuses exactly the `needs` cases.
-    expected = {field.name: case["reason"]} if case["kind"] == "needs" else {}
+    expected = {field.name: case["invalid"]} if case["invalid"] else {}
     assert invalid_values(REAL_SCHEMA, {field.name: value or ""}) == expected
 
 
@@ -241,13 +253,15 @@ def test_invalid_values() -> None:
     values = {
         "application": "a",
         "component": "api",
-        "severity": "warn",  # has a default, so it is replaced, not refused
+        "severity": "warn",  # a default does not excuse a wrong value: a write never replaces it
+        "environment": "production",
         "message": "m" * 801,
         "site": "",  # empty is for the required check, not for this one
         "unknown": "anything",
     }
     assert invalid_values(REAL_SCHEMA, values) == {
         "application": "Shorter than 2 characters",
+        "severity": "“warn” is not an allowed value",
         "message": "Longer than 800 characters",
     }
     assert invalid_values(REAL_SCHEMA, {}) == {}
