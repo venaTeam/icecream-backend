@@ -25,9 +25,21 @@ class Typed(BaseModel):
     password: str
 
 
+class Note(BaseModel):
+    body: str
+
+
+class Nested(BaseModel):
+    note: Note
+
+
 def add_test_routes(app: FastAPI) -> None:
     @app.post("/test/typed")
     async def typed(body: Typed) -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.post("/test/nested")
+    async def nested(body: Nested) -> dict[str, str]:
         return {"status": "ok"}
 
     @app.post("/test/boom")
@@ -116,6 +128,13 @@ def test_422_fields(error_client: TestClient) -> None:
         "message": "Some fields are not valid.",
         "fields": {"password": "Field required"},
     }
+
+
+def test_422_body_fields_keep_a_nested_key_named_body(error_client: TestClient) -> None:
+    response = error_client.post("/test/nested", json={"note": {}})
+    assert response.json()["fields"] == {"note.body": "Field required"}
+    response = error_client.post("/test/nested", content=b"", headers=JSON_HEADER)
+    assert response.json()["fields"] == {"body": "Field required"}
 
 
 def test_422_never_echoes_the_submitted_value(error_client: TestClient) -> None:

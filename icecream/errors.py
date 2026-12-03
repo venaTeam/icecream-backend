@@ -131,8 +131,11 @@ def register_error_handlers(app: FastAPI) -> None:
         # Only the validation message: `input` and `ctx` can hold what was submitted.
         fields: dict[str, str] = {}
         for problem in problems:
-            name = ".".join(str(part) for part in problem["loc"] if part != "body")
-            fields.setdefault(name or "body", problem["msg"])
+            # A body field by its path in the body (a nested key may itself be `body`);
+            # query, path and header fields as `<location>.<name>`.
+            loc = problem["loc"]
+            parts = loc[1:] if loc[0] == "body" else loc
+            fields.setdefault(".".join(str(part) for part in parts) or "body", problem["msg"])
         return error_response(422, "invalid_request", "Some fields are not valid.", fields)
 
     @app.exception_handler(HTTPException)
