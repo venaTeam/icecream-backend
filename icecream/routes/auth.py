@@ -12,13 +12,16 @@ from icecream.contract import errors
 from icecream.contract.models import LoginIn, Me, Status
 from icecream.deps import CallerDep, ServicesDep, SessionDep
 from icecream.errors import ApiError, DatabaseUnavailableError
-from icecream.grafana.errors import GrafanaAPIError, GrafanaAuthError
+from icecream.grafana.errors import GrafanaAuthError, failure
 from icecream.grafana.users import role_in_org, team_refs
 from icecream.session.store import SessionData
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth")
+
+WRONG_ACCOUNT = "The username or password is not valid."
+GRAFANA_UNREACHABLE = "Grafana can't be reached. Try again."
 
 
 @router.post("/login", responses=errors(400))
@@ -31,11 +34,12 @@ async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me
     try:
         user = await grafana.get_current_user()
     except GrafanaAuthError:
-        raise ApiError(401, "unauthorized", "Invalid Grafana credentials.") from None
-    except GrafanaAPIError as exc:
-        raise ApiError(exc.status_code, "grafana_error", str(exc)) from None
+        raise ApiError(401, "unauthorized", WRONG_ACCOUNT) from None
     except Exception as exc:
-        raise ApiError(502, "grafana_error", f"Could not reach Grafana: {exc}") from None
+        # Grafana down, slow, or refusing for another reason (a 403 or 429 included): the user
+        # can only try again, so every one is the same 502, and Grafana's answer is dropped.
+        log.warning("[login] Grafana could not check the account: %s", failure(exc))
+        raise ApiError(502, "grafana_error", GRAFANA_UNREACHABLE) from None
 
     teams: list[dict[str, Any]] = []
     org_role = None
@@ -52,7 +56,7 @@ async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me
         org_role = role_in_org(user_orgs, admin_org)
     except Exception as exc:
         # Logged in without them; the next request re-checks with the admin account.
-        log.warning("[login] could not fetch user teams/org role: %s", exc)
+        log.warning("[login] could not fetch user teams/org role: %s", failure(exc))
         verified_at = 0.0
 
     who = user.get("login") or body.username

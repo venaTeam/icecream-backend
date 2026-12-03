@@ -18,7 +18,7 @@ from typing import Any
 
 from icecream.aio import gather_limited
 from icecream.grafana.client import GrafanaClient
-from icecream.grafana.errors import GrafanaForbiddenError
+from icecream.grafana.errors import GrafanaForbiddenError, failure
 from icecream.grafana.users import role_in_org, team_refs
 from icecream.session.middleware import SessionContext
 
@@ -105,7 +105,9 @@ class SessionRechecker:
         try:
             user = await asyncio.shield(task)
         except Exception as exc:
-            log.warning("[recheck] could not re-check %s, keeping the session: %s", data.login, exc)
+            log.warning(
+                "[recheck] could not re-check %s, keeping the session: %s", data.login, failure(exc)
+            )
             self._retry_at[sid] = self._clock() + RECHECK_RETRY_SECONDS
             return True
 

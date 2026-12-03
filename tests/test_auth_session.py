@@ -175,26 +175,19 @@ class TestLogin:
         assert response.status_code == 401
         assert response.json() == {
             "error": "unauthorized",
-            "message": "Invalid Grafana credentials.",
+            "message": "The username or password is not valid.",
         }
         assert "set-cookie" not in response.headers
 
     def test_grafana_errors(self, client: TestClient, mock: respx.MockRouter) -> None:
+        unreachable = {"error": "grafana_error", "message": "Grafana can't be reached. Try again."}
         mock.get(f"{GRAFANA}/api/user").respond(503, text="down")
         response = login(client)
-        assert response.status_code == 503
-        assert response.json() == {
-            "error": "grafana_error",
-            "message": "Failed to fetch user: down",
-        }
+        assert (response.status_code, response.json()) == (502, unreachable)
 
         mock.get(f"{GRAFANA}/api/user").mock(side_effect=httpx.ConnectError("refused"))
         response = login(client)
-        assert response.status_code == 502
-        assert response.json() == {
-            "error": "grafana_error",
-            "message": "Could not reach Grafana: refused",
-        }
+        assert (response.status_code, response.json()) == (502, unreachable)
 
     @pytest.mark.parametrize(
         "body",

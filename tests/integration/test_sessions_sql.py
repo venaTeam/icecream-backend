@@ -1,4 +1,4 @@
-"""Sessions against a real SQL Server (`alerts_bi_test`) and the local Grafana (127.0.0.1:3400).
+"""Sessions against a real SQL Server (SQL_TEST_DATABASE) and the local Grafana (127.0.0.1:3400).
 
 These tests insert and delete their own `web_sessions` rows, whose logins start with `icecream-it-`,
 and never reset, drop or migrate the database: admin's fixtures own it. Grafana's users are made
@@ -8,11 +8,13 @@ for the test and deleted after. Run with `pytest -m integration -rs`; the normal
 from __future__ import annotations
 
 import hashlib
+import os
 import secrets
 import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -20,6 +22,7 @@ import pytest
 import respx
 from alerts_bi_shared.config.sql import load_sql_config
 from alerts_bi_shared.db.connection import WebDatabasePool
+from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings
@@ -39,6 +42,7 @@ from tests.test_auth_session import session_id
 pytestmark = pytest.mark.integration
 
 LOCAL_GRAFANA = "http://127.0.0.1:3400"
+ENV_FILE = Path(__file__).parents[2] / ".env"
 # Nothing listens here: Grafana "down".
 DEAD_GRAFANA = "http://127.0.0.1:1"
 
@@ -85,13 +89,17 @@ def grafana_user() -> Iterator[GrafanaUser]:
 
 @pytest.fixture
 def sql_settings(settings: Settings) -> Settings:
-    """The app on `alerts_bi_test` and the local Grafana, with the admin account's login."""
+    """The app on the test database and the local Grafana, with the seeded service account."""
+    # As the app reads it: the environment wins over .env.
+    token = os.environ.get("GRAFANA_ADMIN_TOKEN") or dotenv_values(ENV_FILE).get(
+        "GRAFANA_ADMIN_TOKEN"
+    )
+    if not token:
+        pytest.skip("No GRAFANA_ADMIN_TOKEN: run `python local/seed_grafana.py` first")
     return replace(
         settings,
         grafana_url=LOCAL_GRAFANA,
-        grafana_admin_token=None,
-        grafana_admin_username="admin",
-        grafana_admin_password="admin",
+        grafana_admin_token=token,
         sql_database=load_sql_config().test_database,
     )
 

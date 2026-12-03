@@ -19,7 +19,7 @@ from fastapi import FastAPI
 
 from icecream import health
 from icecream.compliance.client import COMPLIANCE_TIMEOUT, ComplianceClient
-from icecream.config import ADMIN_CREDENTIALS_REQUIRED, Settings
+from icecream.config import ADMIN_TOKEN_REQUIRED, Settings
 from icecream.cors import CorsMiddleware, OriginCheckMiddleware
 from icecream.deps import Services
 from icecream.errors import register_error_handlers
@@ -77,8 +77,9 @@ def create_app(
     if settings is None:
         load_dotenv(Path.cwd() / ".env")
         settings = Settings.from_env()
-    if not settings.has_admin_credentials:
-        raise ValueError(f"Invalid configuration: {ADMIN_CREDENTIALS_REQUIRED}")
+    token = settings.grafana_admin_token
+    if not token:
+        raise ValueError(f"Invalid configuration: {ADMIN_TOKEN_REQUIRED}")
 
     configure(settings)
     sql_pool = open_pool(settings) if pool is None else pool
@@ -88,27 +89,14 @@ def create_app(
     if sessions is None:
         sessions = SqlSessionStore(sql_pool, settings, clock)
 
-    # The token wins over the admin username/password.
-    token = settings.grafana_admin_token or None
-    username = None if token else settings.grafana_admin_username
-    password = None if token else settings.grafana_admin_password
     grafana_http = httpx.AsyncClient(verify=not settings.grafana_insecure_tls)
     compliance_http = httpx.AsyncClient(timeout=COMPLIANCE_TIMEOUT)
-    admin = GrafanaClient(
-        grafana_http,
-        settings.grafana_url,
-        token=token,
-        username=username,
-        password=password,
-        admin=True,
-    )
+    admin = GrafanaClient(grafana_http, settings.grafana_url, token=token, admin=True)
     compliance = ComplianceClient(
         compliance_http,
         settings.compliance_service_url,
         grafana_url=settings.grafana_url,
         token=token,
-        username=username,
-        password=password,
     )
     rechecker = SessionRechecker(
         admin,

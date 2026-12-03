@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from icecream.grafana.errors import GrafanaAdminAuthError
+from icecream.grafana.errors import GrafanaAdminAuthError, failure
 from icecream.jsonio import dumps
 
 log = logging.getLogger(__name__)
@@ -40,28 +40,21 @@ class ComplianceClient:
         base_url: str,
         *,
         grafana_url: str,
-        token: str | None = None,
-        username: str | None = None,
-        password: str | None = None,
+        token: str,
     ) -> None:
         self._http = http
         self._base_url = base_url
         self._grafana_url = grafana_url
         self._token = token
-        self._username = username
-        self._password = password
 
     def url(self, path: str) -> str:
         return f"{self._base_url.removesuffix('/')}/api/v1{path}"
 
     def _credential_headers(self) -> list[tuple[bytes, bytes]]:
-        headers = [(b"X-Grafana-Url", _byte_string(self._grafana_url))]
-        if self._token:
-            headers.append((b"X-Grafana-Token", _byte_string(self._token)))
-        else:
-            headers.append((b"X-Grafana-Username", _byte_string(self._username or "")))
-            headers.append((b"X-Grafana-Password", _byte_string(self._password or "")))
-        return headers
+        return [
+            (b"X-Grafana-Url", _byte_string(self._grafana_url)),
+            (b"X-Grafana-Token", _byte_string(self._token)),
+        ]
 
     async def request(self, method: str, path: str, *, json_body: Any = None) -> httpx.Response:
         """Call the service; a 401/403 means it rejected the admin credentials."""
@@ -78,16 +71,12 @@ class ComplianceClient:
                 content=None if json_body is None else dumps(json_body),
             )
         except httpx.HTTPError as exc:
-            log.warning("compliance %s %s failed: %r", method, path.split("?")[0], exc)
+            log.warning("compliance %s %s failed: %s", method, path.split("?")[0], failure(exc))
             raise ComplianceFetchError(FETCH_FAILED) from exc
         if response.status_code in (401, 403):
             raise GrafanaAdminAuthError(response.status_code)
         return response
 
     async def evaluate(self, rule_uid: str) -> httpx.Response:
-        body: dict[str, Any] = {"rule_url": rule_uid, "grafana_url": self._grafana_url}
-        if not self._token:
-            # Without a token the service still takes the credentials in the body.
-            body["grafana_username"] = self._username
-            body["grafana_password"] = self._password
+        body = {"rule_url": rule_uid, "grafana_url": self._grafana_url}
         return await self.request("POST", "/evaluate", json_body=body)

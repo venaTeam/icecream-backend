@@ -37,6 +37,8 @@ class GrafanaClient:
         admin: bool = False,
         timeout: float = GRAFANA_TIMEOUT_SECONDS,
     ) -> None:
+        if admin and not token:
+            raise ValueError("The admin client takes the service-account token only")
         self._http = http
         self._base_url = base_url
         self._org_id: int | None = None
@@ -75,13 +77,13 @@ class GrafanaClient:
             )
         except httpx.TimeoutException:
             raise GrafanaAPIError(
-                f"Request to Grafana timed out after {int(self._timeout * 1000)}ms", 504
+                f"Request to Grafana timed out after {int(self._timeout * 1000)}ms", 504, path
             ) from None
         except httpx.HTTPError as exc:
-            raise GrafanaAPIError(f"Could not reach Grafana: {exc}", 502) from exc
+            raise GrafanaAPIError(f"Could not reach Grafana: {exc}", 502, path) from exc
         return response.status_code, response.text
 
-    def _check(self, status: int, body: str, action: str, rule_uid: str | None = None) -> None:
+    def _check(self, status: int, path: str, action: str, rule_uid: str | None = None) -> None:
         if self._admin and status in (401, 403):
             raise GrafanaAdminAuthError(status)
         if status == 401:
@@ -89,25 +91,26 @@ class GrafanaClient:
         if rule_uid is not None and status == 404:
             raise RuleNotFoundError(rule_uid)
         if not 200 <= status < 300:
-            raise GrafanaAPIError(f"Failed to {action}: {body}", status)
+            raise GrafanaAPIError(f"Failed to {action} (HTTP {status})", status, path)
 
     async def _get(self, path: str, action: str) -> Any:
         status, body = await self._request(path)
-        self._check(status, body, action)
+        self._check(status, path, action)
         return json.loads(body)
 
     # Alert rules
 
     async def get_rule(self, uid: str) -> dict[str, Any]:
-        status, body = await self._request(f"{ALERT_RULES_PATH}/{quote_component(uid)}")
-        self._check(status, body, "fetch rule", uid)
+        path = f"{ALERT_RULES_PATH}/{quote_component(uid)}"
+        status, body = await self._request(path)
+        self._check(status, path, "fetch rule", uid)
         return json.loads(body)  # type: ignore[no-any-return]
 
     async def create_editable_rule(self, rule: dict[str, Any]) -> dict[str, Any]:
         status, body = await self._request(
             ALERT_RULES_PATH, method="POST", body=rule, disable_provenance=True
         )
-        self._check(status, body, "create editable rule")
+        self._check(status, ALERT_RULES_PATH, "create editable rule")
         return json.loads(body)  # type: ignore[no-any-return]
 
     async def list_rules(self) -> list[dict[str, Any]]:
@@ -120,28 +123,22 @@ class GrafanaClient:
         return [rule for rule in await self.list_rules() if rule.get("folderUID") == folder_uid]
 
     async def update_rule(self, uid: str, rule: dict[str, Any]) -> dict[str, Any]:
-        status, body = await self._request(
-            f"{ALERT_RULES_PATH}/{quote_component(uid)}",
-            method="PUT",
-            body=rule,
-            disable_provenance=True,
-        )
-        self._check(status, body, "update rule", uid)
+        path = f"{ALERT_RULES_PATH}/{quote_component(uid)}"
+        status, body = await self._request(path, method="PUT", body=rule, disable_provenance=True)
+        self._check(status, path, "update rule", uid)
         return json.loads(body)  # type: ignore[no-any-return]
 
     async def delete_rule(self, uid: str) -> None:
-        status, body = await self._request(
-            f"{ALERT_RULES_PATH}/{quote_component(uid)}", method="DELETE"
-        )
-        self._check(status, body, "delete rule", uid)
+        path = f"{ALERT_RULES_PATH}/{quote_component(uid)}"
+        status, _body = await self._request(path, method="DELETE")
+        self._check(status, path, "delete rule", uid)
 
     async def get_folder_permissions(self, folder_uid: str) -> list[dict[str, Any]]:
-        status, body = await self._request(
-            f"/api/folders/{quote_component(folder_uid)}/permissions"
-        )
+        path = f"/api/folders/{quote_component(folder_uid)}/permissions"
+        status, body = await self._request(path)
         if status == 404:
             raise FolderNotFoundError(folder_uid)
-        self._check(status, body, "fetch folder permissions")
+        self._check(status, path, "fetch folder permissions")
         parsed = json.loads(body)
         return parsed if isinstance(parsed, list) else parsed.get("items") or []
 
@@ -170,14 +167,13 @@ class GrafanaClient:
 
         Raises GrafanaForbiddenError when the admin account is not a Grafana server admin.
         """
-        status, body = await self._request(
-            f"/api/users/lookup?loginOrEmail={quote_component(login)}"
-        )
+        path = f"/api/users/lookup?loginOrEmail={quote_component(login)}"
+        status, body = await self._request(path)
         if status == 404:
             return None
         if status == 403:
             raise GrafanaForbiddenError("user lookup needs a Grafana server admin")
-        self._check(status, body, "look up user")
+        self._check(status, path, "look up user")
         return json.loads(body)  # type: ignore[no-any-return]
 
     async def get_user_orgs(self, user_id: int) -> list[dict[str, Any]]:

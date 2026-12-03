@@ -569,13 +569,10 @@ class TestProxies:
 
 
 class TestAdminVariants:
-    def test_basic_auth_admin_and_a_grafana_sub_path(self, mock: respx.MockRouter) -> None:
+    def test_a_grafana_sub_path(self, mock: respx.MockRouter) -> None:
         grafana = f"{GRAFANA}/grafana"
         settings = Settings(
-            grafana_url=grafana,
-            compliance_service_url=COMPLIANCE,
-            grafana_admin_username="admin",
-            grafana_admin_password="adminpw",
+            grafana_url=grafana, compliance_service_url=COMPLIANCE, grafana_admin_token=ADMIN_TOKEN
         )
         mock.get(f"{grafana}/api/user").respond(json={"id": 1, "login": USERNAME, "orgId": 1})
         mock.get(f"{grafana}/api/user/teams").respond(json=[{"id": 7, "name": "ops"}])
@@ -596,17 +593,9 @@ class TestAdminVariants:
             folder = client.post("/api/rules/load-folder", json={"folder_url": "f1"}).json()
 
         request = evaluate.calls.last.request
-        assert (request.headers["X-Grafana-Username"], request.headers["X-Grafana-Password"]) == (
-            "admin",
-            "adminpw",
-        )
-        assert "X-Grafana-Token" not in request.headers
-        assert json.loads(request.content) == {
-            "rule_url": "o1",
-            "grafana_url": grafana,
-            "grafana_username": "admin",
-            "grafana_password": "adminpw",
-        }
+        assert request.headers["X-Grafana-Token"] == ADMIN_TOKEN
+        assert "X-Grafana-Username" not in request.headers
+        assert json.loads(request.content) == {"rule_url": "o1", "grafana_url": grafana}
         assert folder["rules"][0]["rule_url"] == f"{grafana}/alerting/grafana/o1/view"
 
     def test_admin_credentials_are_required(self) -> None:

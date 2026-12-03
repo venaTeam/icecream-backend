@@ -70,16 +70,6 @@ class TestSettings:
         settings = Settings.from_env({**ADMIN_ENV, "CORS_ORIGIN": "https://a, https://b,"})
         assert settings.cors_origins == ("https://a", "https://b")
 
-    def test_admin_credentials_are_required(self) -> None:
-        with pytest.raises(ValueError, match="GRAFANA_ADMIN_TOKEN"):
-            Settings.from_env({})
-        with pytest.raises(ValueError, match="GRAFANA_ADMIN_TOKEN"):
-            Settings.from_env({"GRAFANA_ADMIN_USERNAME": "admin"})
-        settings = Settings.from_env(
-            {"GRAFANA_ADMIN_USERNAME": "admin", "GRAFANA_ADMIN_PASSWORD": "pw"}
-        )
-        assert settings.has_admin_credentials
-
     def test_invalid_values_are_all_reported(self) -> None:
         with pytest.raises(ValueError) as info:
             Settings.from_env(

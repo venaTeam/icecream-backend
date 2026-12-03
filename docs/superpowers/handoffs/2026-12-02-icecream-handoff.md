@@ -115,6 +115,12 @@ Sign-in per Segev's design (SI-1 to SI-3, NF-5):
   - start with `docker compose -f local/docker-compose.yml up -d --wait`;
   - seed with `poetry run python local/seed_grafana.py`, which writes `GRAFANA_URL` and `GRAFANA_ADMIN_TOKEN` into `.env`;
   - restart the backend after re-seeding.
+- **Grafana 12.3.0 with the seeded `icecream-local` token** (org role Admin, not a server admin), checked 2026-12-03 for backend Task 6:
+  - `GET /api/users/lookup?loginOrEmail=admin` gives **403**. The session re-check falls back to the org endpoints (`/api/org/users/search` and `/api/teams/search`), which give 200.
+  - `GET /api/folders/checkout/permissions` gives **200**. Each item has `userLogin`, `teamId`, `team`, `role` (not `builtInRole`), a numeric `permission` (1, 2, 4), `permissionName` and `inherited: false`. A new root folder lists its creator (Admin), `role: Editor` (Edit) and `role: Viewer` (View).
+  - Test: subfolder `checkout-sub` under `checkout`, with Edit granted to a test team on `checkout`. **`GET /api/folders/checkout-sub/permissions` gives 200 and `[]`.** The inherited grant is not listed: no item, no `inherited`, `role` or `builtInRole` fields. `GET /api/access-control/folders/checkout-sub` lists every inherited grant with `isInherited: true`, `builtInRole`, `teamId`, `userLogin` and a text `permission` (`"View"`, `"Edit"`, `"Admin"`).
+  - So `check_folder_permission` refuses a user whose only access to a subfolder comes from its parent. The check fails closed. Switching to the access-control endpoint needs Yarin's decision.
+  - The test team and subfolder were deleted afterwards, and `checkout` has its three default grants again.
 - **Test totals:** icecream-backend 172 tests, icecream-frontend 24 tests plus typecheck, admin 1,179 (plus the 6 that fail on `main`).
 
 ## Rules
