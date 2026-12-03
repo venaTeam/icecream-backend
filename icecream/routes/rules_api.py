@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends
 from starlette.concurrency import run_in_threadpool
 
 from icecream.actions import reads
+from icecream.actions.create import create_rule as create_new_rule
 from icecream.actions.migrate import migrate as migrate_rule
 from icecream.contract import errors, not_built
 from icecream.contract.models import (
@@ -88,9 +89,10 @@ async def migrate(uid: str, body: MigrateIn, caller: CallerDep, services: Servic
     return await migrate_rule(services, caller, uid, body)
 
 
-@router.post("/api/rules", responses=errors(400, 409, 501))
-async def create_rule(body: CreateIn) -> Created:
-    not_built()
+@router.post("/api/rules", responses=errors(400, 404, 409))
+async def create_rule(body: CreateIn, caller: CallerDep, services: ServicesDep) -> Created:
+    """Make a new v2 rule in a folder the caller may Edit, after every check (NW-1)."""
+    return await create_new_rule(services, caller, body)
 
 
 @router.put("/api/rules/{uid}", responses=errors(400, 404, 409, 501))

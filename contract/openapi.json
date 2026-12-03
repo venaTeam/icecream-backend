@@ -2492,6 +2492,7 @@
     "/api/rules": {
       "post": {
         "summary": "Create Rule",
+        "description": "Make a new v2 rule in a folder the caller may Edit, after every check (NW-1).",
         "operationId": "create_rule_api_rules_post",
         "requestBody": {
           "content": {
@@ -2544,6 +2545,16 @@
               }
             }
           },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Conflict",
             "content": {
@@ -2556,16 +2567,6 @@
           },
           "422": {
             "description": "Unprocessable Entity",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not Implemented",
             "content": {
               "application/json": {
                 "schema": {

@@ -10,17 +10,14 @@ the rule's state (MG-3). Logs name uids and outcomes, never a value (NF-5, NF-6)
 from __future__ import annotations
 
 import logging
-import secrets
-from collections.abc import Awaitable
 from functools import partial
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any
 
 from starlette.concurrency import run_in_threadpool
 
 from icecream.actions.lock import migration_lock
 from icecream.actions.payloads import build_cloned_rule, build_labels, check_values
 from icecream.actions.reads import (
-    FOLDER_NOT_FOUND,
     RULE_NEEDS_ACCESS,
     _standard,
     _team,
@@ -28,17 +25,21 @@ from icecream.actions.reads import (
     already_migrated,
     live_copy,
 )
+from icecream.actions.write import (
+    CHOOSE_POLICY,
+    PASTE_FOLDER,
+    allowed,
+    destination,
+    post_rule,
+    record,
+    refuse_taken_title,
+    undo_rule,
+)
+from icecream.actions.write import new_uid as _new_uid
 from icecream.contract.models import FolderRef, Migrated, MigrateIn, RuleRef
 from icecream.errors import ApiError
-from icecream.grafana.errors import (
-    FolderNotFoundError,
-    GrafanaAdminAuthError,
-    GrafanaAPIError,
-    RuleNotFoundError,
-    failure,
-)
-from icecream.grafana.rule_cache import LiveRule
-from icecream.permissions import FolderPermission, check_folder_permission
+from icecream.grafana.errors import RuleNotFoundError, failure
+from icecream.permissions import FolderPermission
 from icecream.registry.store import RegistryStore
 from icecream.standard import sends_to_v2
 from icecream.urls import folder_url, parse_folder_url, rule_view_url
@@ -48,34 +49,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-CHOOSE_POLICY = "Choose a notification policy."
-PASTE_FOLDER = "Paste the folder's URL from Grafana; it contains /dashboards/f/."
 UNAVAILABLE = "This rule is no longer available for creation or migration."
 CHANGED = "This rule changed in Grafana after you opened it. Load it again to see the changes."
-DESTINATION_NEEDS_ACCESS = "The destination requires Grafana folder access."
-NOT_CREATED = "The v2 rule could not be created. The original is still in Grafana."
 NOT_DELETED = "The v2 rule was created. The original was not deleted."
-
-
-async def _fresh[T](call: Awaitable[T]) -> T:
-    """A Grafana read before any change: its failure is 502, never its text."""
-    try:
-        return await call
-    except Exception as exc:
-        raise _unavailable(exc) from exc
-
-
-async def _allowed(
-    services: Services, caller: Caller, folder_uid: str, level: FolderPermission
-) -> bool:
-    """The caller's permission on the folder, asked of Grafana now (never a cache). A folder
-    Grafana doesn't have grants nothing."""
-    try:
-        return await check_folder_permission(services.admin, folder_uid, caller, level)
-    except FolderNotFoundError:
-        return False
-    except Exception as exc:
-        raise _unavailable(exc) from exc
 
 
 async def _original(services: Services, uid: str) -> dict[str, Any]:
@@ -87,90 +63,9 @@ async def _original(services: Services, uid: str) -> dict[str, Any]:
         raise _unavailable(exc) from exc
 
 
-def _record(registry: RegistryStore, **row: Any) -> int:
-    """The migration's registry row and its id, or an exception: a failed write fails the
-    action (A2)."""
-    with registry.transaction() as tx:
-        return tx.insert_migration(**row)
-
-
 def _mark_deleted(registry: RegistryStore, row_id: int) -> None:
     with registry.transaction() as tx:
         tx.mark_original_deleted(row_id)
-
-
-def _new_uid() -> str:
-    """The copy's uid, chosen before the POST so a POST that fails can still be undone:
-    16 characters of `[A-Za-z0-9_-]`, as Grafana allows (at most 40)."""
-    return secrets.token_urlsafe(12)
-
-
-def _refused(exc: Exception) -> bool:
-    """Grafana answered the POST with a refusal, so nothing was made. Anything else (a timeout,
-    a lost connection, a 5xx) may have come after the rule was saved."""
-    if isinstance(exc, GrafanaAdminAuthError):
-        return True
-    return isinstance(exc, GrafanaAPIError) and exc.status_code < 500
-
-
-async def _create(services: Services, uid: str, rule: dict[str, Any]) -> LiveRule:
-    """POST the copy and put it in the cache (NF-2). A failure that may have saved it removes
-    it again, by its uid; when that fails too, the answer says the copy may exist (GR-5)."""
-    try:
-        created = await services.admin.create_editable_rule(rule)
-    except Exception as exc:
-        log.warning(
-            "[migrate] the copy %s of %s was not created: %s", rule["uid"], uid, failure(exc)
-        )
-        if not _refused(exc):
-            try:
-                await services.admin.delete_rule(rule["uid"])
-            except RuleNotFoundError:
-                pass  # never made
-            except Exception as undo:
-                log.error(
-                    "[migrate] the copy %s of %s may exist and was not removed: %s",
-                    rule["uid"],
-                    uid,
-                    failure(undo),
-                )
-                raise ApiError(
-                    502,
-                    "create_and_undo_failed",
-                    f"The v2 rule “{rule['title']}” may have been created in Grafana and could not "
-                    "be removed. Check the folder in Grafana, delete it if it is there, then try "
-                    "again.",
-                ) from exc
-        raise ApiError(502, "create_failed", NOT_CREATED) from exc
-    # What was sent, with what Grafana answered over it: an answer lacking a field is no 500.
-    answer = created if isinstance(created, dict) else {}
-    return services.rule_cache.put(
-        {**rule, **{key: value for key, value in answer.items() if value}}
-    )
-
-
-async def _undo(services: Services, uid: str, copy: LiveRule) -> NoReturn:
-    """The copy was made but not recorded: remove it, and say whether that worked (GR-5)."""
-    try:
-        await services.admin.delete_rule(copy.uid)
-    except RuleNotFoundError:
-        pass  # already gone
-    except Exception as exc:
-        log.error(
-            "[migrate] the copy %s of %s was neither recorded nor removed: %s",
-            copy.uid,
-            uid,
-            failure(exc),
-        )
-        raise ApiError(
-            503,
-            "record_and_undo_failed",
-            f"The v2 rule “{copy.title}” was created in Grafana but could not be recorded or "
-            "removed. Delete it in Grafana, then try again.",
-        ) from exc
-    services.rule_cache.drop(copy.uid)
-    log.warning("[migrate] the copy %s of %s was not recorded and was removed", copy.uid, uid)
-    raise ApiError(503, "record_failed", NOT_CREATED)
 
 
 async def _delete_original(
@@ -243,7 +138,7 @@ async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn)
         original = await _original(services, uid)
         source: str = original["folderUID"]
         level = FolderPermission.EDIT if body.delete_original else FolderPermission.VIEW
-        if not await _allowed(services, caller, source, level):
+        if not await allowed(services, caller, source, level):
             raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
         if original.get("updated") != body.updated:
             raise ApiError(409, "changed", CHANGED)  # GR-6
@@ -256,26 +151,20 @@ async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn)
 
         # 5. Edit on the destination.
         dest = chosen or source
-        if not await _allowed(services, caller, dest, FolderPermission.EDIT):
-            raise ApiError(403, "folder_access", DESTINATION_NEEDS_ACCESS)
-        title = await _fresh(services.admin.get_folder(dest))
-        if title is None:
-            raise ApiError(404, "not_found", FOLDER_NOT_FOUND)
+        title = await destination(services, caller, dest)
 
         # 6. Nothing is overwritten (GR-3).
         cloned = {**build_cloned_rule(original, labels, annotations, dest), "uid": _new_uid()}
-        in_dest = await _fresh(services.admin.list_rules_in_folder(dest))
-        if any(rule.get("title") == cloned["title"] for rule in in_dest):
-            raise ApiError(409, "title_exists", f"“{cloned['title']}” already exists in {title}.")
+        await refuse_taken_title(services, dest, title, cloned["title"])
 
         # 7. The copy, shown at once (NF-2).
-        copy = await _create(services, uid, cloned)
+        copy = await post_rule(services, cloned, original=uid)
 
         # 8. Its record. `folder_uid` is the destination of a clone and the original's folder of
         # a clone-and-delete: the legacy writer's rule, read by `rules._ORIGINAL_FOLDER_VIA` (A7).
         try:
             row_id = await run_in_threadpool(
-                _record,
+                record,
                 services.registry,
                 original_uid=uid,
                 original_title=original.get("title") or None,
@@ -288,7 +177,7 @@ async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn)
                 team_id=body.team,
             )
         except Exception:
-            await _undo(services, uid, copy)
+            await undo_rule(services, copy, original=uid)
         log.info("[migrate] %s migrated to %s", uid, copy.uid)
 
         # 9. The original, only after the copy and its record exist, and still under the lock:
