@@ -23,13 +23,19 @@ from typing import TYPE_CHECKING, Any
 from starlette.concurrency import run_in_threadpool
 
 from icecream.actions.payloads import SEND_ALERT, check_values
-from icecream.actions.reads import RULE_NEEDS_ACCESS, _standard, _team, _team_rules, _unavailable
-from icecream.actions.write import CHANGED, CHOOSE_POLICY, allowed, cache_answer, refuse
+from icecream.actions.reads import _standard, _team, _team_rules
+from icecream.actions.write import (
+    CHANGED,
+    CHOOSE_POLICY,
+    cache_answer,
+    edit_folder,
+    fresh_rule,
+    refuse,
+)
 from icecream.contract.models import EditIn, RuleRow, Saved
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.errors import RuleNotFoundError, failure
-from icecream.permissions import FolderPermission
 from icecream.rules import RULE_DELETED
 from icecream.standard import (
     OPERATOR_FIELD,
@@ -143,15 +149,6 @@ def _edit_v2(
     return changed
 
 
-async def _fresh_rule(services: Services, uid: str) -> dict[str, Any]:
-    try:
-        return await services.admin.get_rule(uid)
-    except RuleNotFoundError:
-        raise ApiError(404, "rule_deleted", RULE_DELETED) from None
-    except Exception as exc:
-        raise _unavailable(exc) from exc
-
-
 async def _row(
     services: Services, caller: Caller, team: TeamRecord, uid: str, folder_uid: str
 ) -> RuleRow:
@@ -168,11 +165,8 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
     team = await _team(services, body.team)  # an unknown team is a 404 before any check (A4)
 
     # 1. The rule, fresh, and Edit on the folder it is in now (A6).
-    original = await _fresh_rule(services, uid)
-    folder_uid: str = original.get("folderUID") or ""
-    # A rule with no folder grants nothing, as a folder Grafana doesn't have (`allowed`).
-    if not folder_uid or not await allowed(services, caller, folder_uid, FolderPermission.EDIT):
-        raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
+    original = await fresh_rule(services, uid)
+    folder_uid = await edit_folder(services, caller, original)
     # 2. The form is of this rule as it is (GR-6).
     if original.get("updated") != body.updated:
         raise ApiError(409, "changed", CHANGED)

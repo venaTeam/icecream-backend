@@ -1938,6 +1938,7 @@
       },
       "delete": {
         "summary": "Delete Rule",
+        "description": "Delete a rule in Grafana after the confirmation the screen asked, with its audit (ED-7).",
         "operationId": "delete_rule_api_rules__uid__delete",
         "parameters": [
           {
@@ -2019,16 +2020,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {

@@ -13,9 +13,10 @@ from starlette.concurrency import run_in_threadpool
 
 from icecream.actions import reads
 from icecream.actions.create import create_rule as create_new_rule
+from icecream.actions.delete import delete_rule as remove_rule
 from icecream.actions.edit import edit_rule as save_rule
 from icecream.actions.migrate import migrate as migrate_rule
-from icecream.contract import errors, not_built
+from icecream.contract import errors
 from icecream.contract.models import (
     Created,
     CreateIn,
@@ -102,6 +103,7 @@ async def edit_rule(uid: str, body: EditIn, caller: CallerDep, services: Service
     return await save_rule(services, caller, uid, body)
 
 
-@router.delete("/api/rules/{uid}", responses=errors(404, 409, 501))
-async def delete_rule(uid: str, team: str) -> Deleted:
-    not_built()
+@router.delete("/api/rules/{uid}", responses=errors(404, 409))
+async def delete_rule(uid: str, team: str, caller: CallerDep, services: ServicesDep) -> Deleted:
+    """Delete a rule in Grafana after the confirmation the screen asked, with its audit (ED-7)."""
+    return await remove_rule(services, caller, uid, team)

@@ -11,7 +11,7 @@ import secrets
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from icecream.actions.reads import FOLDER_NOT_FOUND, _unavailable
+from icecream.actions.reads import FOLDER_NOT_FOUND, RULE_NEEDS_ACCESS, _unavailable
 from icecream.errors import ApiError
 from icecream.grafana.errors import (
     FolderNotFoundError,
@@ -23,6 +23,7 @@ from icecream.grafana.errors import (
 from icecream.grafana.rule_cache import LiveRule
 from icecream.permissions import FolderPermission, check_folder_permission
 from icecream.registry.store import RegistryStore
+from icecream.rules import RULE_DELETED
 
 if TYPE_CHECKING:
     from icecream.deps import Caller, Services
@@ -61,6 +62,25 @@ async def allowed(
         return False
     except Exception as exc:
         raise _unavailable(exc) from exc
+
+
+async def fresh_rule(services: Services, uid: str) -> dict[str, Any]:
+    """The rule as Grafana has it now (never the cache): 404 `rule_deleted` when it has none."""
+    try:
+        return await services.admin.get_rule(uid)
+    except RuleNotFoundError:
+        raise ApiError(404, "rule_deleted", RULE_DELETED) from None
+    except Exception as exc:
+        raise _unavailable(exc) from exc
+
+
+async def edit_folder(services: Services, caller: Caller, rule: dict[str, Any]) -> str:
+    """The folder the fresh rule is in now, once the caller has Edit on it (A6, GR-2). A rule
+    with no folder grants nothing, as a folder Grafana doesn't have (`allowed`)."""
+    folder_uid: str = rule.get("folderUID") or ""
+    if not folder_uid or not await allowed(services, caller, folder_uid, FolderPermission.EDIT):
+        raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
+    return folder_uid
 
 
 async def destination(services: Services, caller: Caller, folder_uid: str) -> str:
