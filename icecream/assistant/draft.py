@@ -40,7 +40,7 @@ def validate_draft(
         required = bool(field.get("required"))
         constraints = field.get("constraints") or {}
         if name == OPERATOR_FIELD:
-            problem = _operator_problem(labels, operators, required, shown)
+            problem = operator_problem(labels, operators, required, shown)
             if problem:
                 add(name, location, problem)
             continue
@@ -84,7 +84,7 @@ def _constraint_problem(name: str, value: str, constraints: Mapping[str, Any]) -
     return None
 
 
-def _operator_problem(
+def operator_problem(
     labels: Mapping[str, Any], operators: list[str], required: bool, shown: list[str]
 ) -> str | None:
     keys = [key for key in labels if key.startswith(OPERATOR_LABEL_PREFIX)]
