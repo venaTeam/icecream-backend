@@ -420,12 +420,14 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
         usage,
         query_access=ViewCache(services.clock),
     )
-    # The model's name only: never LLM_BASE_URL (it may hold credentials) or the key.
-    log.info(
-        "Assistant on: model %s, dry run %s, metrics %s",
-        settings.llm_model,
-        "on" if settings.dry_run_enabled else "off",
-        "on" if settings.metrics_token is not None else "off",
+    # Through Icecream's own log (a stdlib INFO line is dropped). The model's name only: never
+    # LLM_BASE_URL (it may hold credentials) or the key.
+    shared_log.info(
+        "assistant.on",
+        "Assistant on: model {model}, dry run {dry_run}, metrics {metrics}",
+        model=settings.llm_model,
+        dry_run="on" if settings.dry_run_enabled else "off",
+        metrics="on" if settings.metrics_token is not None else "off",
     )
     app.state.assistant = runtime
     app.include_router(router)

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from dataclasses import replace
 from typing import Any
 
@@ -855,11 +854,12 @@ def test_a_card_for_an_operator_the_person_cannot_see_is_refused(
 
 
 def test_mount_says_the_assistant_is_on_and_names_only_the_model(
-    settings: Settings, caplog: pytest.LogCaptureFixture
+    settings: Settings, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """M5: one line at startup; never the model URL's credentials or the key."""
-    caplog.set_level(logging.INFO, logger="icecream.assistant.routes")
+    capsys.readouterr()
     memory_app(settings)
-    [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Assistant on")]
-    assert line == "Assistant on: model test-model, dry run off, metrics on"
-    assert "sk-LLMKEY-canary" not in caplog.text and "llm.test" not in caplog.text
+    text = capsys.readouterr().err
+    [line] = [line for line in text.splitlines() if "assistant.on" in line]
+    assert "Assistant on: model test-model, dry run off, metrics on" in line
+    assert "sk-LLMKEY-canary" not in text and "llm.test" not in text
