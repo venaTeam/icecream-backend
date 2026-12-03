@@ -253,6 +253,7 @@ They print counts only; an error prints one fixed line and exits non-zero.
    every project, and without it you ask each project's owner):
 
    ```bash
+   LEGACY_HOSTS=$(sed -n 's/^LEGACY_HOSTS=//p' "$VALUES_DIR/values.env")
    for host in ${LEGACY_HOSTS//,/ }; do
      oc get route -A -o custom-columns=PROJECT:.metadata.namespace,NAME:.metadata.name,HOST:.spec.host | grep -F "$host"
    done
