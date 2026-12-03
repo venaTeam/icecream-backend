@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
-from typing import Literal
+from datetime import UTC, date, datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
+# An instant on the wire says it is UTC ("...Z"): a browser reads a time with no offset as its own
+# local time. SQL Server's DATETIME2 columns come back naive, and they hold UTC. Not a `type`
+# alias: that would put an "Instant" schema in the OpenAPI file in place of date-time.
+Instant = Annotated[
+    datetime,
+    AfterValidator(lambda t: t.astimezone(UTC) if t.tzinfo else t.replace(tzinfo=UTC)),
+]
 type SchemaVersion = Literal["v1", "v2"]
 type State = Literal[
     "delete_first",
@@ -125,7 +132,7 @@ class StandardField(BaseModel):
 class MigrationRef(BaseModel):
     copy_uid: str
     copy_title: str
-    migrated_at: datetime
+    migrated_at: Instant
 
 
 class RuleRef(BaseModel):
@@ -166,7 +173,7 @@ class FolderSection(BaseModel):
 
 
 class RulesPage(BaseModel):
-    as_of: datetime
+    as_of: Instant
     stale: bool
     counts: dict[State, int]
     omitted_folders: int
@@ -202,7 +209,7 @@ class RulePage(BaseModel):
     alerts: list[RuleAlert]
     what_to_fix: list[Problem]
     migration: MigrationInfo
-    as_of: datetime
+    as_of: Instant
     stale: bool
 
 
@@ -212,7 +219,7 @@ class FolderRules(BaseModel):
         description="Not migrated first (Ready to migrate, Review, Fix the noise, Delete), then the migrated."
     )
     v2: list[RuleRow] = Field(description="By state, then title.")
-    as_of: datetime
+    as_of: Instant
     v1_left: int = Field(description="The v1 rules not migrated.")
     v1_migrated: int
 
@@ -232,8 +239,8 @@ class Resolved(BaseModel):
 
 class WeekRef(BaseModel):
     key: date
-    window_start: datetime
-    window_end: datetime
+    window_start: Instant
+    window_end: Instant
     latest: bool
 
 
@@ -405,8 +412,8 @@ class AlertPage(BaseModel):
     week: WeekRef
     alert: AlertRow
     active_seconds: int | None
-    first_seen: datetime
-    last_seen: datetime
+    first_seen: Instant
+    last_seen: Instant
     node_name: str | None
     severity: str | None
     key: str
