@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import threading
 import time
@@ -41,7 +42,7 @@ from icecream.rules import TeamRules, load_team_rules, viewable_uids
 from icecream.sql import open_pool
 from icecream.states import Bit
 from icecream.teams import TeamRecord, TeamStore
-from icecream.weekly import RuleGroup, Week, WeeklyReader
+from icecream.weekly import LOUDEST_SQL, RuleGroup, Week, WeeklyReader
 from tests.conftest import GRAFANA, FakeClock, mock_permissions
 from tests.integration.test_rules_route import (
     PREFIX,
@@ -518,6 +519,56 @@ def test_an_org_admin_sees_the_loudest_of_every_folder(
     team_id = hidden_loudest(pool, grafana)
 
     assert read(client, team_id).json()["side"]["loudest"]["component"] == "postgres"
+
+
+# `LOUDEST_SQL` before it joined the visible rules by HASH: the same rows, but SQL Server parsed the
+# JSON again for each alert (36 s for 50,000 alerts and 2,500 rules).
+LOUDEST_IN_FORM = """SELECT TOP 1 alert_id, application, component, events FROM icecream_alerts
+WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
+  AND (rule_uid IS NULL OR rule_uid IN
+       (SELECT uid COLLATE Latin1_General_100_BIN2
+        FROM OPENJSON(:visible) WITH (uid NVARCHAR(256) '$')))
+ORDER BY events DESC, first_seen, alert_id"""
+
+
+def test_the_loudest_statement_answers_as_before_its_hash_join(pool: WebDatabasePool) -> None:
+    """Every filter of OV-5 gives the same row (or none) with the HASH join as with the IN: the
+    ties of events (the earliest seen, then the lowest id), an alert with no rule, a rule that is
+    not visible, a uid that differs by case only, the empty list and an application with none."""
+    team_id = team(pool, "Hash Join", API)
+    rows = [
+        *alert(rule("a"), 0, n=3, events=40, app="shop"),
+        *alert(rule("b"), 0, n=2, events=40, app="cart"),  # ties with `a`
+        *alert(rule("c"), 0, events=90, app="cart"),
+        *alert(None, 0, n=2, events=30, app="shop"),
+        *alert(rule("Case"), 0, events=80, app="shop"),
+        *alert(rule("d"), 0, events=95, app="shop"),
+    ]
+    run_id = publish(pool, team_id, "hash", WEEK_2, rows)
+    uids = {name: f"{PREFIX}{rule(name)}" for name in ("a", "b", "c", "d", "Case")}
+    visible_sets = [
+        [],
+        [uids["a"]],
+        [uids["a"], uids["b"]],
+        [uids["c"], uids["d"]],
+        [*uids.values()],
+        [uids["Case"].lower()],  # the binary collation: not `Case`
+        [uids["Case"]],
+        [uids["a"], uids["a"], "icecream-it-ov-unknown"],  # a rule twice, one that is nowhere
+    ]
+    seen = set()
+    for visible in visible_sets:
+        for app in (None, "shop", "cart", "nobody"):
+            params = {"run_id": run_id, "app": app, "visible": json.dumps(visible)}
+            with pool.connect() as db:
+                now, before = (
+                    db.query_one(LOUDEST_SQL, params),
+                    db.query_one(LOUDEST_IN_FORM, params),
+                )
+            assert now == before, (visible, app)
+            seen.add(None if now is None else bytes(now["alert_id"]).hex())
+    # The cases were not all one answer: some alert of each kind, and no alert at all.
+    assert len(seen) >= 5 and None in seen
 
 
 def local_pool() -> WebDatabasePool:

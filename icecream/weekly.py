@@ -274,13 +274,17 @@ ORDER BY application"""
 PHASE_SQL = """SELECT phase_derived AS phase FROM portal_reviews
 WHERE team_id = :team_id AND run_id = :run_id"""
 
-# OV-5: the loudest alert among those with no rule and those of the rules in `:visible`.
-LOUDEST_SQL = """SELECT TOP 1 alert_id, application, component, events FROM icecream_alerts
-WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
-  AND (rule_uid IS NULL OR rule_uid IN
-       (SELECT uid COLLATE Latin1_General_100_BIN2
-        FROM OPENJSON(:visible) WITH (uid NVARCHAR(256) '$')))
-ORDER BY events DESC, first_seen, alert_id"""
+# OV-5: the loudest alert among those with no rule and those of the rules in `:visible`. A HASH
+# join, as in ALERTS_SQL: as `rule_uid IN (SELECT ... FROM OPENJSON(:visible))` SQL Server parses
+# the JSON again for each alert, 36 s for a week of 50,000 alerts and 2,500 rules and more with
+# more rules (docs/performance/icecream-reads.md). A rule listed twice is no matter: one row is read.
+LOUDEST_SQL = """SELECT TOP 1 a.alert_id, a.application, a.component, a.events
+FROM icecream_alerts AS a
+LEFT HASH JOIN OPENJSON(:visible)
+    WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS v ON v.uid = a.rule_uid
+WHERE a.run_id = :run_id AND (:app IS NULL OR a.application = :app)
+  AND (a.rule_uid IS NULL OR v.uid IS NOT NULL)
+ORDER BY a.events DESC, a.first_seen, a.alert_id"""
 
 # RP-2: the alerts of one rule in one week, most events first.
 RULE_ALERTS_SQL = """SELECT window_start, window_end, run_id, alert_id, alert_schema, application,

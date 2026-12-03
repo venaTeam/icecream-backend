@@ -6,50 +6,82 @@ Measured on 2026-12-03 with `scripts/benchmark_reads.py`, on the data of alerts-
 
 ## Result
 
-**NF-1 is not met.** The Overview of the heaviest team (a week of 50,000 alerts, 2,500 rules) takes
-36 s alone and more than 60 s with other requests at the same time, which is the SQL timeout, so it
-answers 503. The statement is `LOUDEST_SQL`. Every other team meets every target.
+**NF-1 is met for every team alone and for the 99 other teams under load, and not for the 50,000-alert
+team when 8 requests are in flight and 1 in 5 is its own.** There were two rounds:
 
-NF-1: 95% of answers within 500 ms (Overview, Action plan) and 750 ms (Alerts, Rules). Each run is
-400 requests, 100 for each route, 8 at a time, each for a random team and week of 27, unless
-the table says otherwise.
+- Round 1 (commit 8a5441d): the heaviest team's Overview took 36 s alone and more than 60 s under
+  load, which is the SQL timeout, so it answered 503. The statement was `LOUDEST_SQL`.
+- Round 2 (this file's commit): `LOUDEST_SQL` joins the visible rules with `LEFT HASH JOIN
+  OPENJSON`. The Overview of that team is 366 ms alone. Under the load of the brief's command the
+  four routes are still at 5.9 to 6.7 s p95, with no request failing, and the time is queueing
+  for one worker (below).
+
+NF-1: 95% of answers within 500 ms (Overview, Action plan) and 750 ms (Alerts, Rules). Each of the
+first two runs is 400 requests, 100 for each route, 8 at a time, each for a random team and week of
+27.
 
 | Run | Route | p50 ms | p95 ms | max ms | Target | Met | Failed |
 |---|---|---:|---:|---:|---:|---|---:|
-| The brief's command (1) | Overview | 341.6 | 61,700.9 | 62,454.5 | 500 | no | 19 |
+| **1. The brief's command**, 20% of the requests for the heavy team. Before | Overview | 341.6 | 61,700.9 | 62,454.5 | 500 | no | 19 |
 | | Action plan | 224.0 | 1,249.2 | 2,608.4 | 500 | no | 0 |
 | | Alerts | 386.6 | 3,565.4 | 4,762.4 | 750 | no | 0 |
 | | Rules | 219.5 | 2,043.1 | 2,989.3 | 750 | no | 0 |
-| Teams drawn at random, no extra share for the heavy team (2) | Overview | 169.9 | 359.0 | 39,188.4 | 500 | yes | 0 |
+| After | Overview | 137.3 | 5,859.9 | 6,482.9 | 500 | no | 0 |
+| | Action plan | 113.6 | 5,849.8 | 6,449.2 | 500 | no | 0 |
+| | Alerts | 217.2 | 6,704.9 | 7,169.7 | 750 | no | 0 |
+| | Rules | 131.7 | 5,873.8 | 6,408.4 | 750 | no | 0 |
+| **2. No extra share for the heavy team** (`--heavy-share 0`). Before | Overview | 169.9 | 359.0 | 39,188.4 | 500 | yes | 0 |
 | | Action plan | 143.6 | 280.3 | 777.0 | 500 | yes | 0 |
 | | Alerts | 232.1 | 344.3 | 1,148.0 | 750 | yes | 0 |
 | | Rules | 123.3 | 259.2 | 817.1 | 750 | yes | 0 |
-| The heavy team alone, one request at a time, 5 each (3) | Overview | 36,413.6 | 36,650.3 | 36,650.3 | 500 | no | 0 |
+| After | Overview | 159.3 | 283.7 | 1,010.5 | 500 | yes | 0 |
+| | Action plan | 140.5 | 264.4 | 1,494.5 | 500 | yes | 0 |
+| | Alerts | 219.9 | 398.3 | 1,328.3 | 750 | yes | 0 |
+| | Rules | 106.5 | 250.2 | 1,457.6 | 750 | yes | 0 |
+| **3. The heavy team alone, one request at a time**, 5 each. Before | Overview | 36,413.6 | 36,650.3 | 36,650.3 | 500 | no | 0 |
 | | Action plan | 465.6 | 554.5 | 554.5 | 500 | no | 0 |
 | | Alerts | 554.6 | 576.7 | 576.7 | 750 | yes | 0 |
 | | Rules | 309.2 | 319.8 | 319.8 | 750 | yes | 0 |
+| After | Overview | 365.6 | 485.0 | 485.0 | 500 | yes | 0 |
+| | Action plan | 346.0 | 392.2 | 392.2 | 500 | yes | 0 |
+| | Alerts | 479.9 | 585.6 | 585.6 | 750 | yes | 0 |
+| | Rules | 297.5 | 355.9 | 355.9 | 750 | yes | 0 |
+| **4. The heavy team alone, 8 at a time**, 20 each (after only) | Overview | 5,701.8 | 6,274.3 | 6,511.1 | 500 | no | 0 |
+| | Action plan | 5,784.2 | 6,351.0 | 6,451.1 | 500 | no | 0 |
+| | Alerts | 6,687.6 | 6,963.4 | 7,056.3 | 750 | no | 0 |
+| | Rules | 5,765.8 | 6,088.6 | 6,234.5 | 750 | no | 0 |
 
 1. `--requests 400 --concurrency 8`, 20% of the requests for the heavy team (`--heavy-share 0.2`,
-   the default). With more than 5% of the requests for one team, the p95 is that team's. 24 of the
-   100 Overview requests were the heavy team's: 19 failed at the 60 s SQL timeout and the other 5
-   took close to 60 s.
+   the default). With more than 5% of the requests for one team, the p95 is that team's: in the
+   run after, the heavy team's own p50 is 5.5 s (Overview), 5.7 s (Action plan), 6.3 s (Alerts) and
+   5.6 s (Rules), and the p50 over all requests, 114 to 217 ms, is the other teams'. The run took 68 s, from 219 s.
 2. `--heavy-share 0`: the 100 teams at the same odds, so the heavy team is about 1% of the requests.
-   The one Overview of it in this run took 39 s, and is the max.
+   The one Overview of it before took 39 s, and was the max.
 3. `--heavy-share 1 --concurrency 1 --requests 20`, with `SQL_REQUEST_TIMEOUT_MS=600000` so the
-   Overview can finish.
+   Overview could finish before.
+4. `--heavy-share 1 --concurrency 8 --requests 80`: 58 s for 80 requests, 1.4 requests a second.
 
-In run 1, the Action plan, Alerts and Rules of the heavy team wait for a connection: the pool has 10,
-and up to 8 of them were held for 60 s each by the Overview's statement. Their numbers in run 1 are
-not their own. Run 3 is: the heavy team's Action plan is 466 ms p50 and 555 ms p95 (RULE_GROUPS_SQL
-176 ms, the rest is the 5,000-rule snapshot and building the page), just over the target; its Alerts
-and Rules meet theirs. Run again after the fix below.
+### Why run 1 and run 4 are still over
 
-### The slow statement
+Run 3 is the cost of one request for the heavy team: 300 to 490 ms, of which `RULE_GROUPS_SQL` is
+80 to 170 ms (called twice, for the latest week and the chosen one) and the rest is Python (the
+5,000-rule snapshot, the team's 2,500 rules, the page). Run 4 puts 8 of them in flight: the
+benchmark's process is at about 280% CPU and SQL Server at about 100% of one of its 10 CPUs
+(`ps` and `docker stats`, sampled every 5 s), so the app, not SQL Server, is what is full: it
+answers 1.4 heavy requests a second with 8 in flight (2.6 a second one at a time), so each of 8
+in flight waits for the others, 5.8 s. The statements' p95 in run 1 (`RULE_GROUPS_SQL` 2.9 s) is the same wait, as
+`Database.query` is timed to the last row converted. No statement is slow: `LOUDEST_SQL` is 97 ms
+p95 and the others are under 600 ms, and a second worker would shorten the wait, but nothing here
+shows that a worker's service time is within NF-1 for a team of this size (366 ms for the Overview
+is already 73% of its target). No profile of the Python part has been made.
+
+### The statement fixed in round 2
 
 `LOUDEST_SQL` in `icecream/weekly.py` (`WeeklyReader.loudest`, OV-5) finds the loudest alert among
-those of the rules the caller may View: `rule_uid IN (SELECT uid FROM OPENJSON(:visible) ...)`. With
-that shape SQL Server parses the JSON again for each alert, so the time is the alerts of the week
-times the rules in `:visible`. For the heavy team's newest week (50,000 alerts), measured directly:
+those of the rules the caller may View. It was `rule_uid IN (SELECT uid FROM OPENJSON(:visible)
+...)`: with that shape SQL Server parses the JSON again for each alert, so the time is the alerts
+of the week times the rules in `:visible`. For the heavy team's newest week (50,000 alerts),
+measured directly before:
 
 | Rules in `:visible` | Time |
 |---:|---:|
@@ -58,33 +90,52 @@ times the rules in `:visible`. For the heavy team's newest week (50,000 alerts),
 | 600 | 15.4 s |
 | 2,500 (an org Admin, all of the team's rules) | 36 s alone, 60 s and over under load |
 
-The plan seeks `run_icecream_alerts` on `run_id`, so the plan check passes: the cost is in the
-OPENJSON, which the plan's estimate does not show (est. cost 4.3). `ALERTS_SQL` and `FACTS_JOIN`
-had the same trap and use `LEFT HASH JOIN OPENJSON`; see the comment in `icecream/lane_sql.py`.
+The plan seeked `run_icecream_alerts` on `run_id`, so the plan check passed: the cost was in the
+OPENJSON, which the plan's estimate did not show (est. cost 4.3). It is now `LEFT HASH JOIN
+OPENJSON ... AS v ON v.uid = a.rule_uid` with `a.rule_uid IS NULL OR v.uid IS NOT NULL`, as
+`ALERTS_SQL` and `FACTS_JOIN` do (see the comment in `icecream/lane_sql.py`).
 
-A candidate, measured and **not applied** (the brief says to record the slow statement, not to tune
-it): the same statement as a hash join,
+| `LOUDEST_SQL` | Before | After |
+|---|---:|---:|
+| Heavy team alone (run 3), p50 / p95 | 36,098 / 36,300 ms | 66.2 / 101.7 ms |
+| Run 1, p50 / p95 of the statement | 55.0 / 60,111 ms | 18.3 / 97.0 ms |
+| Run 4, p95 | not run | 185 ms |
+| Direct, 2,500 rules | 36 s | 50 to 63 ms |
 
-```sql
-SELECT TOP 1 a.alert_id, a.application, a.component, a.events FROM icecream_alerts AS a
-LEFT HASH JOIN OPENJSON(:visible) WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS v
-  ON v.uid = a.rule_uid
-WHERE a.run_id = :run_id AND (:app IS NULL OR a.application = :app)
-  AND (a.rule_uid IS NULL OR v.uid IS NOT NULL)
-ORDER BY a.events DESC, a.first_seen, a.alert_id
-```
+`tests/integration/test_overview_route.py::test_the_loudest_statement_answers_as_before_its_hash_join`
+runs the old statement (kept in the test) and the new one for 8 sets of visible rules and 4
+application filters on a seeded week (ties of events, an alert with no rule, a rule not visible, a
+uid that differs by case, the empty list, a rule twice) and demands the same row; the Overview
+tests of the route pin the loudest alert as well.
 
-took 40 to 108 ms for 20 rules and 50 to 63 ms for 2,500, and gave the same alert as `LOUDEST_SQL`
-for 20 rules (not checked for 2,500, where `LOUDEST_SQL` does not finish in time). Whoever changes it
-runs `tests/integration/test_overview_route.py`, which has the loudest alert's rules.
+### Other statements with the same pattern
 
-### Statements, run 1
+Of the statements of Overview and Action plan, only `LOUDEST_SQL` had an OPENJSON in a subquery
+(`FIND_WEEK_SQL`, `RULE_GROUPS_SQL`, `APPLICATIONS_SQL` and `PHASE_SQL` have none). One more was
+found in Alerts, and **not changed**, since it is outside the statements of the ruling and the
+benchmark does not search: `ALERTS_SQL` has `a.rule_uid IN (SELECT uid ... FROM OPENJSON(:title_uids)
+...)` for the rules whose title has the search text. On the heavy team's newest week, measured
+directly (3 runs of each, ms):
 
-p95 of the statements of the whole run (`out/icecream-reads.json`, `statements`), in ms:
-`LOUDEST_SQL` 60,111 (100 calls), `ALERTS_SQL` 1,600, `RULE_GROUPS_SQL` 631 (781 calls: two for each
-request, the latest week and the chosen one), `LETTERS_SQL` 152, `PHASE_SQL` 95, `APPLICATIONS_SQL`
-92, `FIND_WEEK_SQL` 56. In run 2 (no extra share): `LOUDEST_SQL` 136, `ALERTS_SQL` 108,
-`RULE_GROUPS_SQL` 35; the one slow call is the heavy team's `LOUDEST_SQL`, 38 s.
+| Alerts | Time |
+|---|---:|
+| No search | 166 to 262 |
+| Search, no rule's title has it | 271 to 595 |
+| Search, 20 titles | 339 to 382 |
+| Search, 600 titles | 1,811 to 1,866 |
+| Search, 2,500 titles | 4,596 to 4,697 |
+
+It grows with the titles that match, as `LOUDEST_SQL` did. The same hash join on `:title_uids` is
+the candidate; it needs a search on the page of an Alerts request to be benchmarked first.
+
+### Statements
+
+p95 of the statements of the whole run (`out/icecream-reads.json`, `statements`), in ms, after:
+`RULE_GROUPS_SQL` 2,875 (781 calls: two for each request, the latest week and the chosen one; the
+queueing above), `LETTERS_SQL` 571, `ALERTS_SQL` 334, `LOUDEST_SQL` 97, `APPLICATIONS_SQL` 46,
+`PHASE_SQL` 22, `FIND_WEEK_SQL` 18. Before: `LOUDEST_SQL` 60,111, `ALERTS_SQL` 1,600,
+`RULE_GROUPS_SQL` 631, `LETTERS_SQL` 152, `PHASE_SQL` 95, `APPLICATIONS_SQL` 92, `FIND_WEEK_SQL` 56.
+In run 2 after: none over 135 ms p95 (`ALERTS_SQL` 134, `RULE_GROUPS_SQL` 50, `LOUDEST_SQL` 49).
 
 ## Environment
 
@@ -134,20 +185,24 @@ seek must pass.
 **Every statement seeks on `run_id`**, both on an empty `alerts_bi_test` (19 cases in 7 s) and on
 the full-size data above (19 cases in 37 s): `ix_run_icecream_alerts_rule` for the groups, the
 applications, the letters, the To fix count and History, `pk_run_icecream_alerts` for the loudest
-alert and the page's rows. No index is needed, and no case is marked `xfail`.
+alert and the page's rows. No index is needed, and no case is marked `xfail`. The 19 cases pass
+again with `LOUDEST_SQL`'s hash join, which still seeks on `run_id`.
 
 A plan check does not see a slow statement that seeks: `LOUDEST_SQL` passes it.
 
 ## Open questions
 
-1. **`LOUDEST_SQL` (decision for the owner of `weekly.py`).** Join the visible rules with
-   `LEFT HASH JOIN OPENJSON`, as above, and run this benchmark again with the same command; the
-   heavy team's Action plan (555 ms p95 alone) may still be over 500 ms and would then be the next
-   statement to read (`RULE_GROUPS_SQL` 176 ms and the building of the page).
-2. **An index on `run_icecream_alerts`:** none needed by these reads. Nothing is proposed to admin.
-3. **The plan-check workflow** (`.github/workflows/plan-check.yml`) is written and was never run:
+1. **The heavy team under load (decision).** Alone it meets NF-1 on all four routes (run 3), and the
+   app answers 1.4 of its requests a second (run 4), so 8 in flight at 20% of the load wait
+   5.8 s. Whether NF-1 means that load, what share of the requests a 50,000-alert team can be, and
+   whether a second worker or a cut of the Python part (no profile yet) is the answer, are for
+   Yarin and Segev; the benchmark's flags make each case one command.
+2. **The search in Alerts** has the pattern `LOUDEST_SQL` had, on `:title_uids` (4.6 s for 2,500
+   titles); see above. Not changed here.
+3. **An index on `run_icecream_alerts`:** none needed by these reads. Nothing is proposed to admin.
+4. **The plan-check workflow** (`.github/workflows/plan-check.yml`) is written and was never run:
    nothing is pushed. It needs Yarin's approval, a secret `ADMIN_REPO_TOKEN` that can read
    alerts-bi-admin, and the `ref` of admin's branch with migrations 024 to 027 until they merge.
-4. **How much of the load is the heavy team's.** NF-1 says "a week of 50,000 alerts", not how many
+5. **How much of the load is the heavy team's.** NF-1 says "a week of 50,000 alerts", not how many
    requests are for such a team. Run 1 gives it 20%, so the p95 is its p95; run 2 gives it 1%. The
    spec could say which one it means.
