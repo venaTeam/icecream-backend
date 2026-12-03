@@ -146,7 +146,8 @@ class TestAdminToken:
             Settings.from_env({"GRAFANA_ADMIN_USERNAME": "admin", "GRAFANA_ADMIN_PASSWORD": "pw"})
         with pytest.raises(ValueError, match="GRAFANA_ADMIN_TOKEN"):
             create_app(Settings())
-        assert Settings.from_env({"GRAFANA_ADMIN_TOKEN": "glsa_x"}).grafana_admin_token == "glsa_x"
+        settings = Settings.from_env({"GRAFANA_ADMIN_TOKEN": "glsa_x", "SESSION_SECRET": "s" * 16})
+        assert settings.grafana_admin_token == "glsa_x"
 
     def test_the_admin_client_takes_a_token_only(self) -> None:
         http = httpx.AsyncClient()

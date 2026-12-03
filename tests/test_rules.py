@@ -573,7 +573,10 @@ class TestAdminVariants:
     def test_a_grafana_sub_path(self, mock: respx.MockRouter) -> None:
         grafana = f"{GRAFANA}/grafana"
         settings = Settings(
-            grafana_url=grafana, compliance_service_url=COMPLIANCE, grafana_admin_token=ADMIN_TOKEN
+            grafana_url=grafana,
+            compliance_service_url=COMPLIANCE,
+            grafana_admin_token=ADMIN_TOKEN,
+            session_cookie_secure="auto",
         )
         mock.get(f"{grafana}/api/user").respond(json={"id": 1, "login": USERNAME, "orgId": 1})
         mock.get(f"{grafana}/api/user/teams").respond(json=[{"id": 7, "name": "ops"}])

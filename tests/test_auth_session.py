@@ -130,6 +130,8 @@ class TestLogin:
             ("auto", "https, http", True),
             ("auto", "http", False),
             ("true", "http", True),
+            # The default: an edge-TLS proxy forwards http.
+            (Settings().session_cookie_secure, "http", True),
             ("false", "https", False),
         ]:
             settings = Settings(

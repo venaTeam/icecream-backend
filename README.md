@@ -19,6 +19,9 @@ poetry run ruff check . && poetry run mypy icecream && poetry run pytest -q -m "
 poetry run python -m icecream   # serve on UI_BACKEND_PORT (default 3000)
 ```
 
+`SESSION_SECRET` is required; the session cookie is `Secure` by default (`SESSION_COOKIE_SECURE=auto`
+for plain-http local runs, as in `.env.example`).
+
 ## SQL Server
 
 All SQL lives in alerts-bi-admin's migrations; this repository has none. Set up the database

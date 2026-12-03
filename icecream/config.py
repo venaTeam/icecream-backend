@@ -34,7 +34,8 @@ class Settings:
     session_touch_interval_seconds: float = 300
     # How often a session's user is re-checked with the admin account.
     session_recheck_hours: float = 24
-    session_cookie_secure: str = "auto"
+    # "true" by default: behind a TLS-terminating proxy the app itself sees http.
+    session_cookie_secure: str = "true"
     log_level: str = "info"
     cors_origins: tuple[str, ...] = ("http://localhost:5173",)
     # The service-account token (glsa_...): every Grafana call after sign-in uses it.
@@ -79,8 +80,11 @@ class Settings:
                 errors.append(f"{name} must be one of {', '.join(allowed)}")
             return value
 
-        session_secret = env.get("SESSION_SECRET", defaults.session_secret)
-        if len(session_secret) < MIN_SESSION_SECRET_LENGTH:
+        # Required: the dataclass default is a known value, for tests only.
+        session_secret = env.get("SESSION_SECRET", "")
+        if not session_secret:
+            errors.append("SESSION_SECRET must be set")
+        elif len(session_secret) < MIN_SESSION_SECRET_LENGTH:
             errors.append(f"SESSION_SECRET must be at least {MIN_SESSION_SECRET_LENGTH} characters")
 
         settings = cls(
