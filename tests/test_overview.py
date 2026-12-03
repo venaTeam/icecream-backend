@@ -178,6 +178,18 @@ def test_a_v1_alert_of_a_rule_that_is_v2_now_is_migrated() -> None:
     assert result.problems[0].problem == "heartbeat"  # the problems are the alerts' own
 
 
+def test_a_v1_alert_of_a_deleted_v2_rule_is_rule_deleted() -> None:
+    """The ST-1 clause is for a v2 rule that lives: a gone one is Deleted (WK-10, RS-6)."""
+    cpu = RULES["cpu"].uid
+    rules = build(snapshot(without=(cpu,)), latest=groups(only=("cpu",)))
+    assert rules.state(cpu) == "deleted" and rules.facts(cpu).schema == "v2"  # type: ignore[union-attr]
+    old_alert = [RuleGroup(cpu, "v1", int(Bit.HEARTBEAT), True, 3, 6, 30)]
+
+    result = overview(rules, old_alert)
+
+    assert boxes(panel(result, "v1")) == [("deleted", 3, None)]
+
+
 def test_problems_count_distinct_rules_and_every_group() -> None:
     both = [
         RuleGroup("a", "v1", int(Bit.STUCK), True, 2, 1, 5),

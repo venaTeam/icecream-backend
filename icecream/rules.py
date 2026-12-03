@@ -418,7 +418,7 @@ async def load_team_rules(
     when the team has none), so a page reads the week it was built from and no other.
 
     `app` filters the chosen week's groups only: the states stay those of the unfiltered latest
-    week (RS-6). A rule of the chosen week is the team's though it fired in no later week or sits
+    week (RS-6), and so do the team's rules. A rule of the chosen week is the team's though it fired in no later week or sits
     in no folder of the team, and so is the original of one of its live migrations, even deleted
     with it (WK-10, RS-3)."""
     # Grafana, the weeks' groups and the registry's own rules at once.
@@ -429,7 +429,14 @@ async def load_team_rules(
         run_in_threadpool(services.registry.originals_of_team, team.team_id, team.folder_uids),
     )
     made = frozenset(made_here)
-    extra = {g.rule_uid for g in chosen if g.rule_uid is not None} | {
+    # The numbers of rules are live (OV-5), so the filter does not decide which rules there are:
+    # with one, `chosen` holds one application's rules only, and the week's own are read again.
+    fired = (
+        await run_in_threadpool(services.weekly.rule_uids, chosen_week.run_id)
+        if app is not None and chosen_week is not None
+        else [g.rule_uid for g in chosen if g.rule_uid is not None]
+    )
+    extra = {*fired} | {
         row.original_uid
         for row in migrations
         if row.original_uid is not None and row.created_uid in snapshot.rules

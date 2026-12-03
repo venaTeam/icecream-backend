@@ -108,8 +108,9 @@ def review_lane(mask: int) -> State:
 
 def v1_alerts_migrated(rule: RuleFacts) -> bool:
     """Whether the v1 alerts of this rule are Already migrated: the rule was migrated, or it
-    sends to Appchi V2 now (ST-1). The SQL facts of the Alerts filter use this one rule too."""
-    return rule.migrated or rule.schema == "v2"
+    sends to Appchi V2 now (ST-1); a v2 rule that is gone is Deleted, as `rule_state` says. The SQL
+    facts of the Alerts filter use this one rule too."""
+    return rule.migrated or (rule.schema == "v2" and not rule.deleted)
 
 
 def alert_lane(alert: AlertFacts, rule: RuleFacts | None) -> State:

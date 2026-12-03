@@ -14,6 +14,7 @@ from icecream.contract import errors, not_built
 from icecream.contract.models import (
     AlertPage,
     AlertsPage,
+    Loudest,
     Overview,
     Plan,
     Problem,
@@ -60,19 +61,20 @@ async def overview(
     if chosen is None:
         return build_overview(team, rules, None, [], "no_data", None, False)
     weekly = services.weekly
-    # Only the loudest alert needs the caller's View; every total counts every alert (GR-2).
-    viewable = await FolderAccess(services.admin, caller, services.view_cache).can_view_all(
-        rules.folders
-    )
-    applications, phase, loudest = await asyncio.gather(
+    access = FolderAccess(services.admin, caller, services.view_cache)
+
+    async def loudest() -> Loudest | None:
+        # Only the loudest alert needs the caller's View; every total counts every alert (GR-2).
+        viewable = await access.can_view_all(rules.folders)
+        visible = viewable_uids(rules, viewable)
+        return await run_in_threadpool(weekly.loudest, chosen.run_id, app, visible)
+
+    applications, phase, found = await asyncio.gather(
         run_in_threadpool(weekly.applications, chosen.run_id),
         run_in_threadpool(weekly.phase, team_id, chosen.run_id),
-        run_in_threadpool(weekly.loudest, chosen.run_id, app, viewable_uids(rules, viewable)),
+        loudest(),
     )
-    # With no key the chosen week is the latest; with one, ask which that is.
-    newest = chosen if week is None else await run_in_threadpool(weekly.week, team_id, None)
-    latest = newest is not None and newest.run_id == chosen.run_id
-    answer = build_overview(team, rules, chosen, groups, phase, loudest, latest, applications)
+    answer = build_overview(team, rules, chosen, groups, phase, found, chosen.latest, applications)
     log.info("[overview] team %s, week %s: %d alert(s)", team_id, chosen.key, answer.alerts)
     return answer
 

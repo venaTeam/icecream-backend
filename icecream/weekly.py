@@ -12,7 +12,7 @@ import json
 from collections import Counter
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any, Literal
 
@@ -39,6 +39,9 @@ class Week:
     window_start: datetime
     window_end: datetime
     key: date  # `window_end.date()`, the portal's URL key, so old links map one to one
+    # True for a week read as the newest (no key asked). False says nothing: a week asked for by
+    # its key may be the newest too, unless `latest_and_chosen_groups` (which knows) returned it.
+    latest: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -122,7 +125,7 @@ class WeeklyReader:
                    ORDER BY window_end DESC, window_start DESC""",
                 {"team_id": team_id, "key": None if key is None else key.isoformat()},
             )
-        return None if row is None else _week(row)
+        return None if row is None else replace(_week(row), latest=key is None)
 
     def _keyed(self, team_id: str, key: date) -> Week:
         found = self._find(team_id, key)
@@ -260,6 +263,16 @@ class WeeklyReader:
             return latest_groups, chosen, latest
         chosen_week = self._keyed(team_id, key)
         return latest_groups, self.rule_groups(chosen_week.run_id, app), chosen_week
+
+    def rule_uids(self, run_id: str) -> list[str]:
+        """The distinct rules the week's alerts name, whatever the application."""
+        with self._db() as db:
+            rows = db.query(
+                "SELECT DISTINCT rule_uid FROM icecream_alerts"
+                " WHERE run_id = :run_id AND rule_uid IS NOT NULL",
+                {"run_id": run_id},
+            )
+        return [row["rule_uid"] for row in rows]
 
     def applications(self, run_id: str) -> list[str]:
         """The week's distinct applications, sorted: the filter's choices."""

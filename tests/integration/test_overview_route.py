@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -27,11 +28,12 @@ import respx
 from alerts_bi_shared.config.sql import load_sql_config
 from alerts_bi_shared.db.connection import WebDatabasePool
 from fastapi.testclient import TestClient
+from starlette.concurrency import run_in_threadpool
 
 from icecream.config import Settings
 from icecream.contract.models import Overview
 from icecream.deps import Services
-from icecream.grafana.access import FolderViews
+from icecream.grafana.access import FolderAccess, FolderViews
 from icecream.grafana.rule_cache import LiveRule, Snapshot
 from icecream.overview import build_overview
 from icecream.registry.store import SqlRegistry
@@ -275,6 +277,98 @@ def test_app_filter_counts_only_that_app(
     # An older week with the filter: that week's alerts of that application, and today's states.
     assert old_shop["alerts"] == 4 and old_shop["week"]["latest"] is False
     assert boxes(panels(old_shop)["v1"]) == [("ready_to_migrate", 4, 1)]
+
+
+def test_the_application_filter_leaves_the_live_numbers_alone(
+    client: TestClient, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    """OV-5: the numbers of rules are live. `outside` is in no folder of the team and fired in the
+    old week only, in another application: asking for `shop` must not make it vanish."""
+    team_id = team(pool, "Live", API)
+    grafana.serve([v1_rule("lat"), v1_rule("outside", f"{OV}shared")])
+    publish(
+        pool,
+        team_id,
+        "live-1",
+        WEEK_1,
+        [*alert(rule("lat"), 0, n=2, app="shop"), *alert(rule("outside"), 0, app="cart")],
+    )
+    publish(pool, team_id, "live-2", WEEK_2, alert(rule("lat"), 0, app="shop"))
+    old = f"?week={WEEK_1.date()}"
+
+    every = read(client, team_id, old).json()
+    shop = read(client, team_id, f"{old}&app=shop").json()
+
+    assert (every["alerts"], shop["alerts"]) == (3, 2)
+    assert every["side"]["v1_left"] == shop["side"]["v1_left"] == 2
+    assert shop["has_rules"] is True
+    # Both rules are quiet today, in or out of the filter.
+    assert boxes(panels(every)["v1"]) == [("ready_to_migrate", 3, 2)]
+    assert boxes(panels(shop)["v1"]) == [("ready_to_migrate", 2, 2)]
+    # A team whose only rule fired in another application still has rules under the filter.
+    other = team(pool, "Live Other")
+    grafana.serve([v1_rule("lat"), v1_rule("outside", f"{OV}shared")])
+    publish(pool, other, "live-3", WEEK_1, alert(rule("outside"), 0, app="cart"))
+    publish(pool, other, "live-4", WEEK_2, alert(rule("lat"), 0, app="shop"))
+    assert read(client, other, f"{old}&app=shop").json()["has_rules"] is True
+
+
+def test_the_week_is_read_once_and_knows_if_it_is_the_latest(
+    client: TestClient,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team_id = team(pool, "Once", API)
+    grafana.serve([v1_rule("lat")])
+    publish(pool, team_id, "once-1", WEEK_1, alert(rule("lat"), 0))
+    publish(pool, team_id, "once-2", WEEK_2, alert(rule("lat"), 0))
+    asked: list[Any] = []
+    real = WeeklyReader._find
+
+    def counting(self: WeeklyReader, team_id: str, key: Any) -> Any:
+        asked.append(key)
+        return real(self, team_id, key)
+
+    monkeypatch.setattr(WeeklyReader, "_find", counting)
+
+    newest = read(client, team_id, f"?week={WEEK_2.date()}").json()["week"]
+    assert (newest["latest"], asked) == (True, [None])  # the latest week, asked for by its key
+    asked.clear()
+    older = read(client, team_id, f"?week={WEEK_1.date()}").json()["week"]
+    assert (older["latest"], asked) == (False, [None, WEEK_1.date()])
+    asked.clear()
+    assert read(client, team_id).json()["week"]["latest"] is True and asked == [None]
+
+
+def test_the_folder_check_runs_beside_the_reads(
+    client: TestClient,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The View check waits for the week's other reads to start, which it can only do if it runs
+    with them and not before them."""
+    team_id = team(pool, "Beside", API)
+    grafana.serve([v1_rule("lat")])
+    publish(pool, team_id, "beside-w", WEEK_2, alert(rule("lat"), 0))
+    started = threading.Event()
+    overlapped: list[bool] = []
+    check, applications = FolderAccess.can_view_all, WeeklyReader.applications
+
+    async def can_view_all(self: FolderAccess, folder_uids: Any) -> FolderViews:
+        overlapped.append(await run_in_threadpool(started.wait, 2))
+        return await check(self, folder_uids)
+
+    def starting(self: WeeklyReader, run_id: str) -> list[str]:
+        started.set()
+        return applications(self, run_id)
+
+    monkeypatch.setattr(FolderAccess, "can_view_all", can_view_all)
+    monkeypatch.setattr(WeeklyReader, "applications", starting)
+
+    assert read(client, team_id).status_code == 200
+    assert overlapped == [True]
 
 
 def test_an_old_week_shows_its_alerts_in_todays_states(

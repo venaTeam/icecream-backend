@@ -134,6 +134,11 @@ def test_v1_alerts_of_a_rule_that_is_v2_now_are_migrated() -> None:
     assert alert_lane(heartbeat, QUIET_V1) == "delete_first"
     # Not in To fix for want of a v1 rule to migrate; a v1 alert of a v1 rule is.
     assert not to_fix(v1(), now_v2) and to_fix(v1(), QUIET_V1)
+    # A v2 rule that is gone is Deleted, as `rule_state` says; a deleted original with a copy is
+    # still Migrated.
+    gone_v2 = RuleFacts("v2", migrated=False, deleted=True)
+    assert not v1_alerts_migrated(gone_v2) and alert_lane(heartbeat, gone_v2) == "deleted"
+    assert v1_alerts_migrated(RuleFacts("v1", migrated=True, deleted=True))
 
 
 def test_a_v2_alert_has_no_lane() -> None:

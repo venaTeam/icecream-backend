@@ -227,7 +227,9 @@ class RegistryContract:
         record(registry, "c", "c1", via="clone-and-delete", folder="f1")  # the old tool's, no team
         record(registry, "d", "d1", folder="f1")  # a plain clone: f1 is the copy's folder
         record(registry, "e", "e1", via="clone-and-delete", folder="f2")  # another team's folder
-        record(registry, "g", "g1", via="seed", folder="f1")  # a seed's folder is no proof
+        # A seed's `folder_uid` is the original's folder too, but X5 counts only the team's own rows
+        # and the clone-and-delete ones, so a seed is not an original of the team.
+        record(registry, "g", "g1", via="seed", folder="f1")
         record(registry, None, "n", via="create", team=uid("t1"))  # no original
         folders = [uid("f1"), uid("f3")]
         assert pairs(registry.originals_of_team(uid("t1"), folders)) == [

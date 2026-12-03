@@ -974,10 +974,11 @@ def test_extra_uids_are_the_teams_whether_live_or_gone() -> None:
 
 
 class TwoWeeks:
-    """The latest week and an older chosen one, and the application asked for."""
+    """The latest week and an older chosen one, cut to the application asked for, and the rules
+    of that older week whatever the application."""
 
-    def __init__(self, latest: list[RuleGroup], chosen: list[RuleGroup]) -> None:
-        self.latest, self.chosen, self.asked = latest, chosen, []
+    def __init__(self, latest: list[RuleGroup], chosen: list[RuleGroup], uids: list[str]) -> None:
+        self.latest, self.chosen, self.uids, self.asked, self.uids_of = latest, chosen, uids, [], []
 
     def latest_and_chosen_groups(
         self, team_id: str, key: date | None, app: str | None = None
@@ -985,12 +986,18 @@ class TwoWeeks:
         self.asked.append((key, app))
         return self.latest, self.chosen, Week("run-old", AS_OF, AS_OF, AS_OF.date())
 
+    def rule_uids(self, run_id: str) -> list[str]:
+        self.uids_of.append(run_id)
+        return self.uids
+
 
 def test_the_chosen_weeks_rules_and_live_originals_are_the_teams() -> None:
     """A rule that fired only in the chosen week is the team's (deleted, if Grafana lost it); the
     original of a live migration is, though its rule is gone and it fired in no week (WK-10, RS-3):
     a row of the team's (any folder), or a clone-and-delete from one of its folders. States come
-    from the latest week, which the chosen week's groups do not touch."""
+    from the latest week, which the chosen week's groups do not touch. With an application the
+    chosen groups are cut to it, so the week's rules are asked for again: the filter does not
+    change which rules the team has (OV-5)."""
     registry = MemoryRegistry(FakeClock())
 
     def migrated(original: str, copy: str, via: str, folder: str, team_id: str | None) -> None:
@@ -1022,7 +1029,7 @@ def test_the_chosen_weeks_rules_and_live_originals_are_the_teams() -> None:
         RuleGroup("older", "v1", int(Bit.HEARTBEAT), True, 1, 1, 9),
         RuleGroup("lost", "v1", int(Bit.HEARTBEAT), True, 2, 1, 9),
     ]
-    weekly = TwoWeeks(groups(only=("cpu",)), old)
+    weekly = TwoWeeks(groups(only=("cpu",)), old[:1], ["older", "lost"])  # `lost`: another app
     services = SimpleNamespace(
         rule_cache=SimpleNamespace(snapshot=lambda: _done(snap)),
         weekly=weekly,
@@ -1030,17 +1037,25 @@ def test_the_chosen_weeks_rules_and_live_originals_are_the_teams() -> None:
         settings=SimpleNamespace(grafana_url=GRAFANA),
     )
 
-    rules, _, chosen, week = asyncio.run(
-        load_team_rules(cast(Services, services), team(*TEAM_FOLDERS), date(2026, 11, 23), "shop")
-    )
+    def load(app: str | None) -> TeamRules:
+        rules, _, chosen, week = asyncio.run(
+            load_team_rules(cast(Services, services), team(*TEAM_FOLDERS), date(2026, 11, 23), app)
+        )
+        assert (chosen, week) == (old[:1], Week("run-old", AS_OF, AS_OF, AS_OF.date()))
+        return rules
 
-    assert (chosen, week) == (old, Week("run-old", AS_OF, AS_OF, AS_OF.date()))
-    assert weekly.asked == [(date(2026, 11, 23), "shop")]
+    rules = load("shop")
+
+    assert weekly.asked == [(date(2026, 11, 23), "shop")] and weekly.uids_of == ["run-old"]
     # The state is the latest week's: no alerts there for `older`, so it is quiet; `lost` is gone.
     assert (rules.state("older"), rules.state("lost")) == ("ready_to_migrate", "deleted")
     assert rules.state("old-tool-orig") == "migrated" and rules.view("old-tool-orig").rule is None  # type: ignore[union-attr]
     assert rules.state("team-orig") == "migrated"
     assert rules.view("other-orig") is None and rules.view("dead-orig") is None
+    # Without an application the chosen groups are the whole week: no second read.
+    weekly.uids_of.clear()
+    load(None)
+    assert weekly.uids_of == []
 
 
 async def _done(snap: Snapshot) -> Snapshot:
