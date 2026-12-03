@@ -6,6 +6,7 @@ from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
+from starlette.concurrency import run_in_threadpool
 
 from icecream.contract import errors, not_built
 from icecream.contract.models import (
@@ -19,14 +20,20 @@ from icecream.contract.models import (
     TabCounts,
     Weeks,
 )
-from icecream.deps import require_session
+from icecream.deps import ServicesDep, require_session
+from icecream.errors import ApiError
+from icecream.teams import TEAM_NOT_FOUND
 
 router = APIRouter(prefix="/api/teams/{team_id}", dependencies=[Depends(require_session)])
 
 
-@router.get("/weeks", responses=errors(404, 501))
-async def weeks(team_id: str) -> Weeks:
-    not_built()
+@router.get("/weeks", responses=errors(404))
+async def weeks(team_id: str, services: ServicesDep) -> Weeks:
+    """The team's published weeks with their History numbers, newest first (HI-1)."""
+    if await run_in_threadpool(services.teams.get, team_id) is None:
+        raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+    rows = await run_in_threadpool(services.weekly.history, team_id)
+    return Weeks(weeks=rows, phase=rows[0].phase if rows else "no_data")
 
 
 @router.get("/overview", responses=errors(404, 501))

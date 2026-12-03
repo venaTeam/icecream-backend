@@ -886,6 +886,7 @@
     "/api/teams/{team_id}/weeks": {
       "get": {
         "summary": "Weeks",
+        "description": "The team's published weeks with their History numbers, newest first (HI-1).",
         "operationId": "weeks_api_teams__team_id__weeks_get",
         "parameters": [
           {
@@ -948,16 +949,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {

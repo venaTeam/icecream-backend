@@ -1,12 +1,14 @@
 """The published weeks and their alerts, read from admin's views (migration 024).
 
 `icecream_weeks` and `icecream_alerts` hold only published weeks that were not withdrawn (WK-1).
+History also reads `portal_reviews` (the only place with a week's phase) and `rule_migrations`.
 Nothing here writes. Every failure of the database is `DatabaseUnavailableError` (503), and its
 log line has the exception's class only: SQL Server's own text can quote a value.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -16,7 +18,9 @@ from typing import Any, Literal
 from alerts_bi_shared.db.connection import Database, WebDatabasePool
 from alerts_bi_shared.logging_setup import log
 
+from icecream.contract.models import HistoryRow, WeekRef
 from icecream.errors import ApiError, DatabaseUnavailableError
+from icecream.states import v2_category
 
 WEEK_NOT_FOUND = "Week not found."
 
@@ -129,6 +133,86 @@ class WeeklyReader:
         """The week with this key, or the latest for None (None when the team has no week).
         A key no week has raises `WeekNotFound`."""
         return self._find(team_id, None) if key is None else self._keyed(team_id, key)
+
+    def history(self, team_id: str) -> list[HistoryRow]:
+        """One row for each published week, newest first (HI-1): a read of the weeks, one of the
+        v1 alerts and one of the v2 alerts, each grouped by week for the whole team, and one of
+        the registry. The numbers are the week's own, so a later edit or migration never moves
+        them (HI-2)."""
+        with self._db() as db:
+            weeks = db.query(
+                """SELECT w.run_id, w.window_start, w.window_end, r.phase_derived AS phase
+                   FROM icecream_weeks AS w JOIN portal_reviews AS r
+                     ON r.team_id = w.team_id AND r.run_id = w.run_id
+                   WHERE w.team_id = :team_id ORDER BY w.window_end DESC, w.window_start DESC""",
+                {"team_id": team_id},
+            )
+            v1 = {
+                row["run_id"]: row
+                for row in db.query(
+                    """SELECT run_id, COUNT(*) AS alerts, COUNT(cycles) AS counted,
+                              SUM(CAST(cycles AS BIGINT)) AS cycles,
+                              COUNT(DISTINCT rule_uid) AS rules
+                       FROM icecream_alerts WHERE team_id = :team_id AND alert_schema = N'v1'
+                       GROUP BY run_id""",
+                    {"team_id": team_id},
+                )
+            }
+            v2 = db.query(
+                """SELECT run_id, problem_mask, checked, COUNT(*) AS alerts FROM icecream_alerts
+                   WHERE team_id = :team_id AND alert_schema = N'v2'
+                   GROUP BY run_id, problem_mask, checked""",
+                {"team_id": team_id},
+            )
+            migrated = {
+                row["run_id"]: row["migrated"]
+                for row in db.query(
+                    # A migration counts in the UTC week holding its `migrated_at`. A row of the
+                    # old tool has no team: it is the team's when its original fired for it, or
+                    # (a clone-and-delete row keeps the original's folder) sits in its folder.
+                    """SELECT w.run_id, COUNT(*) AS migrated
+                       FROM icecream_weeks AS w JOIN rule_migrations AS m
+                         ON m.migrated_at >= w.window_start AND m.migrated_at < w.window_end
+                       WHERE w.team_id = :team_id AND m.original_uid IS NOT NULL
+                         AND m.created_via IN (N'clone', N'clone-and-delete')
+                         AND (m.team_id = :team_id OR (m.team_id IS NULL AND (
+                              EXISTS (SELECT 1 FROM icecream_alerts AS a
+                                      WHERE a.team_id = :team_id AND a.rule_uid = m.original_uid)
+                              OR (m.created_via = N'clone-and-delete' AND m.folder_uid IN
+                                  (SELECT folder_uid FROM team_folders WHERE team_id = :team_id)))))
+                       GROUP BY w.run_id""",
+                    {"team_id": team_id},
+                )
+            }
+        v2_alerts: Counter[str] = Counter()
+        v2_meeting: Counter[str] = Counter()
+        for row in v2:
+            v2_alerts[row["run_id"]] += row["alerts"]
+            if v2_category(row["problem_mask"], bool(row["checked"])) == "meets_standard":
+                v2_meeting[row["run_id"]] += row["alerts"]
+        no_v1 = {"alerts": 0, "counted": 0, "cycles": 0, "rules": 0}
+        rows = []
+        for i, week in enumerate(weeks):
+            run, one = week["run_id"], v1.get(week["run_id"], no_v1)
+            rows.append(
+                HistoryRow(
+                    week=WeekRef(
+                        key=week["window_end"].date(),
+                        window_start=week["window_start"],
+                        window_end=week["window_end"],
+                        latest=i == 0,
+                    ),
+                    phase=week["phase"],
+                    v1_alerts=one["alerts"],
+                    # An alert with no cycles leaves the week none (WK-3).
+                    v1_cycles=None if one["counted"] < one["alerts"] else int(one["cycles"] or 0),
+                    v1_rules_fired=one["rules"],
+                    v2_alerts=v2_alerts[run],
+                    v2_meeting=v2_meeting[run],
+                    rules_migrated=migrated.get(run, 0),
+                )
+            )
+        return rows
 
     def rule_groups(self, run_id: str, app: str | None = None) -> list[RuleGroup]:
         """One read, grouped in SQL (NF-3): never a row for each alert."""

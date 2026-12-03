@@ -46,7 +46,7 @@ def test_schema_problems_lists_the_failing_tables_in_order() -> None:
     assert schema_problems(FakeDb()) == []  # type: ignore[arg-type]
 
 
-def test_schema_tables_are_the_agreed_eight() -> None:
+def test_schema_tables_are_the_agreed_nine() -> None:
     assert list(SCHEMA_TABLES) == [
         "web_sessions",
         "rule_migrations",
@@ -56,6 +56,7 @@ def test_schema_tables_are_the_agreed_eight() -> None:
         "team_folders",
         "icecream_alerts",
         "icecream_weeks",
+        "portal_reviews",
     ]
     # `schema` is a reserved word: every column is bracketed in the probe.
     db = FakeDb()
