@@ -176,6 +176,8 @@ class WeeklyReader:
 
     def rule_alerts(self, run_id: str, rule_uid: str) -> list[AlertRecord]:
         """The alerts of one rule in one week, most events first (RP-2)."""
+        # shortcut: every alert of the rule that week; cap or page when the weekly plan sets the
+        # alert-list limit.
         with self._db() as db:
             rows = db.query(
                 """SELECT window_start, window_end, run_id, alert_id, alert_schema, application,

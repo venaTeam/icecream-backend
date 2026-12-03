@@ -63,7 +63,9 @@ fixed line and exit non-zero.
    already there; it never changes or deletes a row.
 3. `poetry run python -m icecream seed-registry` runs the one-time seeder over every Grafana folder
    that holds rules, with the service account, and prints `seeded N migration(s)`. Run it after the
-   import, so a pair the old tool recorded is not written again. A folder already scanned is
+   import: a pair the old tool recorded in the same folder is not written again, and seed rows never
+   date a migration earlier than imported rows already date it. A copy whose original was deleted
+   may get an extra seed row with no original, which changes nothing. A folder already scanned is
    skipped. When Grafana can't be reached it writes nothing.
 
 ## The shared library

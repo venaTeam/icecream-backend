@@ -126,7 +126,7 @@ class RegistryStore(Protocol):
     def latest_migration_for_original(self, original_uid: str) -> MigrationRow | None: ...
 
     def latest_migrations_for_originals(self, original_uids: list[str]) -> dict[str, MigrationRow]:
-        """Latest row per original uid."""
+        """Latest row per original uid: newest `migrated_at`, then highest `id`."""
         ...
 
     def migrations_for(self, uids: Collection[str]) -> list[MigrationRow]:
