@@ -134,7 +134,6 @@ def build_system_prompt(
     *,
     dry_run: bool = False,
     context: list[OpenItem] | None = None,
-    form: dict[str, str] | None = None,
 ) -> str:
     items = context or []
     sections = [
@@ -142,7 +141,6 @@ def build_system_prompt(
         *([DRY_RUN_ROLE] if dry_run else []),
         *([_open_section(items[0])] if len(items) == 1 else []),
         *([_attached_section(items)] if len(items) > 1 else []),
-        *([_form_section(form)] if form else []),
         f"## The V2 Alert Standard (schema version {schema.get('version', 'unknown')})\n"
         "One line per field: name | where it lives | required or optional | constraints | "
         "default | what it means.\n" + "\n".join(_field_line(f) for f in schema.get("fields", [])),
@@ -150,18 +148,6 @@ def build_system_prompt(
     for title, text in _knowledge():
         sections.append(f"## {title}\n{text}")
     return "\n\n".join(sections)
-
-
-def _form_section(form: dict[str, str]) -> str:
-    lines = "\n".join(f"- {name}: {' '.join(value.split())}" for name, value in form.items())
-    return (
-        "## The form beside the chat\n"
-        "The migration form beside the chat holds these values now. Some were prefilled from "
-        "the rule's evidence (marked Suggested in the form); an empty value means the field is "
-        "empty. Treat them as the fields' current values. Don't send a card for a field whose "
-        "form value already equals what you'd propose: say it's already in the form. Cards "
-        "here show Apply, which writes the value into the form.\n" + lines
-    )
 
 
 def _attached_section(items: list[OpenItem]) -> str:

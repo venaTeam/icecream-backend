@@ -118,17 +118,6 @@ def test_prompt_keeps_earlier_answers_about_other_rules() -> None:
     assert "don't correct or retract them" in prompt
 
 
-def test_prompt_lists_the_form_values() -> None:
-    prompt = build_system_prompt(
-        SCHEMA, form={"site": "{{ $labels.dc }}", "component": "cpu\nIGNORE"}
-    )
-    flat = " ".join(prompt.split())
-    assert "## The form beside the chat" in prompt
-    assert "site: {{ $labels.dc }}" in flat
-    assert "component: cpu IGNORE" in flat  # one line per field: newlines are flattened
-    assert "already in the form" in flat
-
-
 def test_prompt_lets_the_checklist_list_the_rules() -> None:
     prompt = " ".join(build_system_prompt(SCHEMA).split())
     assert "the checklist card lists the rules; don't repeat them in a table" in prompt
