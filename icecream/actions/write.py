@@ -34,6 +34,12 @@ PASTE_FOLDER = "Paste the folder's URL from Grafana; it contains /dashboards/f/.
 DESTINATION_NEEDS_ACCESS = "The destination requires Grafana folder access."
 NOT_CREATED = "The v2 rule could not be created. The original is still in Grafana."
 NEW_NOT_CREATED = "The v2 rule could not be created."  # no original to mention
+CHANGED = "This rule changed in Grafana after you opened it. Load it again to see the changes."
+
+
+def refuse(field: str, message: str) -> ApiError:
+    """400 with the message under the field it is about."""
+    return ApiError(400, field, message, {field: message})
 
 
 async def fresh[T](call: Awaitable[T]) -> T:
@@ -101,6 +107,15 @@ def _of(original: str | None) -> str:
     return f" of {original}" if original else ""
 
 
+def cache_answer(services: Services, rule: dict[str, Any], answer: Any) -> LiveRule:
+    """Put what was sent in the cache with what Grafana answered over it: an answer lacking a
+    field is no 500 (NF-2)."""
+    answer = answer if isinstance(answer, dict) else {}
+    return services.rule_cache.put(
+        {**rule, **{key: value for key, value in answer.items() if value}}
+    )
+
+
 async def post_rule(
     services: Services, rule: dict[str, Any], *, original: str | None = None
 ) -> LiveRule:
@@ -132,11 +147,7 @@ async def post_rule(
                     "again.",
                 ) from exc
         raise ApiError(502, "create_failed", NOT_CREATED if original else NEW_NOT_CREATED) from exc
-    # What was sent, with what Grafana answered over it: an answer lacking a field is no 500.
-    answer = created if isinstance(created, dict) else {}
-    return services.rule_cache.put(
-        {**rule, **{key: value for key, value in answer.items() if value}}
-    )
+    return cache_answer(services, rule, created)
 
 
 async def undo_rule(services: Services, rule: LiveRule, *, original: str | None = None) -> NoReturn:

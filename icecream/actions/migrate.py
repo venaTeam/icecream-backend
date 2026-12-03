@@ -26,6 +26,7 @@ from icecream.actions.reads import (
     live_copy,
 )
 from icecream.actions.write import (
+    CHANGED,
     CHOOSE_POLICY,
     PASTE_FOLDER,
     allowed,
@@ -50,7 +51,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 UNAVAILABLE = "This rule is no longer available for creation or migration."
-CHANGED = "This rule changed in Grafana after you opened it. Load it again to see the changes."
 NOT_DELETED = "The v2 rule was created. The original was not deleted."
 
 

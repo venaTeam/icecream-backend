@@ -1820,6 +1820,7 @@
       },
       "put": {
         "summary": "Edit Rule",
+        "description": "Save a rule's edit, v1 or v2, after every check (ED-2, ED-3, GR-6).",
         "operationId": "edit_rule_api_rules__uid__put",
         "parameters": [
           {
@@ -1912,16 +1913,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {

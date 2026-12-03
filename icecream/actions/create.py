@@ -25,11 +25,11 @@ from icecream.actions.write import (
     new_uid,
     post_rule,
     record,
+    refuse,
     refuse_taken_title,
     undo_rule,
 )
 from icecream.contract.models import Created, CreateIn, FolderRef, RuleRef
-from icecream.errors import ApiError
 from icecream.standard import js_trim, sends_to_v2
 from icecream.urls import folder_url, parse_folder_url, rule_view_url
 
@@ -41,22 +41,18 @@ log = logging.getLogger(__name__)
 GIVE_TITLE = "Give the rule a title."
 
 
-def _refuse(field: str, message: str) -> ApiError:
-    return ApiError(400, field, message, {field: message})
-
-
 async def create_rule(services: Services, caller: Caller, body: CreateIn) -> Created:
     await _team(services, body.team)  # an unknown team is a 404 before any check (A4)
 
     # 1. to 3. What the form's three parts say, in its order.
     dest = parse_folder_url(body.folder_url or "", services.settings.grafana_url)
     if dest is None:
-        raise _refuse("folder_url", PASTE_FOLDER)
+        raise refuse("folder_url", PASTE_FOLDER)
     if not (title := js_trim(body.title or "")):
-        raise _refuse("title", GIVE_TITLE)
+        raise refuse("title", GIVE_TITLE)
     policy = body.policy or ""
     if not sends_to_v2({policy: "true"}):  # blank, or not an `Appchi - ` label
-        raise _refuse("policy", CHOOSE_POLICY)
+        raise refuse("policy", CHOOSE_POLICY)
 
     # 4. The values.
     schema = await _standard(services)

@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from icecream.actions import reads
 from icecream.actions.create import create_rule as create_new_rule
+from icecream.actions.edit import edit_rule as save_rule
 from icecream.actions.migrate import migrate as migrate_rule
 from icecream.contract import errors, not_built
 from icecream.contract.models import (
@@ -95,9 +96,10 @@ async def create_rule(body: CreateIn, caller: CallerDep, services: ServicesDep) 
     return await create_new_rule(services, caller, body)
 
 
-@router.put("/api/rules/{uid}", responses=errors(400, 404, 409, 501))
-async def edit_rule(uid: str, body: EditIn) -> Saved:
-    not_built()
+@router.put("/api/rules/{uid}", responses=errors(400, 404, 409))
+async def edit_rule(uid: str, body: EditIn, caller: CallerDep, services: ServicesDep) -> Saved:
+    """Save a rule's edit, v1 or v2, after every check (ED-2, ED-3, GR-6)."""
+    return await save_rule(services, caller, uid, body)
 
 
 @router.delete("/api/rules/{uid}", responses=errors(404, 409, 501))
