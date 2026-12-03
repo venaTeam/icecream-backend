@@ -709,25 +709,6 @@ async def test_known_values_counts_reach_the_card() -> None:
     assert toolbox.suggestions[0].evidence == {"source": "known_values", "count": 3}
 
 
-async def test_a_card_repeating_the_form_value_is_refused() -> None:
-    toolbox = toolbox_for(user_texts=["component is cpu"], form_values={"component": "cpu"})
-    ev = {"source": "user", "quote": "component is cpu"}
-    outcome = await toolbox.run(
-        "suggest_changes", json.dumps({"items": [item("component", "cpu", ev)]})
-    )
-    assert outcome.content["accepted"] == 0
-    assert "already in the form" in outcome.content["rejected"][0]["reason"]
-
-
-async def test_a_card_shows_the_form_value_as_current() -> None:
-    toolbox = toolbox_for(user_texts=["component is db"], form_values={"component": "cpu"})
-    ev = {"source": "user", "quote": "component is db"}
-    await toolbox.run(
-        "suggest_changes", json.dumps({"items": [item("component", "db", ev, current=None)]})
-    )
-    assert toolbox.suggestions[0].current == "cpu"
-
-
 async def test_a_draft_impact_gathers_the_rules_evidence_first() -> None:
     class StatesImpact(FakeBackend):
         async def evidence(self, rule_url: str) -> Evidence:

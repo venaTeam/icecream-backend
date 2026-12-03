@@ -181,7 +181,6 @@ class Toolbox:
         dry_run: bool = False,
         user_texts: list[str] | None = None,
         open_rule_url: str | None = None,
-        form_values: dict[str, str] | None = None,
     ) -> None:
         self._backend = backend
         self._schema = schema
@@ -192,9 +191,6 @@ class Toolbox:
         self.turn = TurnEvidence(user_texts=list(user_texts or []))
         self._evidence_left = MAX_EVIDENCE_PER_TURN
         self._card_fields: set[str] = set()
-        # The migration form's current values: a card's current value, and no card that
-        # only repeats what the form already holds.
-        self._form = dict(form_values or {})
         # The rule open in the migration form: cards apply to it, so their evidence must be
         # its own (a value from another rule would be applied to this one).
         self._open_rule_url = open_rule_url
@@ -314,17 +310,6 @@ class Toolbox:
                 rejected.append({"index": index, "reason": problems[0]["reason"]})
                 continue
             suggestion = valid[0]
-            in_form = self._form.get(suggestion.field)
-            if in_form is not None and in_form.strip() == suggestion.proposed:
-                rejected.append(
-                    {
-                        "index": index,
-                        "reason": f"{suggestion.field} = that value is already in the form",
-                    }
-                )
-                continue
-            if in_form is not None:
-                suggestion = dataclasses.replace(suggestion, current=in_form or None)
             rule_url = item.get("rule_url") if isinstance(item.get("rule_url"), str) else None
             rule_url = rule_url or self._open_rule_url
             rule_uid = parse_rule_uid(rule_url) if rule_url else None
