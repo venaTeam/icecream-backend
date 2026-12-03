@@ -236,6 +236,15 @@ class TestOrgFallback:
         )
         assert schema_call(due) == 401
 
+    def test_an_org_member_without_a_role_is_logged_out(
+        self, due: TestClient, mock: respx.MockRouter
+    ) -> None:
+        self.mock_org(mock)
+        mock.get(f"{GRAFANA}/api/org/users/search").respond(
+            json={"totalCount": 1, "orgUsers": [{"userId": USER_ID, "login": USERNAME}]}
+        )
+        assert schema_call(due) == 401
+
     def test_a_disabled_org_member_is_logged_out(
         self, due: TestClient, mock: respx.MockRouter
     ) -> None:

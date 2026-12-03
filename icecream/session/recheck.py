@@ -160,8 +160,7 @@ class SessionRechecker:
         if member is None or member.get("isDisabled"):
             return None
         role = member.get("role")
-        return VerifiedUser(
-            member.get("userId"),
-            role if isinstance(role, str) else None,
-            await self._teams.teams_of(login),
-        )
+        # No role in the org reads as gone, as on the server-admin path.
+        if not isinstance(role, str):
+            return None
+        return VerifiedUser(member.get("userId"), role, await self._teams.teams_of(login))
