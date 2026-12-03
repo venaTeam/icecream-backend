@@ -2372,6 +2372,7 @@
     "/api/rules/{uid}/migrate": {
       "post": {
         "summary": "Migrate",
+        "description": "Copy a v1 rule as its v2 rule, once, after every check (GR-1 to GR-6).",
         "operationId": "migrate_api_rules__uid__migrate_post",
         "parameters": [
           {
@@ -2464,16 +2465,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {

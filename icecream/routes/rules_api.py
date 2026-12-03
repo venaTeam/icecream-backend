@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends
 from starlette.concurrency import run_in_threadpool
 
 from icecream.actions import reads
+from icecream.actions.migrate import migrate as migrate_rule
 from icecream.contract import errors, not_built
 from icecream.contract.models import (
     Created,
@@ -81,9 +82,10 @@ async def rule_form(uid: str, team: str, caller: CallerDep, services: ServicesDe
     return await reads.rule_form(services, caller, team, uid)
 
 
-@router.post("/api/rules/{uid}/migrate", responses=errors(400, 404, 409, 501))
-async def migrate(uid: str, body: MigrateIn) -> Migrated:
-    not_built()
+@router.post("/api/rules/{uid}/migrate", responses=errors(400, 404, 409))
+async def migrate(uid: str, body: MigrateIn, caller: CallerDep, services: ServicesDep) -> Migrated:
+    """Copy a v1 rule as its v2 rule, once, after every check (GR-1 to GR-6)."""
+    return await migrate_rule(services, caller, uid, body)
 
 
 @router.post("/api/rules", responses=errors(400, 409, 501))

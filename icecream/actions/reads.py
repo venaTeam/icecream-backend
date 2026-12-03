@@ -95,6 +95,14 @@ async def live_copy(services: Services, uid: str) -> MigrationRow | None:
     return None
 
 
+def already_migrated(title: str, copy: MigrationRow) -> ApiError:
+    """409: the rule has a live copy, made on that day (GR-4; no names on pages)."""
+    day = copy.migrated_at
+    return ApiError(
+        409, "already_migrated", f"“{title}” was already migrated on {day.day} {day:%b} {day.year}."
+    )
+
+
 async def _may_view(access: FolderAccess, folder_uid: str) -> bool:
     """Whether the caller may View the folder. A check that can't be made is 502, not a refusal:
     "no access" must mean Grafana said so."""
@@ -177,12 +185,7 @@ async def resolve(services: Services, caller: Caller, url: str) -> Resolved:
     if not await _may_view(access, rule.folder_uid):
         raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
     if rule.schema == "v1" and (copy := await live_copy(services, uid)) is not None:
-        day = copy.migrated_at
-        raise ApiError(
-            409,
-            "already_migrated",
-            f"“{rule.title}” was already migrated on {day.day} {day:%b} {day.year}.",
-        )
+        raise already_migrated(rule.title, copy)
     return Resolved(kind="rule", uid=uid, schema=rule.schema, migrated=None)
 
 
