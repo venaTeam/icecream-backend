@@ -183,6 +183,8 @@ async def folder_rules(
             raise ApiError(404, "not_found", FOLDER_NOT_FOUND)
 
     rules, snapshot, latest, _week = await load_team_rules(services, team, None, extra=in_folder)
+    # A rule deleted between the two snapshot reads is gone from the page, not a 500.
+    in_folder = [uid for uid in in_folder if uid in snapshot.rules]
     may_view = await access.can_view_all(
         {folder_uid}.union(*(rules.folders_of(uid) for uid in in_folder))
     )
