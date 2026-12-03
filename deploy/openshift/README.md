@@ -21,15 +21,19 @@ What the Template leaves out, on purpose:
   `MIGRATION_STATUS_TOKEN`; a missing key stops the pod with "couldn't find key".
 - **One Route per old host.** A Template cannot repeat an object, so `legacy-route.yaml` is
   rendered once for each host of `LEGACY_HOSTS`.
-- **Sizing, a pull secret, SQL encryption and the session timings.** They keep the code's
-  defaults. To change one, edit `icecream.yaml` and the test that guards it.
+- **Settings left at the code's defaults:** the session timings, `GRAFANA_INSECURE_TLS`,
+  `SQL_TRUST_SERVER_CERTIFICATE` (true) and `SQL_REQUEST_TIMEOUT_MS`. The container sizes are
+  fixed in the Template: 100m CPU and 256Mi memory requested and a 1Gi limit for the backend,
+  25m, 32Mi and 128Mi for the frontend.
 
 ## Install
 
 You need:
 
-- `oc` 4.14 or later, logged in with the `edit` role (`oc whoami`), and the Icecream checkout at
-  the release commit: the Templates must come from the same commit as the images.
+- `oc` 4.14 or later, logged in with the `edit` role (`oc whoami`), the Icecream checkout at
+  the release commit (the Templates must come from the same commit as the images), and bash:
+  every command below is bash. The old-host loop in step 5 does not run in zsh, which does not
+  split `${LEGACY_HOSTS//,/ }` into words, or in a plain `sh`.
 - Both images, built from that commit and pushed to a registry the cluster can pull from, and
   their digests: `oc image info <registry>/<repository>:<tag>` prints `Digest:`. If the registry
   needs credentials, link its pull Secret once: `oc secrets link default <pull-secret> --for=pull -n "$NS"`.
@@ -59,7 +63,20 @@ oc get project "$NS"                          # Expect: the project is listed
 
    In `values.env`, replace every `example.internal` value. `ORIGIN` is `https://` and `HOST`;
    the old hosts need no entry there, because the backend accepts a request from the host it was
-   sent to.
+   sent to. Three values are optional:
+
+   - `SQL_ENCRYPT` (`false`): `true` makes the SQL connection require TLS. Keep it equal to
+     alerts-bi-admin's, and change both together (its README, "Turn on SQL encryption").
+   - `SSL_CERT_FILE` (empty): when Grafana or the compliance service presents a certificate from a
+     private CA, put every CA they need, PEM encoded, in the ConfigMap the alerts-bi pods already
+     read (alerts-bi-admin's README 6.4): `oc create configmap alerts-bi-ca-bundle -n "$NS"
+     --from-file=ca-bundle.crt=<file> --dry-run=client -o yaml | oc apply -n "$NS" -f -`. Add the
+     CAs to that file; do not replace the ones already in it. Then set
+     `SSL_CERT_FILE=/etc/alerts-bi-ca/ca-bundle.crt`. The file replaces the default trust store
+     for the backend's calls to both, so it must hold the public CAs too if either uses one. The
+     ConfigMap is optional, but a backend whose `SSL_CERT_FILE` names a file that is not there
+     stops at start with `FileNotFoundError`: make the ConfigMap first.
+   - `ROUTE_TIMEOUT` (`30m`): the router's timeout on every Route, as for the alerts-bi console.
 
 2. Create the Secret from `secrets.env`, then delete the filled file. Nothing prints a value.
 
@@ -93,17 +110,25 @@ oc get project "$NS"                          # Expect: the project is listed
    `/healthz` answers 503: go to "Check".
 
 5. Make one Route for each old host (NF-8). They go to the same frontend Service, so an old
-   bookmark opens Icecream, and the app maps the old address to its page.
+   bookmark opens Icecream, and the app maps the old address to its page. **Do this at cutover,
+   as "Import the old registry at cutover" says, not before**: the old portal and migration
+   tool still hold these hosts with Routes of their own, in their own projects, and a Route
+   whose host another project's Route holds is not admitted (`HostAlreadyClaimed`) and serves
+   nothing.
 
    ```bash
    LEGACY_HOSTS=$(sed -n 's/^LEGACY_HOSTS=//p' "$VALUES_DIR/values.env")
    for host in ${LEGACY_HOSTS//,/ }; do
-     oc process --local -f legacy-route.yaml -p "LEGACY_HOST=$host" -p "ROUTE_NAME=icecream-legacy-${host//./-}" -o yaml | oc apply -n "$NS" -f -
+     oc process --local -f legacy-route.yaml --param-file "$VALUES_DIR/values.env" --ignore-unknown-parameters -p "LEGACY_HOST=$host" -p "ROUTE_NAME=icecream-legacy-${host//./-}" -o yaml | oc apply -n "$NS" -f -
    done
+   oc get route -n "$NS" -l app.kubernetes.io/part-of=icecream -o custom-columns=NAME:.metadata.name,HOST:.spec.host,ADMITTED:.status.ingress[0].conditions[0].status,REASON:.status.ingress[0].conditions[0].reason
    ```
 
-   Expect one `route.route.openshift.io/icecream-legacy-<host> created` line for each host. To
-   drop an old host later, `oc delete route icecream-legacy-<host, dots as dashes> -n "$NS"`.
+   Expect one `route.route.openshift.io/icecream-legacy-<host> created` line for each host, then
+   `True` under `ADMITTED` for every Route, the one for `HOST` included. `False` with the reason
+   `HostAlreadyClaimed` means another Route still holds that host: find it with the first
+   command of the cutover section's last step. To drop an old host later,
+   `oc delete route icecream-legacy-<host, dots as dashes> -n "$NS"`.
 
 6. Run "Check". Keep `values.env` and `icecream.rendered.yaml`: "Rollback" needs the digests in
    them.
@@ -140,7 +165,14 @@ oc rollout status deployment/icecream-frontend -n "$NS" --timeout=5m
    oc get pods -n "$NS" -l app.kubernetes.io/part-of=icecream
    ```
 
-   Expect `icecream-backend-…` and `icecream-frontend-…`, both `1/1 Running`.
+   Expect `icecream-backend-…` and `icecream-frontend-…`, both `1/1 Running`. The Routes are
+   admitted:
+
+   ```bash
+   oc get route -n "$NS" -l app.kubernetes.io/part-of=icecream -o custom-columns=NAME:.metadata.name,HOST:.spec.host,ADMITTED:.status.ingress[0].conditions[0].status
+   ```
+
+   Expect `True` on every line (a legacy Route exists only after cutover step 5).
 
 2. `/healthz` answers from inside the backend pod. The frontend sends only `/api/` to the backend,
    so `https://<HOST>/healthz` is the app's page, not this check.
@@ -161,7 +193,8 @@ oc rollout status deployment/icecream-frontend -n "$NS" --timeout=5m
    states. Reload the page, and open a rule's address in a new tab: both show the same page, not
    an nginx error (an address that is not a file answers `index.html`).
 
-5. The old hosts. Open `https://<each LEGACY_HOSTS entry>/`. Expect the same sign-in page.
+5. The old hosts, after cutover. Open `https://<each LEGACY_HOSTS entry>/`. Expect the same
+   sign-in page.
 
 6. The logs. After a few requests, records in the data stream `<prefix>-icecream` (alerts-bi-admin's
    README, "Check that records reach Elasticsearch").
@@ -213,3 +246,31 @@ They print counts only; an error prints one fixed line and exits non-zero.
    When Grafana can't be reached `seed-registry` writes nothing: fix `GRAFANA_URL`, run it again.
 
 4. Remove the copy: `oc exec -n "$NS" deploy/icecream-backend -- rm /tmp/migrations.db`.
+5. Hand the old hosts over. Do it last, once the import and the seed have succeeded and "Check"
+   passes on `HOST`. From the moment the old Routes go until the new ones are admitted, the old
+   hosts answer 503, so run the next three commands together. First find who holds each host (the
+   project of the old portal or of the migration tool; `-A` needs the right to list Routes in
+   every project, and without it you ask each project's owner):
+
+   ```bash
+   for host in ${LEGACY_HOSTS//,/ }; do
+     oc get route -A -o custom-columns=PROJECT:.metadata.namespace,NAME:.metadata.name,HOST:.spec.host | grep -F "$host"
+   done
+   ```
+
+   Keep a copy of each old Route, so the hand-over can be undone, then delete it:
+
+   ```bash
+   oc get route <name> -n <project> -o yaml > "$VALUES_DIR/old-route-<name>.yaml"
+   oc delete route <name> -n <project>
+   ```
+
+   Then run Install step 5, and check that every Route is admitted:
+
+   ```bash
+   oc get route -n "$NS" -l app.kubernetes.io/part-of=icecream -o custom-columns=NAME:.metadata.name,HOST:.spec.host,ADMITTED:.status.ingress[0].conditions[0].status
+   ```
+
+   Expect `True` on every line, then run "Check" step 5. To undo it: `oc delete route icecream-legacy-<host, dots as dashes> -n "$NS"`, remove
+   `status`, `metadata.resourceVersion`, `metadata.uid` and `metadata.managedFields` from each
+   saved file, `oc apply -n <project> -f` it, and scale the old tool back up.

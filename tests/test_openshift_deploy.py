@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 import alerts_bi_shared.logging_setup as logging_setup
+import httpx
+import httpx._config as httpx_config
 import pytest
 import yaml
 from alerts_bi_shared.config.sql import load_sql_config
@@ -26,10 +28,14 @@ BACKEND = "icecream-backend"
 FRONTEND = "icecream-frontend"
 SECRET = "icecream-secrets"
 CONFIG = "icecream-config"
-# A secret setting's name: a token, a password, a secret, or the SQL login.
-SECRET_NAME = re.compile(r"(TOKEN|PASSWORD|SECRET|_USER)$")
+# A secret setting's name: a token, a password, a secret, a key, or the SQL login.
+SECRET_NAME = re.compile(r"(TOKEN|PASSWORD|SECRET|_KEY|_USER)$")
 SECRET_LOOKING = re.compile(r"TOKEN|PASSWORD|SECRET|KEY|_USER$")
 PARAMETER = re.compile(r"\$\{([A-Z0-9_]+)\}")
+ROUTE_TIMEOUT = "haproxy.router.openshift.io/timeout"
+# What `oc create secret --from-env-file` and `oc process --param-file` read: no quotes, no
+# spaces, comments only on their own lines (as alerts-bi-admin's test of its own examples).
+ENV_FILE_LINE = re.compile(r"""[A-Z][A-Z0-9_]*=[^"'#\s]*""")
 
 
 def _env_file(name: str) -> dict[str, str]:
@@ -49,6 +55,40 @@ def _load(name: str, values: dict[str, str] | None = None) -> dict[str, Any]:
     chosen = {p["name"]: p.get("value", "") for p in declared} | (values or {})
     loaded: dict[str, Any] = yaml.safe_load(PARAMETER.sub(lambda m: chosen[m[1]], text))
     return loaded
+
+
+def _declared(name: str) -> dict[str, dict[str, Any]]:
+    """The parameters a Template declares, by name."""
+    parameters = yaml.safe_load((DEPLOY / name).read_text("utf-8"))["parameters"]
+    return {p["name"]: p for p in parameters}
+
+
+def _admin_file(name: str) -> Path:
+    admin = os.environ.get("ALERTS_BI_ADMIN_DIR")
+    path = Path(admin or "/nonexistent") / "deploy" / "openshift" / name
+    if not path.is_file():
+        pytest.skip("set ALERTS_BI_ADMIN_DIR to the alerts-bi-admin checkout to compare with it")
+    return path
+
+
+def _section(heading: str) -> str:
+    """The runbook text under one `## ` heading."""
+    readme = (DEPLOY / "README.md").read_text("utf-8")
+    return re.split(rf"^## {re.escape(heading)}$", readme, flags=re.MULTILINE)[1].split("\n## ")[0]
+
+
+def _routes() -> list[dict[str, Any]]:
+    """HOST's Route, then one for each legacy host as the runbook's loop renders them: from
+    values.env, `--ignore-unknown-parameters`, and -p for the host and the name."""
+    values = _env_file("values.example.env")
+    legacy = [h for h in values["LEGACY_HOSTS"].split(",") if h]
+    return list(_objects("Route").values()) + [
+        _load(
+            "legacy-route.yaml",
+            values | {"LEGACY_HOST": h, "ROUTE_NAME": "icecream-legacy-" + h.replace(".", "-")},
+        )["objects"][0]
+        for h in legacy
+    ]
 
 
 def _template() -> dict[str, Any]:
@@ -71,16 +111,15 @@ def _env(container: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def _names_read() -> set[str]:
     """Every setting name the backend reads, taken from the code that reads it."""
     code = inspect.getsource(Settings.from_env) + inspect.getsource(load_sql_config)
-    library = inspect.getsource(logging_setup)
+    # The log library's settings, and the http client's (SSL_CERT_FILE, SSL_CERT_DIR).
+    libraries = inspect.getsource(logging_setup) + inspect.getsource(httpx_config)
     return set(re.findall(r"""["']([A-Z][A-Z0-9_]+)["']""", code)) | set(
-        re.findall(r"""os\.environ\.get\(\s*["']([A-Z_]+)["']""", library)
+        re.findall(r"""os\.environ\.get\(\s*["']([A-Z_]+)["']""", libraries)
     )
 
 
 def test_the_example_values_are_exactly_the_template_parameters() -> None:
-    declared = {
-        p["name"]: p for p in yaml.safe_load((DEPLOY / "icecream.yaml").read_text())["parameters"]
-    }
+    declared = _declared("icecream.yaml")
     values = _env_file("values.example.env")
     # LEGACY_HOSTS is read by the runbook, which makes a Route for each (a Template cannot repeat one).
     assert set(values) == set(declared) | {"LEGACY_HOSTS"}
@@ -200,13 +239,7 @@ def test_one_route_per_host_to_the_frontend_service() -> None:
     values = _env_file("values.example.env")
     legacy = [h for h in values["LEGACY_HOSTS"].split(",") if h]
     assert len(legacy) >= 2  # the portal and the migration tool
-    routes = list(_objects("Route").values()) + [
-        _load(
-            "legacy-route.yaml",
-            {"LEGACY_HOST": host, "ROUTE_NAME": "icecream-legacy-" + host.replace(".", "-")},
-        )["objects"][0]
-        for host in legacy
-    ]
+    routes = _routes()
     assert [r["spec"]["host"] for r in routes] == [values["HOST"], *legacy]
     assert len({r["metadata"]["name"] for r in routes}) == len(routes)
     for route in routes:
@@ -214,7 +247,11 @@ def test_one_route_per_host_to_the_frontend_service() -> None:
         assert route["spec"]["port"] == {"targetPort": "http"}
         assert route["spec"]["tls"]["termination"] == "edge"
     readme = (DEPLOY / "README.md").read_text("utf-8")
-    for step in ("legacy-route.yaml", "${LEGACY_HOSTS//,/ }", "icecream-legacy-${host//./-}"):
+    for step in (
+        "-f legacy-route.yaml --param-file",
+        "${LEGACY_HOSTS//,/ }",
+        "icecream-legacy-${host//./-}",
+    ):
         assert step in readme, step
 
 
@@ -244,3 +281,101 @@ def test_the_backend_label_is_the_one_the_log_collector_admits() -> None:
     assert BACKEND in expression["values"]
     labels = _objects("Deployment")[BACKEND]["spec"]["template"]["metadata"]["labels"]
     assert labels["app"] in expression["values"]
+
+
+def test_a_key_is_a_secret_name() -> None:
+    assert SECRET_NAME.search("SOME_API_KEY") and not SECRET_NAME.search("SESSION_COOKIE_SECURE")
+
+
+def test_the_example_files_follow_the_env_file_format() -> None:
+    for name in ("values.example.env", "secrets.example.env"):
+        for line in (DEPLOY / name).read_text("utf-8").splitlines():
+            if line and not line.startswith("#"):
+                assert ENV_FILE_LINE.fullmatch(line), f"{name}: {line}"
+
+
+def test_sql_encryption_is_a_parameter_that_defaults_like_the_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SQL_ENCRYPT", raising=False)
+    default = str(load_sql_config().encrypt).lower()
+    assert _declared("icecream.yaml")["SQL_ENCRYPT"]["value"] == default
+    assert _env_file("values.example.env")["SQL_ENCRYPT"] == default
+    assert _objects("ConfigMap")[CONFIG]["data"]["SQL_ENCRYPT"] == default
+    # The same default as alerts-bi-admin's own example, when its checkout is at hand.
+    admin = _env_file_at(_admin_file("config.env.example"))
+    assert admin["SQL_ENCRYPT"] == default
+
+
+def _env_file_at(path: Path) -> dict[str, str]:
+    lines = (line for line in path.read_text("utf-8").splitlines() if line and line[0] != "#")
+    return {key: value for key, _, value in (line.partition("=") for line in lines)}
+
+
+def test_a_private_ca_bundle_is_optional_and_the_http_client_reads_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The same ConfigMap and mount as alerts-bi-admin's pods; absent means an empty directory.
+    pod = _pod(BACKEND)
+    (backend,) = pod["containers"]
+    (volume,) = [v for v in pod["volumes"] if v["name"] == "ca-bundle"]
+    assert volume["configMap"] == {"name": "alerts-bi-ca-bundle", "optional": True}
+    mount = {"name": "ca-bundle", "mountPath": "/etc/alerts-bi-ca", "readOnly": True}
+    assert mount in backend["volumeMounts"]
+    # SSL_CERT_FILE is empty unless the runbook's private-CA step sets it ...
+    assert _declared("icecream.yaml")["SSL_CERT_FILE"]["value"] == ""
+    assert "SSL_CERT_FILE" in _objects("ConfigMap")[CONFIG]["data"]
+    assert "SSL_CERT_FILE=/etc/alerts-bi-ca/ca-bundle.crt" in (DEPLOY / "README.md").read_text()
+    # ... and the client the backend builds (verify on, as in main.py) takes it from the
+    # environment: an empty value is harmless, a path to nothing stops it.
+    monkeypatch.setenv("SSL_CERT_FILE", "")
+    httpx.AsyncClient(verify=True)
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.crt"))
+    with pytest.raises(FileNotFoundError):
+        httpx.AsyncClient(verify=True)
+
+
+def test_every_route_has_the_router_timeout() -> None:
+    values = _env_file("values.example.env")
+    legacy_default = _declared("legacy-route.yaml")["ROUTE_TIMEOUT"]["value"]
+    assert legacy_default == _declared("icecream.yaml")["ROUTE_TIMEOUT"]["value"]
+    assert _declared("icecream.yaml")["ROUTE_TIMEOUT"]["value"] == "30m"  # as admin's console
+    assert values["ROUTE_TIMEOUT"] == "30m"
+    routes = _routes()
+    assert len(routes) >= 3
+    for route in routes:
+        assert route["metadata"]["annotations"][ROUTE_TIMEOUT] == values["ROUTE_TIMEOUT"]
+
+
+def test_both_containers_have_small_fixed_resources() -> None:
+    raw = yaml.safe_load((DEPLOY / "icecream.yaml").read_text("utf-8"))["objects"]
+    for deployment in (o for o in raw if o["kind"] == "Deployment"):
+        (container,) = deployment["spec"]["template"]["spec"]["containers"]
+        resources = container["resources"]
+        # CPU is requested, never limited; memory has both, as in alerts-bi-admin's templates.
+        assert set(resources["requests"]) == {"cpu", "memory"}
+        assert set(resources["limits"]) == {"memory"}
+        assert "${" not in str(resources)
+
+
+def test_the_runbook_names_bash_for_its_loop() -> None:
+    # zsh does not split ${LEGACY_HOSTS//,/ } into words, and sh has no ${var//a/b}.
+    prose = re.sub(r"```.*?```", "", _section("Install"), flags=re.DOTALL)  # not the code fences
+    assert re.search(r"\bbash\b", prose)
+
+
+def test_the_old_routes_are_moved_before_the_new_ones_and_admission_is_checked() -> None:
+    # A Route whose host another project's Route holds is HostAlreadyClaimed and serves nothing.
+    admitted = "ADMITTED:.status.ingress[0].conditions[0].status"
+    install = _section("Install")
+    assert "HostAlreadyClaimed" in install and admitted in install
+    assert admitted in _section("Check")
+    cutover = _section("Import the old registry at cutover")
+    order = [
+        cutover.index("oc get route -A"),  # who holds the hosts
+        cutover.index("-o yaml > "),  # a copy of each old Route, to put back
+        cutover.index("oc delete route"),
+        cutover.index("Install step 5"),
+        cutover.index(admitted),
+    ]
+    assert order == sorted(order)
