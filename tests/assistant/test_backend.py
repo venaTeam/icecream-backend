@@ -247,10 +247,13 @@ async def test_evidence_for_a_hidden_rule_never_reaches_the_preview(
 ) -> None:
     mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
     mock_permissions(mock, HIDDEN)
+    group = mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(
+        json={"rules": []}
+    )
     preview = mock.post(EVAL).respond(json={"results": {}})
-    with pytest.raises(ToolError):
-        await backend.evidence("o1")
-    assert not preview.called
+    error = await failure_of(backend.evidence("o1"))
+    assert error.code == "RULE_NOT_FOUND"
+    assert not group.called and not preview.called
 
 
 async def test_evidence_previews_with_the_service_account(
