@@ -255,14 +255,14 @@ HISTORY_V2_SQL = """SELECT run_id, problem_mask, checked, COUNT(*) AS alerts FRO
 WHERE team_id = :team_id AND alert_schema = N'v2'
 GROUP BY run_id, problem_mask, checked"""
 
-# A migration counts in the UTC week holding its `migrated_at`. A row of the old tool has no team:
-# it is the team's when its original fired for it, or (a clone-and-delete row keeps the original's
-# folder) sits in its folder.
+# A migration (a clone, a clone-and-delete or an assistant clone) counts in the UTC week holding its
+# `migrated_at`. A row of the old tool has no team: it is the team's when its original fired for
+# it, or (a clone-and-delete row keeps the original's folder) sits in its folder.
 HISTORY_MIGRATED_SQL = """SELECT w.run_id, COUNT(*) AS migrated
 FROM icecream_weeks AS w JOIN rule_migrations AS m
   ON m.migrated_at >= w.window_start AND m.migrated_at < w.window_end
 WHERE w.team_id = :team_id AND m.original_uid IS NOT NULL
-  AND m.created_via IN (N'clone', N'clone-and-delete')
+  AND m.created_via IN (N'clone', N'clone-and-delete', N'assistant')
   AND (m.team_id = :team_id OR (m.team_id IS NULL AND (
        EXISTS (SELECT 1 FROM icecream_alerts AS a
                WHERE a.team_id = :team_id AND a.rule_uid = m.original_uid)

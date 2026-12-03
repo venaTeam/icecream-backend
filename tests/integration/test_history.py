@@ -250,6 +250,21 @@ def test_rules_migrated_counts_clones_of_the_team(
     assert migrated_of(reader.history(other)) == [1]
 
 
+def test_rules_migrated_counts_assistant_clones(
+    pool: WebDatabasePool, reader: WeeklyReader
+) -> None:
+    team_id, other = team(pool, "Assistant"), team(pool, "Assistant Other")
+    publish(pool, team_id, "as-a", WEEK_2, [])
+    publish(pool, other, "as-o", WEEK_2, [])
+    in_week = datetime(2026, 11, 25, 12, tzinfo=UTC)
+
+    migrate(pool, in_week, "hist-assistant", team_id, via="assistant")
+    migrate(pool, in_week, "hist-assistant-theirs", other, via="assistant")  # another team's
+
+    assert migrated_of(reader.history(team_id)) == [1]
+    assert migrated_of(reader.history(other)) == [1]
+
+
 def test_old_tool_rows_count_when_the_rule_fired_for_the_team(
     pool: WebDatabasePool, reader: WeeklyReader
 ) -> None:
