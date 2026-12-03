@@ -60,7 +60,8 @@ reads these, and the backend won't start when one is wrong:
 | `LLM_MODEL` | none, required | the model id |
 | `LLM_API_KEY` | unset | sent as the bearer key; never logged |
 | `LLM_TIMEOUT_MS` | `120000` | per model call, at least `1000` |
-| `LLM_MAX_COMPLETION_TOKENS` | `0` | `0` = not sent |
+| `LLM_MAX_COMPLETION_TOKENS` | `0` | the answer's token limit; `0` = not sent |
+| `LLM_MAX_TOKENS_FIELD` | `max_tokens` | the request field that carries the limit: `max_tokens` or `max_completion_tokens` |
 | `ASSISTANT_MAX_TOOL_STEPS` | `6` | model rounds with tools in one answer |
 | `ASSISTANT_MAX_CONCURRENCY` | `4` | answers in flight; more get 429 `busy` |
 | `ASSISTANT_TURN_DEADLINE_MS` | `240000` | one answer, at least `30000`; under the Route and nginx timeouts |
@@ -69,6 +70,43 @@ reads these, and the backend won't start when one is wrong:
 
 The metrics carry counts and answer times only: no login, team, message, answer, label or
 annotation.
+
+### The model server
+
+The assistant works with any server that speaks OpenAI's `/v1/chat/completions` with tool calling:
+OpenAI, Anthropic's OpenAI-compatible endpoint, and self-hosted servers such as vLLM, TGI and
+Ollama's `/v1`. It uses the official `openai` SDK and sends standard fields only: `model`,
+`messages`, `tools`, `tool_choice` and, when set, the token limit. The server must support:
+
+- `tools` of type `function`, with a JSON-schema `parameters` object;
+- `tool_choice: "auto"` (on vLLM, start it with `--enable-auto-tool-choice` and a
+  `--tool-call-parser` for the model);
+- `assistant` messages that carry `tool_calls` (with `content` null) and `tool` messages that
+  answer them by `tool_call_id`, several in one turn;
+- a request with that tool history and no `tools`, for the answer forced at the step limit.
+
+The token limit goes in `max_tokens` by default, the field every compatible server reads;
+`max_completion_tokens` is OpenAI's newer name, which some servers reject or ignore. Set
+`LLM_MAX_TOKENS_FIELD=max_completion_tokens` only for OpenAI's reasoning models, which take nothing
+else. With `LLM_MAX_COMPLETION_TOKENS=0` neither is sent and the server's default applies; an
+answer cut at a limit is kept and logged as `model answer cut at its token limit`.
+
+Servers differ in small ways the assistant absorbs: arguments sent as an object instead of JSON text
+are read; a call with no id, or a repeated id, gets its own; and arguments that are not a JSON object
+reach the tool (which reports them as bad) but go back in the history as `{}`, because vLLM, Ollama
+and Anthropic parse them there and reject the request otherwise.
+
+To check a server before pointing the assistant at it, run one tool-call round trip with the same
+settings:
+
+```bash
+LLM_BASE_URL=... LLM_MODEL=... LLM_API_KEY=... \
+    poetry run python evals/assistant/check_openai_endpoint.py
+```
+
+It prints PASS or FAIL for each step (the model calls a dummy tool, the result is sent back, the
+final answer uses it, and an answer with no tools offered) and exits non-zero on a FAIL. It never
+prints the key. The model's answer quality is a separate question.
 
 Local trial against Anthropic's OpenAI-compatible endpoint: add to the untracked `.env`
 

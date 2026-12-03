@@ -53,9 +53,11 @@ def call(arguments: Any, name: str = "check_rule") -> dict[str, Any]:
 ANSWER = answer()
 
 
-def model(max_completion_tokens: int = 0, env: dict[str, str] = ASSISTANT_ENV) -> ChatModel:
+def model(
+    max_completion_tokens: int = 0, env: dict[str, str] = ASSISTANT_ENV, **options: str
+) -> ChatModel:
     client = build_client(AssistantSettings.from_env(env))
-    return ChatModel(client, "test-model", max_completion_tokens=max_completion_tokens)
+    return ChatModel(client, "test-model", max_completion_tokens=max_completion_tokens, **options)
 
 
 def complete(
@@ -109,16 +111,91 @@ def test_the_request_carries_the_key_tools_and_limit(mock: respx.MockRouter) -> 
     assert request.headers["authorization"] == "Bearer sk-LLMKEY-canary"
     body = request_body(route)
     assert body["tools"] == TOOLS and body["tool_choice"] == "auto"
-    assert body["max_completion_tokens"] == 512 and body["model"] == "test-model"
+    # `max_tokens` by default: the field every OpenAI-compatible server reads.
+    assert body["max_tokens"] == 512 and "max_completion_tokens" not in body
+    assert body["model"] == "test-model"
     assert body["messages"] == MSGS
+    # Standard /v1 fields only: nothing a compatible server could reject as unknown.
+    assert set(body) == {"model", "messages", "tools", "tool_choice", "max_tokens"}
 
 
-def test_no_tools_and_no_limit_are_left_out(mock: respx.MockRouter) -> None:
+def test_the_limit_can_go_in_max_completion_tokens(mock: respx.MockRouter) -> None:
+    # For OpenAI's reasoning models, which reject `max_tokens`.
     route = mock.post(LLM).respond(json=ANSWER)
-    complete(model(max_completion_tokens=0), None)
+    complete(model(512, max_tokens_field="max_completion_tokens"), TOOLS)
     body = request_body(route)
-    assert "tools" not in body and "tool_choice" not in body
-    assert "max_completion_tokens" not in body
+    assert body["max_completion_tokens"] == 512 and "max_tokens" not in body
+
+
+@pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
+def test_no_tools_and_no_limit_are_left_out(mock: respx.MockRouter, field: str) -> None:
+    route = mock.post(LLM).respond(json=ANSWER)
+    complete(model(max_completion_tokens=0, max_tokens_field=field), None)
+    assert set(request_body(route)) == {"model", "messages"}
+
+
+@pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
+def test_the_mounted_model_uses_the_field_setting(
+    mock: respx.MockRouter, settings: Settings, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    monkeypatch.setenv("LLM_MAX_COMPLETION_TOKENS", "64")
+    monkeypatch.setenv("LLM_MAX_TOKENS_FIELD", field)
+    route = mock.post(LLM).respond(json=ANSWER)
+    runtime: AssistantRuntime = memory_app(settings).state.assistant
+    asyncio.run(runtime.model.complete(MSGS, tools=None, timeout_s=5))
+    assert set(request_body(route)) == {"model", "messages", field}
+
+
+def test_several_tool_calls_keep_their_order_and_ids(mock: respx.MockRouter) -> None:
+    calls = [{**call("{}", name), "id": f"call_{name}"} for name in ("check_rule", "get_rule")]
+    mock.post(LLM).respond(json=answer(None, None, calls))
+    assert complete(model(), TOOLS).tool_calls == [
+        ToolCall("call_check_rule", "check_rule", "{}"),
+        ToolCall("call_get_rule", "get_rule", "{}"),
+    ]
+
+
+def test_missing_and_repeated_call_ids_are_replaced(mock: respx.MockRouter) -> None:
+    # A tool message names its call by id: a missing or repeated one would be ambiguous.
+    calls = [
+        {k: v for k, v in call("{}").items() if k != "id"},
+        {**call("{}"), "id": ""},
+        {**call("{}"), "id": "same"},
+        {**call("{}"), "id": "same"},
+    ]
+    mock.post(LLM).respond(json=answer(None, None, calls))
+    ids = [c.id for c in complete(model(), TOOLS).tool_calls]
+    assert ids == ["icecream_call_0", "icecream_call_1", "same", "icecream_call_3"]
+
+
+def test_invalid_json_arguments_are_passed_on_raw(mock: respx.MockRouter) -> None:
+    # The tool runner answers BAD_ARGUMENTS; the agent echoes "{}" in the history.
+    mock.post(LLM).respond(json=answer(None, None, [call('{"rule_url": "o')]))
+    assert complete(model(), TOOLS).tool_calls[0].arguments == '{"rule_url": "o'
+
+
+@pytest.mark.parametrize("reason", ["stop", "tool_calls", None])
+def test_a_normal_finish_reason_logs_nothing(
+    mock: respx.MockRouter, caplog: pytest.LogCaptureFixture, reason: str | None
+) -> None:
+    body = answer("ok")
+    body["choices"][0]["finish_reason"] = reason
+    mock.post(LLM).respond(json=body)
+    caplog.set_level(logging.WARNING)
+    assert complete(model()).content == "ok"
+    assert not [r for r in caplog.records if r.name == "icecream.assistant.llm"]
+
+
+def test_an_answer_cut_at_the_token_limit_is_kept_and_logged(
+    mock: respx.MockRouter, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = answer("1, 2,")
+    body["choices"][0]["finish_reason"] = "length"
+    mock.post(LLM).respond(json=body)
+    caplog.set_level(logging.WARNING)
+    assert complete(model()).content == "1, 2,"
+    records = [r for r in caplog.records if r.name == "icecream.assistant.llm"]
+    assert [r.getMessage() for r in records] == ["[assistant] model answer cut at its token limit"]
 
 
 def test_no_key_still_sends_a_placeholder(mock: respx.MockRouter) -> None:

@@ -13,6 +13,9 @@ from icecream.urls import parse_absolute_url
 MIN_TURN_DEADLINE_MS = 30000
 # A model that must answer within a second never will; a blank or 0 would fail every call.
 MIN_LLM_TIMEOUT_MS = 1000
+# The request field that carries LLM_MAX_COMPLETION_TOKENS. `max_tokens` is the one every
+# OpenAI-compatible server reads; OpenAI's reasoning models take only `max_completion_tokens`.
+MAX_TOKENS_FIELDS = ("max_tokens", "max_completion_tokens")
 
 
 @dataclass(frozen=True)
@@ -25,6 +28,7 @@ class AssistantSettings:
     llm_timeout_ms: float = 120000
     # 0 = not sent.
     llm_max_completion_tokens: int = 0
+    llm_max_tokens_field: str = "max_tokens"
     max_tool_steps: int = 6
     max_concurrency: int = 4
     # Must stay under the Route and nginx timeouts.
@@ -74,6 +78,7 @@ class AssistantSettings:
             llm_max_completion_tokens=whole(
                 "LLM_MAX_COMPLETION_TOKENS", cls.llm_max_completion_tokens
             ),
+            llm_max_tokens_field=env.get("LLM_MAX_TOKENS_FIELD") or cls.llm_max_tokens_field,
             max_tool_steps=whole("ASSISTANT_MAX_TOOL_STEPS", cls.max_tool_steps),
             max_concurrency=whole("ASSISTANT_MAX_CONCURRENCY", cls.max_concurrency),
             turn_deadline_ms=number("ASSISTANT_TURN_DEADLINE_MS", cls.turn_deadline_ms),
@@ -86,6 +91,8 @@ class AssistantSettings:
             errors.append("LLM_MODEL must be set when ASSISTANT_ENABLED is true")
         if settings.llm_timeout_ms < MIN_LLM_TIMEOUT_MS:
             errors.append(f"LLM_TIMEOUT_MS must be at least {MIN_LLM_TIMEOUT_MS}")
+        if settings.llm_max_tokens_field not in MAX_TOKENS_FIELDS:
+            errors.append("LLM_MAX_TOKENS_FIELD must be max_tokens or max_completion_tokens")
         if settings.max_tool_steps < 1:
             errors.append("ASSISTANT_MAX_TOOL_STEPS must be at least 1")
         if settings.max_concurrency < 1:

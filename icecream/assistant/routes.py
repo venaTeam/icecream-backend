@@ -358,7 +358,10 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
     logging.getLogger("openai").setLevel(logging.WARNING)
     client = build_client(settings)
     model = ChatModel(
-        client, settings.llm_model, max_completion_tokens=settings.llm_max_completion_tokens
+        client,
+        settings.llm_model,
+        max_completion_tokens=settings.llm_max_completion_tokens,
+        max_tokens_field=settings.llm_max_tokens_field,
     )
     grafana = AssistantGrafana(
         services.grafana_http,

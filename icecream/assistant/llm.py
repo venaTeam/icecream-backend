@@ -57,10 +57,18 @@ def build_client(settings: AssistantSettings) -> AsyncOpenAI:
 
 
 class ChatModel:
-    def __init__(self, client: AsyncOpenAI, model: str, *, max_completion_tokens: int) -> None:
+    def __init__(
+        self,
+        client: AsyncOpenAI,
+        model: str,
+        *,
+        max_completion_tokens: int,
+        max_tokens_field: str = "max_tokens",
+    ) -> None:
         self._client = client
         self._model = model
         self._max_completion_tokens = max_completion_tokens
+        self._max_tokens_field = max_tokens_field
 
     async def complete(
         self,
@@ -69,6 +77,8 @@ class ChatModel:
         tools: list[dict[str, Any]] | None,
         timeout_s: float,
     ) -> ModelReply:
+        limit = self._max_completion_tokens if self._max_completion_tokens > 0 else None
+        field = self._max_tokens_field
         # Raised `from None` throughout: the SDK's own text can carry the model's error body.
         try:
             completion = await self._client.chat.completions.create(
@@ -77,9 +87,9 @@ class ChatModel:
                 messages=cast(Any, messages),
                 tools=cast(Any, tools) if tools is not None else omit,
                 tool_choice="auto" if tools is not None else omit,
-                max_completion_tokens=(
-                    self._max_completion_tokens if self._max_completion_tokens > 0 else omit
-                ),
+                # One of the two, never both (LLM_MAX_TOKENS_FIELD).
+                max_tokens=limit if limit and field == "max_tokens" else omit,
+                max_completion_tokens=limit if limit and field == "max_completion_tokens" else omit,
                 timeout=timeout_s,
             )
         except openai.APITimeoutError:
@@ -109,15 +119,23 @@ def _arguments(value: Any) -> str:
 
 
 def _parse(completion: Any) -> ModelReply:
-    message = completion.choices[0].message
-    calls = [
-        ToolCall(
-            id=str(call.id),
-            name=str(call.function.name),
-            arguments=_arguments(call.function.arguments),
+    choice = completion.choices[0]
+    message = choice.message
+    if getattr(choice, "finish_reason", None) == "length":
+        log.warning("[assistant] model answer cut at its token limit")
+    calls: list[ToolCall] = []
+    for index, call in enumerate(message.tool_calls or []):
+        call_id = getattr(call, "id", None)
+        # Some servers send no id, or the same one twice; each tool message must name its call.
+        if not call_id or any(c.id == str(call_id) for c in calls):
+            call_id = f"icecream_call_{index}"
+        calls.append(
+            ToolCall(
+                id=str(call_id),
+                name=str(call.function.name),
+                arguments=_arguments(call.function.arguments),
+            )
         )
-        for call in message.tool_calls or []
-    ]
     content = message.content
     raw_usage = completion.usage
     usage = {
