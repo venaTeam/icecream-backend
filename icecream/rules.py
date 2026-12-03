@@ -429,7 +429,7 @@ def _labels(rule: LiveRule | None) -> list[NameValue]:
         ("message", rule.annotations.get("message")),
         ("operator", v2_operator(rule.labels) if v2 else rule.labels.get("operator")),
     ]
-    return [NameValue(name=name, value=value) for name, value in shown if value]
+    return [NameValue(name=name, value=value) for name, value in shown if value and value.strip()]
 
 
 def _rule_alert(alert: AlertRecord, facts: RuleFacts) -> RuleAlert:

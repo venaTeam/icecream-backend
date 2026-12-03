@@ -755,12 +755,19 @@ def test_the_labels_are_the_live_rules_in_order_and_only_those_set() -> None:
     lat = RULES["lat"].uid
     v1 = labelled(
         lat,
-        {"operator": "ops", "environment": "", "object": "gw", "application": "Shop", "x": "y"},
+        {
+            "operator": "ops",
+            "environment": "",
+            "site": " \t",  # blank, not set
+            "object": "gw",
+            "application": " Shop ",  # kept verbatim
+            "x": "y",
+        },
         {"message": '<b>{{ $labels.x }}</b> "quoted"', "runbook": "r"},
     )
     page = page_of(lat, snap=snapshot(v1))
     assert [(label.name, label.value) for label in page.labels] == [
-        ("application", "Shop"),
+        ("application", " Shop "),
         ("object", "gw"),
         ("message", '<b>{{ $labels.x }}</b> "quoted"'),
         ("operator", "ops"),
