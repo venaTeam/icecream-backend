@@ -142,7 +142,11 @@ _LOWER_LIKE = "COLLATE Latin1_General_100_BIN2 LIKE LOWER(:pattern) ESCAPE '\\'"
 # `:visible`. `found` counts every shown row search finds and every hidden row whatever the search,
 # so its numbers can't tell what a hidden alert says, and the rule filter only ever matches a shown
 # rule. The LEFT JOIN keeps the totals on a page beyond the end. The OPENJSON joins are HASH (see
-# FACTS_JOIN): with them a week of 50,000 alerts answers in about 0.15 s, any page, any search.
+# FACTS_JOIN); `:visible` and `:title_uids` list each rule once (a repeat would repeat its alerts).
+# Measured on a week of 50,000 alerts and 2,500 rules (docs/performance/icecream-reads.md): 0.2 to
+# 0.4 s with no search, with a search that no title has and with one that 2,500 titles have, on the
+# first page, page 1,000 and past the end. The titles as `rule_uid IN (SELECT ... FROM OPENJSON)`
+# were parsed again for each alert: 1.8 s for 600 matching titles, 5 s for 2,500 (9 s on page 1,000).
 ALERTS_SQL = f"""WITH week AS (
     SELECT a.alert_id, a.cycles, a.events,
            {BUCKET_SQL} AS bucket,
@@ -151,14 +155,15 @@ ALERTS_SQL = f"""WITH week AS (
                   OR LOWER(a.message) {_LOWER_LIKE}
                   OR LOWER(a.application) {_LOWER_LIKE}
                   OR LOWER(a.component) {_LOWER_LIKE}
-                  OR a.rule_uid IN (SELECT uid COLLATE Latin1_General_100_BIN2
-                                    FROM OPENJSON(:title_uids) WITH (uid NVARCHAR(256) '$'))
+                  OR tm.uid IS NOT NULL
                   OR (a.problem_mask & :problem_bits) <> 0
                 THEN 1 ELSE 0 END AS hit
     FROM icecream_alerts AS a
     {FACTS_JOIN}
     LEFT HASH JOIN OPENJSON(:visible)
         WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS v ON v.uid = a.rule_uid
+    LEFT HASH JOIN OPENJSON(:title_uids)
+        WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS tm ON tm.uid = a.rule_uid
     WHERE a.run_id = :run_id
       AND (:app IS NULL OR a.application = :app)
       AND (:schema IS NULL OR a.alert_schema = :schema)
@@ -188,6 +193,14 @@ FROM totals AS t
 LEFT JOIN (page AS p JOIN icecream_alerts AS a ON a.run_id = :run_id AND a.alert_id = p.alert_id)
     ON 1 = 1
 ORDER BY ISNULL(a.cycles, -1) DESC, a.events DESC, a.alert_id"""
+
+# The alerts of the week the caller may see (`shown`, as in ALERTS_SQL) under the application filter
+# only: the Alerts screen tells a week with none from filters that match none.
+WEEK_ALERTS_SQL = """SELECT COUNT(*) AS alerts FROM icecream_alerts AS a
+LEFT HASH JOIN OPENJSON(:visible)
+    WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS v ON v.uid = a.rule_uid
+WHERE a.run_id = :run_id AND (:app IS NULL OR a.application = :app)
+  AND (a.rule_uid IS NULL OR v.uid IS NOT NULL)"""
 
 # AL-4: each rule's alerts in the whole week, whatever the filters, and its loudest alert.
 LETTERS_SQL = """SELECT rule_uid, COUNT(*) AS alerts, MAX(events) AS loudest FROM icecream_alerts
@@ -278,7 +291,7 @@ WHERE team_id = :team_id AND run_id = :run_id"""
 # join, as in ALERTS_SQL: as `rule_uid IN (SELECT ... FROM OPENJSON(:visible))` SQL Server parses
 # the JSON again for each alert, 36 s for a week of 50,000 alerts and 2,500 rules and more with
 # more rules (docs/performance/icecream-reads.md). A rule listed twice is no matter: one row is read.
-LOUDEST_SQL = """SELECT TOP 1 a.alert_id, a.application, a.component, a.events
+LOUDEST_SQL = """SELECT TOP 1 a.alert_id, a.application, a.component, a.events, a.message
 FROM icecream_alerts AS a
 LEFT HASH JOIN OPENJSON(:visible)
     WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS v ON v.uid = a.rule_uid
@@ -480,6 +493,7 @@ class WeeklyReader:
             application=row["application"],
             component=row["component"] or "",
             events=int(row["events"]),
+            message=row["message"] or "",
         )
 
     def alerts_page(
@@ -490,10 +504,11 @@ class WeeklyReader:
         visible_rules: str,
         title_uids: str,
         problem_bits: int,
-    ) -> tuple[list[tuple[AlertRecord, str]], int, Totals, list[FiredRule]]:
+    ) -> tuple[list[tuple[AlertRecord, str]], int, Totals, list[FiredRule], int]:
         """One page of the week's alerts (AL-1, AL-2), each with its `BUCKET_SQL` value; how many
-        shown alerts the filters find; the totals of `found`, hidden alerts too (GR-2); and every
-        rule of the week with its count and loudest alert, for the letters (AL-4).
+        shown alerts the filters find; the totals of `found`, hidden alerts too (GR-2); every
+        rule of the week with its count and loudest alert, for the letters (AL-4); and how many
+        shown alerts the week has under the application filter alone.
 
         `facts` is `facts_json(rules)`, `visible_rules` the JSON list of the rules the caller may
         View (an allow-list), `title_uids` the JSON list of those whose shown title has `q`, and
@@ -518,6 +533,9 @@ class WeeklyReader:
         with self._db() as db:
             rows = db.query(ALERTS_SQL, params)
             fired = db.query(LETTERS_SQL, {"run_id": run_id})
+            whole = db.query_one(
+                WEEK_ALERTS_SQL, {"run_id": run_id, "visible": visible_rules, "app": filters.app}
+            )
         first = rows[0]  # the totals come with every row, and alone on a page beyond the end
         found = Totals(
             alerts=first["found_alerts"],
@@ -525,7 +543,7 @@ class WeeklyReader:
             events=int(first["found_events"]),
         )
         page = [(_record(row), row["bucket"]) for row in rows if row["alert_id"] is not None]
-        return page, first["visible"], found, _fired(fired)
+        return page, first["visible"], found, _fired(fired), 0 if whole is None else whole["alerts"]
 
     def alert(self, run_id: str, alert_id: str, facts: str) -> tuple[AlertRecord, str] | None:
         """One alert of the week with its `BUCKET_SQL` value; None for one the week doesn't have,

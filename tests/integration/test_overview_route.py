@@ -182,7 +182,15 @@ def test_the_overview_of_the_latest_week(
     migrate(pool, "orig", "orig-v2", team_id)
     rows = [
         *alert(rule("lat"), Bit.GENERIC_MESSAGE, n=2, cycles=3, events=10),
-        *alert(rule("disk"), Bit.HEARTBEAT, cycles=2, events=50, app="db", component="postgres"),
+        *alert(
+            rule("disk"),
+            Bit.HEARTBEAT,
+            cycles=2,
+            events=50,
+            app="db",
+            component="postgres",
+            message="Disk at 98%",
+        ),
         *alert(rule("orig"), 0, cycles=2),
         *alert(rule("cpu"), 0, schema="v2", checked=True, events=7),
         *alert(rule("cpu"), 0, schema="v2", checked=False, events=7),
@@ -227,6 +235,7 @@ def test_the_overview_of_the_latest_week(
         "application": "db",
         "component": "postgres",
         "events": 50,
+        "message": "Disk at 98%",
     }
 
 
@@ -470,8 +479,8 @@ def hidden_loudest(pool: WebDatabasePool, grafana: Grafana) -> str:
         "loud-w",
         WEEK_2,
         [
-            *alert(rule("disk"), 0, events=99, component="postgres"),
-            *alert(rule("lat"), 0, events=10, component="api"),
+            *alert(rule("disk"), 0, events=99, component="postgres", message="disk detail"),
+            *alert(rule("lat"), 0, events=10, component="api", message="api detail"),
             *alert(None, 0, events=5, component="mystery"),
         ],
     )
@@ -493,8 +502,9 @@ def test_the_loudest_alert_leaves_out_a_rule_the_caller_cannot_view(
     viewer = read(sign_in("Viewer"), team_id).json()
 
     assert viewer["side"]["loudest"]["component"] == "api"  # not disk's 99 events
+    assert viewer["side"]["loudest"]["message"] == "api detail"
     assert viewer["alerts"] == 3 and panels(viewer)["v1"]["totals"]["events"] == 114
-    assert "postgres" not in str(viewer)
+    assert "postgres" not in str(viewer) and "disk detail" not in str(viewer)
 
 
 def test_an_alert_with_no_rule_can_be_the_loudest_of_a_viewer_who_sees_no_folder(
@@ -510,6 +520,7 @@ def test_an_alert_with_no_rule_can_be_the_loudest_of_a_viewer_who_sees_no_folder
     viewer = read(sign_in("Viewer"), team_id).json()
 
     assert viewer["side"]["loudest"]["component"] == "mystery"
+    assert viewer["side"]["loudest"]["message"] == ""  # an alert with no message: the empty string
     assert viewer["alerts"] == 3
 
 
@@ -518,12 +529,14 @@ def test_an_org_admin_sees_the_loudest_of_every_folder(
 ) -> None:
     team_id = hidden_loudest(pool, grafana)
 
-    assert read(client, team_id).json()["side"]["loudest"]["component"] == "postgres"
+    loudest = read(client, team_id).json()["side"]["loudest"]
+    assert (loudest["component"], loudest["message"]) == ("postgres", "disk detail")
 
 
 # `LOUDEST_SQL` before it joined the visible rules by HASH: the same rows, but SQL Server parsed the
 # JSON again for each alert (36 s for 50,000 alerts and 2,500 rules).
-LOUDEST_IN_FORM = """SELECT TOP 1 alert_id, application, component, events FROM icecream_alerts
+LOUDEST_IN_FORM = """SELECT TOP 1 alert_id, application, component, events, message
+FROM icecream_alerts
 WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
   AND (rule_uid IS NULL OR rule_uid IN
        (SELECT uid COLLATE Latin1_General_100_BIN2
@@ -537,12 +550,12 @@ def test_the_loudest_statement_answers_as_before_its_hash_join(pool: WebDatabase
     not visible, a uid that differs by case only, the empty list and an application with none."""
     team_id = team(pool, "Hash Join", API)
     rows = [
-        *alert(rule("a"), 0, n=3, events=40, app="shop"),
-        *alert(rule("b"), 0, n=2, events=40, app="cart"),  # ties with `a`
-        *alert(rule("c"), 0, events=90, app="cart"),
+        *alert(rule("a"), 0, n=3, events=40, app="shop", message="a"),
+        *alert(rule("b"), 0, n=2, events=40, app="cart", message="b"),  # ties with `a`
+        *alert(rule("c"), 0, events=90, app="cart", message="c"),
         *alert(None, 0, n=2, events=30, app="shop"),
-        *alert(rule("Case"), 0, events=80, app="shop"),
-        *alert(rule("d"), 0, events=95, app="shop"),
+        *alert(rule("Case"), 0, events=80, app="shop", message="Case"),
+        *alert(rule("d"), 0, events=95, app="shop", message="d"),
     ]
     run_id = publish(pool, team_id, "hash", WEEK_2, rows)
     uids = {name: f"{PREFIX}{rule(name)}" for name in ("a", "b", "c", "d", "Case")}

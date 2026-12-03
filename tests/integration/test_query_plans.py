@@ -39,6 +39,7 @@ from icecream.weekly import (
     PHASE_SQL,
     RULE_GROUPS_SQL,
     TO_FIX_COUNT_SQL,
+    WEEK_ALERTS_SQL,
 )
 from tests.integration.test_rules_route import PREFIX, WEEK_2, make_team, publish
 
@@ -159,15 +160,15 @@ def plan_of(db: Database, sql: str, params: dict[str, Any]) -> str:
     return str(next(iter(rows[0].values())))
 
 
-def unbounded_reads(plan: str) -> list[str]:
+def unbounded_reads(plan: str, table: str = TABLE) -> list[str]:
     """Each read of `run_icecream_alerts` in the plan with no seek predicate on `run_id`, as
     `<operator> of <index>`: a scan, or a seek on some other column. The XML is SQL Server's own
-    plan of a statement of this repository."""
+    plan of a statement of this repository. `table` is for the control of a table of the test's."""
     found = []
     for op in ET.fromstring(plan).iter(f"{SHOWPLAN}RelOp"):
         for access in (*op.findall(f"{SHOWPLAN}IndexScan"), *op.findall(f"{SHOWPLAN}TableScan")):
             target = access.find(f"{SHOWPLAN}Object")
-            if target is None or target.get("Table") != TABLE:
+            if target is None or target.get("Table") != table:
                 continue
             seeks = access.find(f"{SHOWPLAN}SeekPredicates")
             on_run = seeks is not None and any(
@@ -239,6 +240,10 @@ def _loudest(world: World) -> dict[str, Any]:
     return {"run_id": world.run_id, "app": None, "visible": json.dumps(world.rule_uids)}
 
 
+def _week_alerts(world: World) -> dict[str, Any]:
+    return {"run_id": world.run_id, "visible": json.dumps(world.rule_uids), "app": None}
+
+
 def _to_fix(world: World) -> dict[str, Any]:
     return {"run_id": world.run_id, "facts": _facts(world)}
 
@@ -259,6 +264,7 @@ SCREENS: dict[str, list[Case]] = {
         (APPLICATIONS_SQL, _run),
         (ALERTS_SQL, _alerts),
         (LETTERS_SQL, _run),
+        (WEEK_ALERTS_SQL, _week_alerts),
         (TO_FIX_COUNT_SQL, _to_fix),
     ],
     "history": [
@@ -276,6 +282,7 @@ NAMES = {
     LOUDEST_SQL: "loudest",
     ALERTS_SQL: "page",
     LETTERS_SQL: "letters",
+    WEEK_ALERTS_SQL: "week_alerts",
     TO_FIX_COUNT_SQL: "to_fix",
     HISTORY_WEEKS_SQL: "weeks",
     HISTORY_V1_SQL: "v1",
@@ -323,3 +330,22 @@ def test_a_seek_on_run_id_passes(world: World, db: Database) -> None:
     plan = plan_of(db, LETTERS_SQL, {"run_id": world.run_id})
 
     assert TABLE in plan and unbounded_reads(plan) == []
+
+
+def test_a_seek_on_another_column_is_found(world: World, db: Database) -> None:
+    """The third control: a seek that is not on `run_id` reads every week, as a scan does. No index
+    of `run_icecream_alerts` starts with another column, so a temporary table has one on
+    `application`, and its plan seeks it."""
+    db.execute(
+        """CREATE TABLE #probe (run_id NVARCHAR(64) NOT NULL, application NVARCHAR(64) NOT NULL,
+                                INDEX ix_application (application) INCLUDE (run_id))"""
+    )
+    db.execute("INSERT INTO #probe VALUES (N'r', N'a')")
+    plan = plan_of(
+        db,
+        "SELECT run_id FROM #probe WITH (INDEX (ix_application)) WHERE application = :a",
+        {"a": "a"},
+    )
+
+    assert 'PhysicalOp="Index Seek"' in plan  # a seek, not a scan
+    assert unbounded_reads(plan, "[#probe]") == ["Index Seek of [ix_application]"]

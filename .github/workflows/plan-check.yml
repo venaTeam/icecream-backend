@@ -6,17 +6,37 @@ name: plan-check
 #
 # Waiting for approval (the plans index): it needs a secret, ADMIN_REPO_TOKEN, a token that can
 # read alerts-bi-admin, and `ref` below names the branch that has migrations 024 to 027 until
-# they are merged.
+# they are merged. Without the secret (a fork's or Dependabot's pull request) the check is skipped,
+# not failed: the first job says whether it is there, as a step's `if` cannot read a secret.
 
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
+  token:
+    runs-on: ubuntu-latest
+    outputs:
+      present: ${{ steps.check.outputs.present }}
+    steps:
+      - id: check
+        env:
+          ADMIN_REPO_TOKEN: ${{ secrets.ADMIN_REPO_TOKEN }}
+        run: |
+          if [ -n "$ADMIN_REPO_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::ADMIN_REPO_TOKEN is not available to this run: the plan check is skipped."
+          fi
+
   plan-check:
+    needs: token
+    if: needs.token.outputs.present == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -46,12 +66,15 @@ jobs:
           --health-retries 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: venaTeam/alerts-bi-admin
           ref: feat/icecream
           path: alerts-bi-admin
           token: ${{ secrets.ADMIN_REPO_TOKEN }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

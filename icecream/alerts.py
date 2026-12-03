@@ -26,6 +26,7 @@ from icecream.contract.models import (
     AlertsPage,
     Category,
     FieldValue,
+    RuleChoice,
     RuleRef,
     RuleRow,
     State,
@@ -50,17 +51,26 @@ def _named(rules: TeamRules, may_view: Mapping[str, bool]) -> set[str]:
     return {uid for uid in viewable_uids(rules, may_view) if shown_rule(rules.facts(uid))}
 
 
-def _letters(fired: Sequence[FiredRule], named: set[str]) -> tuple[list[FiredRule], dict[str, str]]:
-    """The named rules that fired, loudest first, and the letter of each with several alerts."""
+def _letters(
+    fired: Sequence[FiredRule], named: set[str]
+) -> tuple[list[FiredRule], dict[str, tuple[str, int]]]:
+    """The named rules that fired, loudest first, and the letter of each with several alerts with
+    its alerts in the whole week (every application and filter: `fired` is the week's)."""
     lettered = sorted((r for r in fired if r.uid in named), key=lambda r: (-r.loudest, r.uid))
-    return lettered, group_letters({r.uid: r.alerts for r in lettered})
+    counts = {r.uid: r.alerts for r in lettered}
+    return lettered, {uid: (letter, counts[uid]) for uid, letter in group_letters(counts).items()}
 
 
-def _row(alert: AlertRecord, bucket: str, rules: TeamRules, letters: Mapping[str, str]) -> AlertRow:
+def _row(
+    alert: AlertRecord, bucket: str, rules: TeamRules, letters: Mapping[str, tuple[str, int]]
+) -> AlertRow:
     """A row the SQL let through: its rule, if any, is one the caller may View."""
     uid = alert.rule_uid
     facts = rules.facts(uid) if uid is not None else None
     named = uid is not None and shown_rule(facts)  # a Deleted rule is shown without it (WK-10)
+    letter, rule_alerts = (
+        letters.get(uid, (None, None)) if named and uid is not None else (None, None)
+    )
     v1 = alert.alert_schema == "v1"
     open_bits = alert.problem_mask & ~(facts.fixed_mask if facts else 0)
     return AlertRow(
@@ -79,13 +89,14 @@ def _row(alert: AlertRecord, bucket: str, rules: TeamRules, letters: Mapping[str
         no_rule=uid is None,
         rule_migrated=bool(facts and facts.migrated),
         rule_deleted=facts is not None and not named,
-        letter=letters.get(uid) if named and uid is not None else None,
+        letter=letter,
         # AL-3: a v1 alert of a v1 rule that is not migrated or deleted.
         migratable=v1
         and facts is not None
         and facts.schema == "v1"
         and not facts.migrated
         and not facts.deleted,
+        rule_alerts=rule_alerts,
     )
 
 
@@ -113,7 +124,7 @@ def alerts_page(
     q = (filters.q or "").casefold()
     title_uids = [uid for uid in named if q and q in rules.title(uid).casefold()]
     problem_bits = sum(int(bit) for bit, tag in PROBLEM_TAG.items() if q and q in tag.casefold())
-    rows, shown, found, fired = weekly.alerts_page(
+    rows, shown, found, fired, week_alerts = weekly.alerts_page(
         week.run_id,
         filters,
         facts_json(rules),
@@ -122,8 +133,13 @@ def alerts_page(
         problem_bits,
     )
     lettered, letters = _letters(fired, named)
+    fired_uids = {r.uid for r in lettered}
     choices = sorted(
-        (RuleRef(uid=r.uid, title=rules.title(r.uid)) for r in lettered),
+        (
+            RuleChoice(uid=v.uid, title=rules.title(v.uid), schema=v.facts.schema)
+            for v in rules.views()
+            if v.uid in fired_uids
+        ),
         key=lambda ref: (ref.title.casefold(), ref.title, ref.uid),
     )
     return AlertsPage(
@@ -135,6 +151,7 @@ def alerts_page(
         found=found,
         omitted_folders=omitted_folders(team, rules, may_view),
         rules=choices,
+        week_alerts=week_alerts,
     )
 
 

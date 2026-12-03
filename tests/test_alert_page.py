@@ -151,6 +151,7 @@ def test_a_rule_the_caller_may_view_opens_with_its_siblings_and_live_fields() ->
     assert page.rule is not None and page.rule.uid == LAT
     assert page.siblings == SIBLINGS and seen == ["siblings"]
     assert page.alert.rule is not None and page.alert.letter == "A"
+    assert page.alert.rule_alerts == 2  # the week's count of the rule, as the letters have it
     assert page.what_to_fix == page.alert.problems == ["generic_message"]
     assert page.week.key == date(2026, 11, 30) and page.week.latest is True
 
@@ -186,6 +187,7 @@ def test_an_alert_of_a_deleted_rule_opens_without_its_rule_or_siblings() -> None
 
     assert (page.rule, page.siblings, seen) == (None, [], [])
     assert (page.alert.rule, page.alert.rule_deleted, page.alert.letter) == (None, True, None)
+    assert page.alert.rule_alerts is None
     assert {f.name: f.value for f in page.fields}["severity"] == "high"
 
 
@@ -195,6 +197,7 @@ def test_an_alert_with_no_rule_opens_for_the_team() -> None:
 
     assert (page.rule, page.siblings, seen) == (None, [], [])
     assert (page.alert.no_rule, page.alert.rule_deleted) == (True, False)
+    assert page.alert.rule_alerts is None
 
 
 def test_no_alert_is_a_404_whatever_the_reason() -> None:

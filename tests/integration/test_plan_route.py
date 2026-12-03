@@ -29,7 +29,7 @@ from icecream.grafana.access import FolderViews
 from icecream.plan import build_plan
 from icecream.registry.store import SqlRegistry
 from icecream.sql import open_pool
-from icecream.states import Bit
+from icecream.states import LANES, Bit
 from tests.conftest import GRAFANA, FakeClock, mock_permissions
 from tests.fixtures.mock_checkout import RULES
 from tests.integration.test_overview_route import local_pool, stack_rules
@@ -244,6 +244,72 @@ def test_lane_totals_equal_alerts(
     assert [c["total"] for c in plan["lanes"]] == [2, 0, 0, 9]
     assert len(plan["lanes"][3]["rules"]) == 8
     assert sum(c["total"] for c in plan["lanes"]) == len(fired) - 1
+    # The section head: the rules of the lanes, and their alerts (lat 3, disk 1, nine quiet).
+    assert (plan["lane_rules"], plan["lane_alerts"]) == (11, 13)
+
+
+def test_the_section_head_equals_what_alerts_finds_in_the_four_lanes(
+    sign_in: Callable[[str], TestClient],
+    mock: respx.MockRouter,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+) -> None:
+    """AP-2: "<n> rules that fired this week, <n> alerts" is the sum of the lanes' totals, and the
+    alerts the Alerts route finds in the four lanes (every filter but the bucket off, hidden rows
+    counted, GR-2) less the alerts with no rule, which Alerts puts in a lane and the plan on no
+    card. The same for the caller who may not View a rule, and with an application."""
+    team_id = team(pool, "Head", API, DB)
+    grafana.serve(
+        [
+            *map(v1_rule, ("lat", "noise", "quiet", "orig")),
+            v1_rule("disk", DB),
+            v2_rule("orig-v2"),
+            v2_rule("msg"),
+        ]
+    )
+    migrate(pool, "orig", "orig-v2", team_id)
+    publish(
+        pool,
+        team_id,
+        "head",
+        WEEK_2,
+        [
+            *alert(rule("lat"), Bit.GENERIC_MESSAGE, n=2, app="shop"),
+            *alert(rule("lat"), Bit.HEARTBEAT, app="cart"),
+            *alert(rule("disk"), Bit.HEARTBEAT, n=3, app="cart"),  # in DB: hidden from the viewer
+            *alert(rule("noise"), Bit.STUCK, app="shop"),
+            *alert(rule("quiet"), 0, n=2, app="shop"),
+            *alert(rule("orig"), 0, app="shop"),  # migrated: in no lane
+            *alert(rule("lost"), Bit.HEARTBEAT, app="shop"),  # deleted: in no lane
+            *alert(rule("msg"), Bit.GENERIC_MESSAGE, schema="v2", app="shop"),
+            *alert(None, Bit.STUCK, n=2, app="shop"),
+        ],
+    )
+    mock_permissions(mock, VIEWABLE, API)
+    mock_permissions(mock, [], DB)
+
+    def in_lanes(caller: TestClient, app: str | None) -> int:
+        """What Alerts finds in the four lanes: the `found` of each, every filter but bucket off."""
+        found = 0
+        for lane in LANES:
+            query = {"fix": "false", "bucket": lane} | ({} if app is None else {"app": app})
+            response = caller.get(f"/api/teams/{team_id}/alerts", params=query)
+            assert response.status_code == 200, response.text
+            found += response.json()["found"]["alerts"]
+        return found
+
+    for role in ("Admin", "Viewer"):  # the head counts every rule, hidden or not
+        caller = sign_in(role)
+        for app, rules_in_lanes, alerts_in_lanes, no_rule in (
+            (None, 4, 9, 2),  # lat, disk, noise, quiet; 3 + 3 + 1 + 2
+            ("shop", 3, 5, 2),  # lat's two, noise's, quiet's two
+            ("cart", 2, 4, 0),  # lat's one, disk's three
+            ("nobody", 0, 0, 0),
+        ):
+            body = read(caller, team_id, "" if app is None else f"?app={app}").json()
+            assert sum(c["total"] for c in body["lanes"]) == body["lane_rules"] == rules_in_lanes
+            assert body["lane_alerts"] == alerts_in_lanes, app
+            assert in_lanes(caller, app) == body["lane_alerts"] + no_rule, app
 
 
 def test_the_application_filter_counts_only_that_app(

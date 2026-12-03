@@ -191,7 +191,7 @@ STAGE3_PROPERTIES = {
     "Box": {"key", "alerts", "rules_now"},
     "Panel": {"schema", "rules", "totals", "meeting", "boxes"},
     "ProblemRow": {"problem", "alerts", "rules"},
-    "Loudest": {"alert_id", "application", "component", "events"},
+    "Loudest": {"alert_id", "application", "component", "events", "message"},
     "Side": {
         "phase",
         "v1_left",
@@ -212,6 +212,8 @@ STAGE3_PROPERTIES = {
         "v2",
         "v2_alerts",
         "v2_meeting",
+        "lane_rules",
+        "lane_alerts",
     },
     "AlertRow": {
         "alert_id",
@@ -231,7 +233,9 @@ STAGE3_PROPERTIES = {
         "rule_deleted",
         "letter",
         "migratable",
+        "rule_alerts",
     },
+    "RuleChoice": {"uid", "title", "schema"},
     "AlertsPage": {
         "week",
         "applications",
@@ -241,6 +245,7 @@ STAGE3_PROPERTIES = {
         "found",
         "omitted_folders",
         "rules",
+        "week_alerts",
     },
     "FieldValue": {"name", "value"},
     "AlertRef": {"alert_id", "message"},
@@ -285,6 +290,14 @@ def test_stage3_models(schema: dict[str, Any]) -> None:
     for name in ("Overview", "Plan", "AlertsPage"):
         assert {"type": "null"} in schemas[name]["properties"]["week"]["anyOf"], name
     assert {"type": "null"} in schemas["Box"]["properties"]["rules_now"]["anyOf"]
+    # The Rule filter's choices say their schema (`<title> (v1)`); a row's rule_alerts may be None.
+    assert schemas["AlertsPage"]["properties"]["rules"]["items"] == {
+        "$ref": "#/components/schemas/RuleChoice"
+    }
+    assert schemas["RuleChoice"]["properties"]["schema"] == {
+        "$ref": "#/components/schemas/SchemaVersion"
+    }
+    assert {"type": "null"} in schemas["AlertRow"]["properties"]["rule_alerts"]["anyOf"]
 
 
 def test_weekly_route_parameters(schema: dict[str, Any]) -> None:

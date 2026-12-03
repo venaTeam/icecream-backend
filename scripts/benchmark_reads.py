@@ -399,8 +399,8 @@ def main() -> None:
     if args.requests < 4 or args.concurrency < 1 or not 0 <= args.heavy_share <= 1:
         parser.error("Positive request and concurrency counts, and a share from 0 to 1")
     config = load_sql_config()
-    if config.host not in ("localhost", "127.0.0.1") or "test" not in config.test_database:
-        raise SystemExit("Only a local test database is allowed")
+    if config.host not in ("localhost", "127.0.0.1") or config.test_database != "alerts_bi_test":
+        raise SystemExit("Only local alerts_bi_test is allowed")
 
     with connect(config, config.test_database) as db:
         teams = load_teams(db)

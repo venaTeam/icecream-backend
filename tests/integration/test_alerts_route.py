@@ -14,7 +14,9 @@ Run with `pytest -m integration -rs tests/integration/test_alerts_route.py`.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -42,7 +44,7 @@ from icecream.states import (
     to_fix,
     v2_category,
 )
-from icecream.weekly import AlertFilters
+from icecream.weekly import ALERTS_SQL, AlertFilters
 from tests.conftest import FakeClock, mock_permissions
 from tests.integration.test_overview_route import local_pool, stack_rules
 from tests.integration.test_rules_route import (
@@ -303,13 +305,143 @@ def test_the_rows_say_what_their_rule_is(client: TestClient, world: World) -> No
     assert order == sorted(order, reverse=True)
     assert body["applications"] == ["cart", "shop"] and body["omitted_folders"] == 0
     assert body["week"]["key"] == str(WEEK_2.date()) and body["week"]["latest"] is True
-    # The Rule filter: the week's rules by title, not the deleted one.
-    assert [r["title"] for r in body["rules"]] == [
-        "CPU high",
-        "Disk full",
-        "Latency p99",
-        "Moved rule",
+    # The Rule filter: the week's rules by title, not the deleted one, each with its schema (the
+    # mock's `<title> (v1)`).
+    assert [(r["title"], r["schema"]) for r in body["rules"]] == [
+        ("CPU high", "v2"),
+        ("Disk full", "v1"),
+        ("Latency p99", "v1"),
+        ("Moved rule", "v1"),
     ]
+    assert set(body["rules"][0]) == {"uid", "title", "schema"}
+
+
+def test_rule_alerts_is_the_weeks_count_whatever_the_filters(
+    client: TestClient, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    """The rule cell's "N alerts" (AL-4): the rule's alerts of the whole week, every application,
+    on every page and under every filter. A row with no letter has none: a rule with one alert,
+    an alert with no rule, an alert of a Deleted rule."""
+    team_id = team(pool, "Rule Alerts", API)
+    grafana.serve([v1(rule(n), n.title(), API) for n in ("many", "lone", "other")])
+    publish(
+        pool,
+        team_id,
+        "rule-alerts",
+        [
+            *alert(rule("many"), Bit.HEARTBEAT, n=18, app="shop", events=9, message="many"),
+            *alert(rule("many"), 0, n=12, app="cart", events=9, message="many"),
+            *alert(rule("lone"), 0, app="shop", message="lone"),
+            *alert(rule("other"), 0, n=2, app="cart", message="other"),
+            *alert(None, 0, n=2, app="shop", message="none"),
+            *alert(rule("gone"), 0, n=3, app="shop", message="gone"),  # not in Grafana: Deleted
+        ],
+    )
+
+    def counts(**query: Any) -> dict[str, set[int | None]]:
+        """`rule_alerts` of the rows of a page, by message."""
+        found: dict[str, set[int | None]] = {}
+        for row in read(client, team_id, fix=False, **query)["rows"]:
+            found.setdefault(row["message"], set()).add(row["rule_alerts"])
+        return found
+
+    assert counts() == {"many": {30}}  # page 1 is 25 of the 30
+    assert counts(page=2) == {
+        "many": {30},
+        "lone": {None},
+        "other": {2},
+        "none": {None},
+        "gone": {None},
+    }
+    # 18 of the rule's 30 alerts are in shop, 12 in cart: the count is the 30 under either.
+    assert counts(app="shop")["many"] == counts(app="cart")["many"] == {30}
+    assert counts(app="cart")["other"] == {2}
+    assert counts(q="many") == counts(q="many", page=2) == {"many": {30}}
+    assert counts(problem="heartbeat") == counts(bucket="delete_first") == {"many": {30}}
+    assert counts(rule=uid("other")) == {"other": {2}}
+
+
+def test_rule_alerts_never_tells_of_a_rule_the_caller_cannot_view(
+    sign_in: Callable[[str], TestClient],
+    mock: respx.MockRouter,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+) -> None:
+    """GR-2: the count is of a named rule only; a hidden rule's alerts are not rows for a viewer,
+    and the Rule filter's choices never name it."""
+    team_id = team(pool, "Rule Alerts Hidden", API, DB)
+    grafana.serve([v1(rule("lat"), "Latency", API), v1(rule("secret"), "Classified rule", DB)])
+    publish(
+        pool,
+        team_id,
+        "rule-alerts-hidden",
+        [
+            *alert(rule("secret"), 0, n=7, message="classified"),
+            *alert(rule("lat"), 0, n=2, message="slow"),
+        ],
+    )
+    mock_permissions(mock, VIEWABLE, API)
+    mock_permissions(mock, [], DB)
+
+    viewer = read(sign_in("Viewer"), team_id, fix=False)
+
+    assert {(row["message"], row["rule_alerts"]) for row in viewer["rows"]} == {("slow", 2)}
+    assert [r["uid"] for r in viewer["rules"]] == [uid("lat")]
+    assert "7" not in {str(row["rule_alerts"]) for row in viewer["rows"]}
+
+
+def test_week_alerts_is_the_alerts_the_caller_sees_in_the_week_under_the_app_only(
+    client: TestClient, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    """The screen tells "No alerts this week" from "No alerts match these filters": `week_alerts`
+    moves with the application and with nothing else."""
+    team_id = team(pool, "Week Alerts", API)
+    grafana.serve([v1(rule("lat"), "Latency", API)])
+    publish(
+        pool,
+        team_id,
+        "week-alerts",
+        [
+            *alert(rule("lat"), Bit.HEARTBEAT, n=3, app="shop", message="slow"),
+            *alert(rule("lat"), 0, n=2, app="cart", message="ok"),
+            *alert(None, 0, app="shop", message="orphan"),
+        ],
+    )
+
+    def week_alerts(**query: Any) -> int:
+        return int(read(client, team_id, **query)["week_alerts"])
+
+    assert week_alerts() == 6
+    for query in (
+        {"fix": False},
+        {"q": "slow"},
+        {"q": "nothing like it"},
+        {"bucket": "ready_to_migrate"},
+        {"problem": "heartbeat"},
+        {"rule": uid("lat")},
+        {"schema": "v2"},  # nothing matches, and the week still has its alerts
+        {"page": 30},
+    ):
+        assert week_alerts(**query) == 6, query
+    assert read(client, team_id, schema="v2")["found"]["alerts"] == 0
+    assert (week_alerts(app="shop"), week_alerts(app="cart"), week_alerts(app="nobody")) == (
+        4,
+        2,
+        0,
+    )
+    assert week_alerts(app="shop", q="slow", fix=False) == 4
+
+
+def test_week_alerts_of_an_empty_week_and_of_no_week(
+    client: TestClient, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    no_week = team(pool, "No Week", API)
+    empty = team(pool, "Empty Week", API)
+    publish(pool, empty, "week-empty", [])
+
+    assert read(client, no_week)["week_alerts"] == 0
+    body = read(client, empty)
+    assert (body["week"] is not None, body["visible"], body["week_alerts"]) == (True, 0, 0)
 
 
 def test_paging_ties_stable(client: TestClient, pool: WebDatabasePool, grafana: Grafana) -> None:
@@ -411,6 +543,73 @@ def test_search_finds_rule_title_and_problem(
     assert found("no runbook") == [alert_id(run_id, 4)]
 
 
+# `ALERTS_SQL` before its title search joined the titles by HASH: the same rows, but SQL Server
+# parsed the JSON again for each alert (4.6 s for 50,000 alerts and 2,500 titles that match).
+TITLE_JOIN = re.compile(
+    r"LEFT HASH JOIN OPENJSON\(:title_uids\)\s+WITH \(.*?'\$'\) AS tm ON tm\.uid = a\.rule_uid\s+",
+    re.DOTALL,
+)
+TITLE_IN_FORM = """a.rule_uid IN (SELECT uid COLLATE Latin1_General_100_BIN2
+                                    FROM OPENJSON(:title_uids) WITH (uid NVARCHAR(256) '$'))"""
+
+
+def test_title_search_answers_as_before_its_hash_join(pool: WebDatabasePool) -> None:
+    """The statement of AL-2 gives the same rows and totals with the HASH join of the titles as with
+    the IN it had: for text that matches a message, an application, a title or nothing, titles of
+    shown rules, of a hidden one (the totals count it by the other filters only), of a rule twice
+    asked for under a different case and of none, with and without the other filters."""
+    team_id = team(pool, "Title Join", API)
+    run_id = publish(
+        pool,
+        team_id,
+        "title-join",
+        [
+            *alert(rule("a"), 0, n=3, app="shop", message="alpha"),
+            *alert(rule("b"), Bit.STUCK, n=2, app="cart", message="beta"),
+            *alert(rule("c"), 0, n=2, app="shop", message="gamma"),
+            *alert(rule("d"), 0, n=2, app="cart", message="delta"),  # not visible, below
+            *alert(rule("Case"), 0, app="shop", message="epsilon"),
+            *alert(None, 0, n=2, app="cart", message="alpha orphan"),
+        ],
+    )
+    old, joins = TITLE_JOIN.subn("", ALERTS_SQL)
+    assert joins == 1 and ALERTS_SQL.count("tm.uid IS NOT NULL") == 1
+    old = old.replace("tm.uid IS NOT NULL", TITLE_IN_FORM)
+    uids = {name: uid(name) for name in ("a", "b", "c", "d", "Case")}
+    visible = [uid for name, uid in uids.items() if name != "d"]
+    base = {
+        "run_id": run_id,
+        "facts": "[]",
+        "visible": json.dumps(visible),
+        "problem_bits": 0,
+        "schema": None,
+        "fix": 0,
+        "problem": 0,
+        "rule": None,
+        "bucket": None,
+        "offset": 0,
+    }
+    title_sets = [
+        [],
+        [uids["a"]],
+        [uids["a"], uids["c"]],
+        [uids["d"]],  # a hidden rule's title is never asked for, but a hit there must count nothing
+        [uids["Case"].lower()],  # the binary collation: not `Case`
+        [uids["Case"]],
+        [*uids.values(), "icecream-it-al-unknown"],
+    ]
+    seen = set()
+    for titles in title_sets:
+        for pattern in (None, "%alpha%", "%nothing%", "%a%"):
+            for extra in ({"app": None}, {"app": "shop"}, {"app": None, "problem_bits": 8}):
+                params = base | {"title_uids": json.dumps(titles), "pattern": pattern} | extra
+                with pool.connect() as db:
+                    now, before = db.query(ALERTS_SQL, params), db.query(old, params)
+                assert now == before, (titles, pattern, extra)
+                seen.add((now[0]["found_alerts"], now[0]["visible"], len(now)))
+    assert len(seen) >= 8  # the answers differ: the cases are not all one
+
+
 def test_deleted_rule_hidden_from_rule_filter_and_search(
     client: TestClient, pool: WebDatabasePool, grafana: Grafana
 ) -> None:
@@ -493,12 +692,15 @@ def test_hidden_folder_rows_left_out_totals_kept(
 
     body = page()
     assert body["visible"] == 5 and body["found"]["alerts"] == 8
+    # The whole week as the viewer may see it: the same under any search, whatever a hidden alert says.
+    assert body["week_alerts"] == 5
+    assert {page(q=q)["week_alerts"] for q in ("classified", "al-secret", "slow", "zz")} == {5}
     assert {row["message"] for row in body["rows"]} == {"slow", "orphan", "lost disk"}
     gone = [row for row in body["rows"] if row["message"] == "lost disk"]
     assert [(row["rule"], row["rule_deleted"], row["letter"]) for row in gone] == [
         (None, True, None)
     ] * 2
-    assert body["rules"] == [{"uid": uid("lat"), "title": "Latency"}]
+    assert body["rules"] == [{"uid": uid("lat"), "title": "Latency", "schema": "v1"}]
     assert body["omitted_folders"] == 1  # DB (`gone` is Deleted: no listed rule, no folder)
     # The letters are over the rules the viewer may View: `lat` is A, whatever is louder.
     assert {row["letter"] for row in body["rows"]} == {"A", None}
@@ -507,6 +709,10 @@ def test_hidden_folder_rows_left_out_totals_kept(
     # Search can't probe: a hidden alert's message, title or uid moves no count.
     probe = [page(q=q) for q in ("classified", "Classified rule", "al-secret", "zz-nothing")]
     assert {(p["visible"], p["found"]["alerts"]) for p in probe} == {(0, 3)}
+    # A shown title finds its own rows; the hidden ones are counted by the other filters, as ever.
+    titled = page(q="LATENCY")
+    assert (titled["visible"], titled["found"]["alerts"]) == (2, 5)
+    assert {row["message"] for row in titled["rows"]} == {"slow"}
     # Nor can the Rule filter: a hidden rule finds what a made-up one does.
     assert page(rule=uid("secret"))["found"] == page(rule=uid("nobody"))["found"]
     assert page(rule=uid("secret"))["found"]["alerts"] == 0

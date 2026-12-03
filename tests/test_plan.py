@@ -112,6 +112,8 @@ def test_checkout_plan_equals_mock() -> None:
     # Appchi V2: `cpu` meets the standard, so nothing to fix; its one alert is the one that meets.
     assert (result.v2, result.v2_alerts, result.v2_meeting) == ([], 1, 1)
     assert result.start[0] == cards[title("disk")]  # the same card in the list and in its lane
+    # The section head: "6 rules that fired this week, 11 alerts" (3 + 1 + 1 + 2 + 2 + 2).
+    assert (result.lane_rules, result.lane_alerts) == (6, 11)
 
 
 def test_rule_once_in_most_urgent_lane() -> None:
@@ -217,6 +219,37 @@ def test_a_deleted_or_migrated_rule_is_in_no_lane() -> None:
     names = [name for rows in lane_titles(result).values() for name in rows]
     assert title("lat") not in names and title("err") not in names
     assert [c.total for c in result.lanes] == [1, 2, 1, 1]
+    assert (result.lane_rules, result.lane_alerts) == (5, 9)  # `lat`'s two alerts are in no lane
+
+
+def test_the_section_head_counts_every_rule_and_alert_of_the_lanes() -> None:
+    """AP-2: the head says how many rules fired in the four lanes and their alerts: the cards past
+    the eighth, the rules the caller may not View, and the other applications' filter (the groups
+    given are the chosen application's) all count; v2 rules and alerts with no rule do not."""
+    rows = [
+        ("a", 3),
+        ("b", 3),
+        ("c", 2),
+        ("d", 2),
+        ("e", 2),
+        ("f", 1),
+        ("g", 1),
+        ("h", 1),
+        ("i", 1),
+    ]
+    extra = [live_rule(f"head-{name}", name, "ckt-api") for name, _ in rows]
+    fired = [group(f"head-{name}", n, Bit.GENERIC_MESSAGE) for name, n in rows]
+    fired += [group("head-b", 4, Bit.STUCK), RuleGroup(None, "v1", Bit.STUCK, True, 7, 1, 9)]
+    rules = build(snapshot(*extra), latest=fired)
+
+    result = plan(rules, fired)
+    hidden = plan(rules, fired, may_view={})
+
+    assert sum(c.total for c in result.lanes) == result.lane_rules == 9
+    assert len(result.lanes[2].rules) == 8  # the ninth card is not shown, and is counted
+    assert result.lane_alerts == 16 + 4  # not the 7 of no rule
+    assert (hidden.lane_rules, hidden.lane_alerts) == (9, 20)  # View decides the cards only
+    assert plan(rules, []).lane_rules == plan(rules, []).lane_alerts == 0
 
 
 def test_v2_delete_before_message() -> None:

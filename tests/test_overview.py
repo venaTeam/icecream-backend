@@ -30,7 +30,13 @@ from tests.test_team_rules import (
 
 END = datetime(2026, 11, 30, tzinfo=UTC)
 WEEK = Week("run-1", END - timedelta(days=7), END, date(2026, 11, 30))
-DISK = Loudest(alert_id="ab" * 32, application="payments-db", component="postgres", events=342)
+DISK = Loudest(
+    alert_id="ab" * 32,
+    application="payments-db",
+    component="postgres",
+    events=342,
+    message="Disk is full",
+)
 
 
 def overview(

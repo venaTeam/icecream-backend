@@ -6,15 +6,18 @@ Measured on 2026-12-03 with `scripts/benchmark_reads.py`, on the data of alerts-
 
 ## Result
 
-**NF-1 is met for every team alone and for the 99 other teams under load, and not for the 50,000-alert
-team when 8 requests are in flight and 1 in 5 is its own.** There were two rounds:
+**What was measured meets NF-1 in two cases and misses it in two.** Met: the 50,000-alert team alone,
+one request at a time (run 3: 5 requests for each route, so its p95 is its slowest), and 400
+requests over all 100 teams at 8 in flight with that team at about 1% of them (run 2). Not met: the
+same load with 1 in 5 requests for that team (run 1), and that team alone with 8 in flight (run 4).
+No other team was measured alone. There were two rounds:
 
 - Round 1 (commit 8a5441d): the heaviest team's Overview took 36 s alone and more than 60 s under
   load, which is the SQL timeout, so it answered 503. The statement was `LOUDEST_SQL`.
-- Round 2 (this file's commit): `LOUDEST_SQL` joins the visible rules with `LEFT HASH JOIN
-  OPENJSON`. The Overview of that team is 366 ms alone. Under the load of the brief's command the
-  four routes are still at 5.9 to 6.7 s p95, with no request failing, and the time is queueing
-  for one worker (below).
+- Round 2 (commit 42e553f): `LOUDEST_SQL` joins the visible rules with
+  `LEFT HASH JOIN OPENJSON`. The Overview of that team is 366 ms alone. Under the load of the
+  brief's command the four routes are still at 5.9 to 6.7 s p95, with no request failing, and the
+  time is queueing for one worker (below).
 
 NF-1: 95% of answers within 500 ms (Overview, Action plan) and 750 ms (Alerts, Rules). Each of the
 first two runs is 400 requests, 100 for each route, 8 at a time, each for a random team and week of
@@ -108,25 +111,44 @@ application filters on a seeded week (ties of events, an alert with no rule, a r
 uid that differs by case, the empty list, a rule twice) and demands the same row; the Overview
 tests of the route pin the loudest alert as well.
 
-### Other statements with the same pattern
+### Other statements with the same pattern, and the title search fixed in round 3
 
 Of the statements of Overview and Action plan, only `LOUDEST_SQL` had an OPENJSON in a subquery
 (`FIND_WEEK_SQL`, `RULE_GROUPS_SQL`, `APPLICATIONS_SQL` and `PHASE_SQL` have none). One more was
-found in Alerts, and **not changed**, since it is outside the statements of the ruling and the
-benchmark does not search: `ALERTS_SQL` has `a.rule_uid IN (SELECT uid ... FROM OPENJSON(:title_uids)
-...)` for the rules whose title has the search text. On the heavy team's newest week, measured
-directly (3 runs of each, ms):
+in Alerts: `ALERTS_SQL` had `a.rule_uid IN (SELECT uid ... FROM OPENJSON(:title_uids) ...)` for the
+rules whose title has the search text. The benchmark does not search, so it was measured directly.
+It is now `LEFT HASH JOIN OPENJSON(:title_uids) WITH (uid NVARCHAR(256) COLLATE
+Latin1_General_100_BIN2 '$') AS tm ON tm.uid = a.rule_uid` with `tm.uid IS NOT NULL` in the search's
+`CASE`, as `LOUDEST_SQL` and `FACTS_JOIN` have it. Both OPENJSON joins need each rule once: the
+caller binds a set (`icecream/alerts.py`), and a repeat would repeat the rule's alerts.
 
-| Alerts | Time |
-|---|---:|
-| No search | 166 to 262 |
-| Search, no rule's title has it | 271 to 595 |
-| Search, 20 titles | 339 to 382 |
-| Search, 600 titles | 1,811 to 1,866 |
-| Search, 2,500 titles | 4,596 to 4,697 |
+Direct timing (a script of the session, not in the repository) of `ALERTS_SQL` through
+`Database.query` (to the last row), alone, on the heavy team's newest week (50,000 alerts, 2,500
+rules, all of them visible, with facts for every rule, some Migrated, Deleted or Ready as
+`test_query_plans.py` has them), `fix` on, a search text that no message, application or component
+has, so only the titles decide, `title_uids` the first N rules. 5 runs of each; median, then (min to
+max), in ms. Before is the old form of the statement with the same parameters; `found` and
+`visible` were the same for both.
 
-It grows with the titles that match, as `LOUDEST_SQL` did. The same hash join on `:title_uids` is
-the candidate; it needs a search on the page of an Alerts request to be benchmarked first.
+| Alerts | `found.alerts` | Before | After |
+|---|---:|---:|---:|
+| No search | 29,157 | 211 (168 to 310) | 202 (196 to 226) |
+| Search, no title has it | 0 | 259 (243 to 293) | 223 (206 to 318) |
+| Search, 20 titles | 296 | 342 (325 to 358) | 269 (234 to 358) |
+| Search, 600 titles | 8,648 | 1,813 (1,797 to 1,903) | 306 (232 to 379) |
+| Search, 2,500 titles | 27,826 | 4,970 (4,390 to 5,518) | 262 (225 to 363) |
+| Search, 2,500 titles, page 1,000 | 27,826 | 9,239 (8,719 to 14,456) | 254 (232 to 303) |
+| Search, 2,500 titles, past the end | 27,826 | 9,682 (9,444 to 11,015) | 302 (246 to 322) |
+| No search, page 1,000 | 29,157 | 199 (188 to 281) | 213 (184 to 265) |
+
+Before, the cost followed the titles that match, and page 1,000 took about twice as long as page 1
+(the cause was not examined). After, no run is over 0.4 s; `weekly.py` says so only as far as this
+table. `test_title_search_answers_as_before_its_hash_join`
+(`tests/integration/test_alerts_route.py`) runs the old statement (the new one with the join cut and
+the IN put back) and the new one for 7 sets of titles, 4 search texts and 3 filter sets, and demands
+the same rows and totals; the route's tests pin the hidden-rule cases (a shown title finds its rows
+and the hidden rows are counted by the non-text filters only). Not measured: a search as one
+request among 8 in flight, which the benchmark does not do.
 
 ### Statements
 
@@ -178,17 +200,23 @@ weeks). Loading took 1,185 s.
 `pytest -m plan_check` runs the statements of Overview, Action plan, Alerts (with the To fix
 count) and History under `SET SHOWPLAN_XML ON` for one team: 27 weeks, the newest of 50,000
 alerts, the others of 2,000. A Table Scan, a Clustered Index Scan or an Index Scan of
-`run_icecream_alerts`, or a seek of it with no seek predicate on `run_id`, fails the case. Two
-controls prove the check can see: a statement on `application` must fail it, and the primary key's
-seek must pass.
+`run_icecream_alerts`, or a seek of it with no seek predicate on `run_id`, fails the case. Three
+controls prove the check can see: a statement on `application` must fail it, a seek on another
+column than `run_id` must fail it (no index of the table starts with another column, so a
+temporary table with one on `application` stands in), and the primary key's seek must pass.
 
-**Every statement seeks on `run_id`**, both on an empty `alerts_bi_test` (19 cases in 7 s) and on
-the full-size data above (19 cases in 37 s): `ix_run_icecream_alerts_rule` for the groups, the
+**Every statement seeks on `run_id`**, both on an empty `alerts_bi_test` (19 tests in 7 s) and on
+the full-size data above (19 tests in 37 s): `ix_run_icecream_alerts_rule` for the groups, the
 applications, the letters, the To fix count and History, `pk_run_icecream_alerts` for the loudest
-alert and the page's rows. No index is needed, and no case is marked `xfail`. The 19 cases pass
-again with `LOUDEST_SQL`'s hash join, which still seeks on `run_id`.
+alert and the page's rows. No index is needed, and no case is marked `xfail`. The 17 cases and the
+controls pass again with the hash joins of `LOUDEST_SQL` and of the title search, which still seek on
+`run_id`; `WEEK_ALERTS_SQL` (the Alerts page's `week_alerts`, a count of the week's shown alerts
+under the application filter) is the 18th case, and with the third control there are 21 tests. It
+takes 34 ms (median of 7, 32 to 102) on the heavy team's newest week with all 2,500 rules visible,
+and 26 ms with an application.
 
-A plan check does not see a slow statement that seeks: `LOUDEST_SQL` passes it.
+A plan check does not see a slow statement that seeks: `LOUDEST_SQL` and `ALERTS_SQL`'s title search
+passed it.
 
 ## Open questions
 
@@ -197,12 +225,10 @@ A plan check does not see a slow statement that seeks: `LOUDEST_SQL` passes it.
    5.8 s. Whether NF-1 means that load, what share of the requests a 50,000-alert team can be, and
    whether a second worker or a cut of the Python part (no profile yet) is the answer, are for
    Yarin and Segev; the benchmark's flags make each case one command.
-2. **The search in Alerts** has the pattern `LOUDEST_SQL` had, on `:title_uids` (4.6 s for 2,500
-   titles); see above. Not changed here.
-3. **An index on `run_icecream_alerts`:** none needed by these reads. Nothing is proposed to admin.
-4. **The plan-check workflow** (`.github/workflows/plan-check.yml`) is written and was never run:
+2. **An index on `run_icecream_alerts`:** none needed by these reads. Nothing is proposed to admin.
+3. **The plan-check workflow** (`.github/workflows/plan-check.yml`) is written and was never run:
    nothing is pushed. It needs Yarin's approval, a secret `ADMIN_REPO_TOKEN` that can read
    alerts-bi-admin, and the `ref` of admin's branch with migrations 024 to 027 until they merge.
-5. **How much of the load is the heavy team's.** NF-1 says "a week of 50,000 alerts", not how many
+4. **How much of the load is the heavy team's.** NF-1 says "a week of 50,000 alerts", not how many
    requests are for such a team. Run 1 gives it 20%, so the p95 is its p95; run 2 gives it 1%. The
    spec could say which one it means.

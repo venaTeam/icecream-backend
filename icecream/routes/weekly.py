@@ -144,6 +144,7 @@ async def alerts(
             found=Totals(alerts=0, cycles=0, events=0),
             omitted_folders=0,
             rules=[],
+            week_alerts=0,
         )
     filters = AlertFilters(
         app=app, fix=fix, schema=schema, bucket=bucket, problem=problem, rule=rule, q=q, page=page
