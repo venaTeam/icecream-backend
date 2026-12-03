@@ -553,6 +553,12 @@ def test_name_matches_come_before_folder_matches(
     assert [r["uid"] for r in body["rules"]] == ["c", "b", "a"]
 
 
+def test_a_mixed_case_uid_is_found_exactly(logged_in: TestClient, mock: respx.MockRouter) -> None:
+    mock_search(mock, [grafana_rule("AbC123", "Broker down", folder="f1")])
+    body = logged_in.get(PATH, params={"q": "AbC123"}).json()
+    assert [r["uid"] for r in body["rules"]] == ["AbC123"]
+
+
 def test_caps_each_list_at_ten(logged_in: TestClient, mock: respx.MockRouter) -> None:
     mock_search(mock, [grafana_rule(f"p{i}", f"Pay {i}", folder="f1") for i in range(15)])
     assert len(logged_in.get(PATH, params={"q": "pay"}).json()["rules"]) == 10

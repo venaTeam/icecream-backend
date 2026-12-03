@@ -272,14 +272,14 @@ async def context_search(caller: CallerDep, services: ServicesDep, q: str = "") 
         return titles.get(folder) or folder
 
     def folder_matches(folder: str) -> bool:
-        return needle in title_of(folder).casefold() or needle == folder
+        return needle in title_of(folder).casefold() or text == folder
 
     matched_rules = [
         rule
         for rule in snapshot.rules.values()
         if rule.folder_uid
         and (
-            needle in rule.title.casefold() or needle == rule.uid or folder_matches(rule.folder_uid)
+            needle in rule.title.casefold() or text == rule.uid or folder_matches(rule.folder_uid)
         )
     ]
     matched_folders = [folder for folder in titles if folder_matches(folder)]
