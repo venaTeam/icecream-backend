@@ -376,23 +376,32 @@ def test_stub_answers_501(logged_in: TestClient) -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "built"), [("/api/rules/{uid}", True), ("/api/folders/{uid}/rules", False)]
+    "path", ["/api/rules/{uid}", "/api/folders/{uid}/rules", "/api/rules/{uid}/form"]
 )
-def test_rules_read_names_team(
-    schema: dict[str, Any], logged_in: TestClient, path: str, built: bool
-) -> None:
+def test_rules_read_names_team(schema: dict[str, Any], logged_in: TestClient, path: str) -> None:
+    # The answers are tested in tests/integration/test_rule_page.py and test_action_reads.py.
     parameters = schema["paths"][path]["get"]["parameters"]
     team = next(p for p in parameters if p["name"] == "team")
     assert (team["in"], team["required"]) == ("query", True)
 
-    url = path.replace("{uid}", "r1")
-    response = logged_in.get(url)
+    response = logged_in.get(path.replace("{uid}", "r1"))
     assert (response.status_code, response.json()["fields"]) == (
         422,
         {"query.team": "Field required"},
     )
-    if not built:  # the rule page's answers are tested in tests/integration/test_rule_page.py
-        assert logged_in.get(url, params={"team": "t1"}).status_code == 501
+
+
+def test_folder_rules_counts_the_lanes(schema: dict[str, Any]) -> None:
+    folder_rules = schema["components"]["schemas"]["FolderRules"]
+    assert set(folder_rules["properties"]) == set(folder_rules["required"])
+    assert set(folder_rules["properties"]) == {
+        "folder",
+        "v1",
+        "v2",
+        "as_of",
+        "v1_left",
+        "v1_migrated",
+    }
 
 
 @pytest.mark.parametrize(

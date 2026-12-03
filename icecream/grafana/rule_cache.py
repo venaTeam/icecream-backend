@@ -135,10 +135,12 @@ class RuleCache:
         self._current = Snapshot(rules, folders, datetime.fromtimestamp(now, UTC), stale=False)
         return self._current
 
-    def put(self, rule: Mapping[str, Any]) -> None:
-        """A rule Grafana just answered for a write: shown at once (NF-2)."""
+    def put(self, rule: Mapping[str, Any]) -> LiveRule:
+        """A rule Grafana just answered, for a write or a read of a rule the list lacks: shown
+        at once (NF-2). Returns it as the cache holds it."""
         live = _live_rule(rule)
         self._change({live.uid: live})
+        return live
 
     def drop(self, uid: str) -> None:
         self._change({uid: None})

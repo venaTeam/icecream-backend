@@ -208,9 +208,13 @@ class RulePage(BaseModel):
 
 class FolderRules(BaseModel):
     folder: FolderRef
-    v1: list[RuleRow]
-    v2: list[RuleRow]
+    v1: list[RuleRow] = Field(
+        description="Not migrated first (Ready to migrate, Review, Fix the noise, Delete), then the migrated."
+    )
+    v2: list[RuleRow] = Field(description="By state, then title.")
     as_of: datetime
+    v1_left: int = Field(description="The v1 rules not migrated.")
+    v1_migrated: int
 
 
 class ResolveIn(BaseModel):

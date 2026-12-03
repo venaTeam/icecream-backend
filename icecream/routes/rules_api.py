@@ -11,6 +11,7 @@ from datetime import date
 from fastapi import APIRouter, Depends
 from starlette.concurrency import run_in_threadpool
 
+from icecream.actions import reads
 from icecream.contract import errors, not_built
 from icecream.contract.models import (
     Created,
@@ -60,19 +61,24 @@ async def rule_page(
     return build_page(rules, uid, chosen, alerts, snapshot, viewable)
 
 
-@router.post("/api/rules/resolve", responses=errors(400, 404, 501))
-async def resolve(body: ResolveIn) -> Resolved:
-    not_built()
+@router.post("/api/rules/resolve", responses=errors(400, 404, 409))
+async def resolve(body: ResolveIn, caller: CallerDep, services: ServicesDep) -> Resolved:
+    """What a pasted rule URL, UID or folder URL names (MG-2, ED-1)."""
+    return await reads.resolve(services, caller, body.url)
 
 
-@router.get("/api/folders/{uid}/rules", responses=errors(404, 501))
-async def folder_rules(uid: str, team: str) -> FolderRules:
-    not_built()
+@router.get("/api/folders/{uid}/rules", responses=errors(404))
+async def folder_rules(
+    uid: str, team: str, caller: CallerDep, services: ServicesDep
+) -> FolderRules:
+    """One folder's v1 and v2 rules with the team's states (MG-9)."""
+    return await reads.folder_rules(services, caller, team, uid)
 
 
-@router.get("/api/rules/{uid}/form", responses=errors(404, 501))
-async def rule_form(uid: str, team: str) -> RuleForm:
-    not_built()
+@router.get("/api/rules/{uid}/form", responses=errors(404))
+async def rule_form(uid: str, team: str, caller: CallerDep, services: ServicesDep) -> RuleForm:
+    """The values a rule's form starts from, and the alerts of its week (MG-4 to MG-6, ED-2)."""
+    return await reads.rule_form(services, caller, team, uid)
 
 
 @router.post("/api/rules/{uid}/migrate", responses=errors(400, 404, 409, 501))

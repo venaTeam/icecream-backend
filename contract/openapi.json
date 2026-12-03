@@ -2065,6 +2065,7 @@
     "/api/rules/resolve": {
       "post": {
         "summary": "Resolve",
+        "description": "What a pasted rule URL, UID or folder URL names (MG-2, ED-1).",
         "operationId": "resolve_api_rules_resolve_post",
         "requestBody": {
           "content": {
@@ -2127,8 +2128,8 @@
               }
             }
           },
-          "422": {
-            "description": "Unprocessable Entity",
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -2137,8 +2138,8 @@
               }
             }
           },
-          "501": {
-            "description": "Not Implemented",
+          "422": {
+            "description": "Unprocessable Entity",
             "content": {
               "application/json": {
                 "schema": {
@@ -2173,6 +2174,7 @@
     "/api/folders/{uid}/rules": {
       "get": {
         "summary": "Folder Rules",
+        "description": "One folder's v1 and v2 rules with the team's states (MG-9).",
         "operationId": "folder_rules_api_folders__uid__rules_get",
         "parameters": [
           {
@@ -2245,16 +2247,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "502": {
             "content": {
               "application/json": {
@@ -2281,6 +2273,7 @@
     "/api/rules/{uid}/form": {
       "get": {
         "summary": "Rule Form",
+        "description": "The values a rule's form starts from, and the alerts of its week (MG-4 to MG-6, ED-2).",
         "operationId": "rule_form_api_rules__uid__form_get",
         "parameters": [
           {
@@ -2352,16 +2345,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {
@@ -3545,19 +3528,30 @@
               "$ref": "#/components/schemas/RuleRow"
             },
             "type": "array",
-            "title": "V1"
+            "title": "V1",
+            "description": "Not migrated first (Ready to migrate, Review, Fix the noise, Delete), then the migrated."
           },
           "v2": {
             "items": {
               "$ref": "#/components/schemas/RuleRow"
             },
             "type": "array",
-            "title": "V2"
+            "title": "V2",
+            "description": "By state, then title."
           },
           "as_of": {
             "type": "string",
             "format": "date-time",
             "title": "As Of"
+          },
+          "v1_left": {
+            "type": "integer",
+            "title": "V1 Left",
+            "description": "The v1 rules not migrated."
+          },
+          "v1_migrated": {
+            "type": "integer",
+            "title": "V1 Migrated"
           }
         },
         "type": "object",
@@ -3565,7 +3559,9 @@
           "folder",
           "v1",
           "v2",
-          "as_of"
+          "as_of",
+          "v1_left",
+          "v1_migrated"
         ],
         "title": "FolderRules"
       },
