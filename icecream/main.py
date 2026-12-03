@@ -170,6 +170,12 @@ def create_app(
     ):
         app.include_router(module.router)
 
+    if settings.assistant_enabled:
+        # The one allowed import (tests/assistant/test_boundary.py).
+        from icecream.assistant.routes import mount
+
+        mount(app, services)
+
     # The last added runs first: CORS answers preflights, then the origin check,
     # then the session loads.
     app.add_middleware(

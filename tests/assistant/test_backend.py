@@ -1,0 +1,746 @@
+"""The assistant's reads, as the signed-in person: Icecream's rule cache and folder View filter."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from icecream.assistant.backend import (
+    FOLDER_NOT_FOUND_MESSAGE,
+    RULE_NOT_FOUND_MESSAGE,
+    IcecreamBackend,
+    ToolError,
+)
+from icecream.assistant.runtime import AssistantRuntime
+from icecream.deps import Caller, Services
+from icecream.session.middleware import COOKIE_NAME, read_session_id
+from icecream.session.store import SessionStore
+from tests.conftest import (
+    ADMIN_TOKEN,
+    COMPLIANCE,
+    GRAFANA,
+    RULES,
+    USERNAME,
+    FakeClock,
+    grafana_rule,
+    mock_permissions,
+    mock_schema,
+)
+from tests.test_permissions import grant
+
+pytestmark = pytest.mark.anyio
+
+# The logged-in person is in team 7 (`mock_login`).
+VIEW = [grant("View", teamId=7, team="ops")]
+HIDDEN = [grant("Edit", teamId=99, team="other")]
+SEARCH = f"{GRAFANA}/api/search"
+PERMISSIONS = f"{GRAFANA}/api/access-control/folders"
+EVALUATE = f"{COMPLIANCE}/api/v1/evaluate"
+BACKTEST = f"{GRAFANA}/api/v1/rule/backtest"
+EVAL = f"{GRAFANA}/api/v1/eval"
+EVALUATION = {
+    "rule_uid": "o1",
+    "rule_title": "Kafka lag",
+    "folder_uid": "f1",
+    "standard_version": "0.1.0",
+    "overall_status": "NON_COMPLIANT",
+    "migrated": True,  # the service's flag: never the answer (LM-1)
+    "fields": [
+        {
+            "name": "site",
+            "location": "label",
+            "status": "NON_COMPLIANT",
+            "observed_value": None,
+            "expected_value": None,
+            "default_value": None,
+            "reason_code": "MISSING_REQUIRED_FIELD",
+            "message": "site is required",
+        }
+    ],
+}
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def services(app: FastAPI) -> Services:
+    return app.state.services  # type: ignore[no-any-return]
+
+
+@pytest.fixture
+def caller(logged_in: TestClient, store: SessionStore, services: Services) -> Caller:
+    """The Caller of the logged-in session, as `require_session` builds it."""
+    cookie = f"{COOKIE_NAME}={logged_in.cookies[COOKIE_NAME]}"
+    sid = read_session_id(cookie, services.settings.session_secret)
+    assert sid is not None
+    data = store.get(sid)
+    assert data is not None and data.login == USERNAME
+    return Caller(session=None, data=data)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def backend(app: FastAPI, services: Services, caller: Caller) -> IcecreamBackend:
+    runtime: AssistantRuntime = app.state.assistant
+    return IcecreamBackend(services, caller, runtime.grafana)
+
+
+def fresh(app: FastAPI, caller: Caller) -> IcecreamBackend:
+    """The next turn's backend."""
+    return IcecreamBackend(app.state.services, caller, app.state.assistant.grafana)
+
+
+async def failure_of(call: Any) -> ToolError:
+    with pytest.raises(ToolError) as excinfo:
+        await call
+    return excinfo.value
+
+
+def labelled_rule(uid: str, folder: str, **labels: str) -> dict[str, Any]:
+    return {**grafana_rule(uid, uid, folder=folder), "labels": labels}
+
+
+def mock_list(mock: respx.MockRouter, rules: list[dict[str, Any]], *folders: str) -> None:
+    """Grafana's rule and folder lists, as the rule cache reads them."""
+    mock.get(RULES).respond(json=rules)
+    mock.get(SEARCH).respond(json=[{"uid": f, "title": f, "type": "dash-folder"} for f in folders])
+
+
+def record(services: Services, original: str, copy: str, folder: str = "f1") -> None:
+    services.registry.record_migration(
+        original_uid=original,
+        original_title=original,
+        created_uid=copy,
+        created_title=f"{copy}-v2",
+        folder_uid=folder,
+        deleted_original=False,
+        created_via="clone",
+        migrated_by=USERNAME,
+    )
+
+
+# One rule or folder: the View check first, and one answer for hidden and missing.
+
+
+async def test_a_rule_in_a_hidden_folder_reads_as_not_found(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/r1").respond(json=grafana_rule("r1", "Kafka lag", folder="secret"))
+    mock_permissions(mock, [], folder="secret")  # no View
+    hidden = await failure_of(backend.rule_definition(f"{GRAFANA}/alerting/grafana/r1/view"))
+    mock.get(f"{RULES}/r2").respond(404)
+    missing = await failure_of(backend.rule_definition(f"{GRAFANA}/alerting/grafana/r2/view"))
+    assert (hidden.message, hidden.code) == (missing.message, missing.code)
+    assert (hidden.message, hidden.code) == (RULE_NOT_FOUND_MESSAGE, "RULE_NOT_FOUND")
+
+
+async def test_another_teams_grant_is_no_view(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock_permissions(mock, HIDDEN)
+    assert (await failure_of(backend.check_rule("o1"))).code == "RULE_NOT_FOUND"
+
+
+async def test_a_check_that_cannot_be_made_is_upstream_not_not_found(
+    backend: IcecreamBackend, mock: respx.MockRouter, caplog: pytest.LogCaptureFixture
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock_permissions(mock, VIEW).respond(500, text="secret body")
+    mock.get(f"{GRAFANA}/api/folders/f1").respond(json={"uid": "f1", "title": "Kafka"})
+    with caplog.at_level(logging.WARNING):
+        error = await failure_of(backend.rule_definition("o1"))
+    assert error.code == "UPSTREAM_ERROR"
+    lookup = [r for r in caplog.records if "[assistant] lookup failed" in r.getMessage()]
+    assert lookup and all(r.exc_info is None for r in lookup)
+    assert "secret body" not in caplog.text
+
+
+async def test_a_rule_with_no_folder_is_not_found_without_a_check(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json={**grafana_rule("o1", "Kafka lag"), "folderUID": ""})
+    checks = mock.get(url__startswith=PERMISSIONS).respond(json=VIEW)
+    assert (await failure_of(backend.rule_definition("o1"))).code == "RULE_NOT_FOUND"
+    assert checks.call_count == 0
+
+
+async def test_check_rule_asks_the_compliance_service_only_after_the_view_check(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock_permissions(mock, HIDDEN)
+    evaluate_route = mock.post(EVALUATE).respond(json=EVALUATION)
+    assert (await failure_of(backend.check_rule("o1"))).code == "RULE_NOT_FOUND"
+    assert evaluate_route.call_count == 0
+
+
+async def test_check_rule_returns_fields_and_icecreams_migrated(
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock_permissions(mock, VIEW)
+    mock.post(EVALUATE).respond(json=EVALUATION)
+    result = await backend.check_rule(f"{GRAFANA}/alerting/grafana/o1/view")
+    assert result["overall_status"] == "NON_COMPLIANT"
+    assert result["fields"][0]["reason_code"] == "MISSING_REQUIRED_FIELD"
+    assert "default_value" not in result["fields"][0]
+    assert result["migrated"] is False  # no live copy, whatever the service says
+    record(services, "o1", "copy")
+    mock.get(f"{RULES}/copy").respond(json=grafana_rule("copy", "Kafka lag-v2", compliant=True))
+    assert (await backend.check_rule("o1"))["migrated"] is True
+
+
+async def test_check_rule_invalid_url(backend: IcecreamBackend) -> None:
+    assert (await failure_of(backend.check_rule("hello world"))).code == "INVALID_URL"
+
+
+async def test_dashboard_link_is_not_found_with_guidance(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/dashboard").respond(404, json={"message": "not found"})
+    error = await failure_of(backend.check_rule(f"{GRAFANA}/d/abc/dashboard"))
+    assert error.code == "RULE_NOT_FOUND"
+    assert "/alerting/grafana/" in error.message
+
+
+async def test_compliance_failure_is_a_tool_error_without_its_text(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock_permissions(mock, VIEW)
+    mock.post(EVALUATE).respond(500, json={"message": "engine down: grafana said xyz"})
+    error = await failure_of(backend.check_rule("o1"))
+    assert error.code == "COMPLIANCE_ERROR"
+    assert "xyz" not in error.message
+
+
+async def test_rule_definition_maps_fields(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    rule = {
+        **grafana_rule("o1", "Kafka lag"),
+        "for": "5m",
+        "data": [{"refId": "A", "datasourceUid": "prom", "model": {"expr": "up"}}],
+    }
+    mock.get(f"{RULES}/o1").respond(json=rule)
+    mock_permissions(mock, VIEW)
+    result = await backend.rule_definition("o1")
+    assert result["for"] == "5m"
+    assert result["title"] == "Kafka lag"
+    assert result["folder_uid"] == "f1"
+    assert result["queries"] == [{"ref_id": "A", "datasource_uid": "prom", "model": {"expr": "up"}}]
+
+
+async def test_evidence_for_a_hidden_rule_never_reaches_the_preview(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock_permissions(mock, HIDDEN)
+    group = mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(
+        json={"rules": []}
+    )
+    preview = mock.post(EVAL).respond(json={"results": {}})
+    error = await failure_of(backend.evidence("o1"))
+    assert error.code == "RULE_NOT_FOUND"
+    assert not group.called and not preview.called
+
+
+async def test_evidence_previews_with_the_service_account(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_schema(mock)
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock_permissions(mock, VIEW)
+    mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(json={"rules": []})
+    preview = mock.post(EVAL).respond(json={"results": {}})
+    evidence = await backend.evidence("o1")
+    assert evidence.rule_uid == "o1" and evidence.query_unavailable == "no_series"
+    assert preview.calls.last.request.headers["Authorization"] == f"Bearer {ADMIN_TOKEN}"
+
+
+# A folder
+
+
+async def test_folder_scan_caps_and_notes(backend: IcecreamBackend, mock: respx.MockRouter) -> None:
+    mock_schema(mock)
+    mock_permissions(mock, VIEW)
+    rules = [grafana_rule(f"r{i}", f"Rule {i}") for i in range(60)]
+    rules.append(grafana_rule("v2", "Good rule", compliant=True))
+    mock_list(mock, rules, "f1")
+    result = await backend.folder_scan(f"{GRAFANA}/dashboards/f/f1/")
+    assert result["v1_total"] == 60
+    assert len(result["v1"]) == 50
+    assert result["counts"] == {"v1": 60, "v2": 1}
+    assert set(result["v1"][0]) == {"title", "rule_url", "missing_fields", "migrated"}
+    assert "check_rule" in result["note"]
+
+
+async def test_folder_scan_splits_as_the_screens_do(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    """V2 is the operator label (ST-1), not "every field passes"."""
+    mock_schema(mock)
+    mock_permissions(mock, VIEW)
+    routed = {**grafana_rule("routed", "Routed"), "labels": {"Appchi - ops": "true"}}
+    mock_list(mock, [routed, grafana_rule("plain", "Plain")], "f1")
+    result = await backend.folder_scan("f1")
+    assert result["counts"] == {"v1": 1, "v2": 1}
+    assert result["v1"][0]["title"] == "Plain"
+    assert result["v1"][0]["missing_fields"] == [
+        "Send-Alert",
+        "Appchi-$operator",
+        "component",
+        "message",
+    ]
+
+
+async def test_folder_scan_marks_migrated_from_live_copies(
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
+) -> None:
+    mock_schema(mock)
+    mock_permissions(mock, VIEW)
+    copy = grafana_rule("copy", "Moved-v2", compliant=True)
+    rules = [grafana_rule("moved", "Moved"), grafana_rule("gone", "Gone"), copy]
+    mock_list(mock, rules, "f1")
+    record(services, "moved", "copy")
+    record(services, "gone", "deleted-copy")  # its copy is not live: not migrated
+    result = await backend.folder_scan("f1")
+    assert [(r["title"], r["migrated"]) for r in result["v1"]] == [("Gone", False), ("Moved", True)]
+    statuses = {item["title"]: item["status"] for item in result["checklist"]["items"]}
+    assert statuses == {"Gone": "needs_fields", "Moved": "migrated", "Moved-v2": "v2"}
+
+
+async def test_folder_scan_reads_the_registry_off_the_event_loop(
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
+) -> None:
+    mock_schema(mock)
+    mock_permissions(mock, VIEW)
+    mock_list(mock, [grafana_rule("o1", "Kafka lag")], "f1")
+    loop_thread: list[bool] = []
+    original = services.registry.migrations_for
+
+    def spy(uids: Any) -> Any:
+        try:
+            asyncio.get_running_loop()
+            loop_thread.append(True)
+        except RuntimeError:
+            loop_thread.append(False)
+        return original(uids)
+
+    services.registry.migrations_for = spy  # type: ignore[method-assign]
+    await backend.folder_scan("f1")
+    assert loop_thread == [False]
+
+
+async def test_checklist_caps_and_orders(backend: IcecreamBackend, mock: respx.MockRouter) -> None:
+    mock_schema(mock)
+    mock_permissions(mock, VIEW)
+    rules = [grafana_rule(f"r{i:03d}", f"Rule {i}") for i in range(110)]
+    rules.insert(0, grafana_rule("good", "Good rule", compliant=True))
+    mock_list(mock, rules, "f1")
+    result = await backend.folder_scan(f"{GRAFANA}/dashboards/f/f1/")
+    checklist = result["checklist"]
+    assert checklist["folder_uid"] == "f1"
+    assert checklist["total"] == 111
+    assert len(checklist["items"]) == 100
+    first = checklist["items"][0]
+    assert first["status"] == "needs_fields"
+    assert first["missing"]
+    assert set(first) == {"title", "rule_url", "status", "missing"}
+
+
+async def test_folder_scan_hidden_and_missing_read_the_same(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_permissions(mock, HIDDEN)
+    mock.get(f"{PERMISSIONS}/nope").respond(404)
+    hidden = await failure_of(backend.folder_scan(f"{GRAFANA}/dashboards/f/f1/"))
+    missing = await failure_of(backend.folder_scan(f"{GRAFANA}/dashboards/f/nope/"))
+    assert (hidden.message, hidden.code) == (missing.message, missing.code)
+    assert (hidden.message, hidden.code) == (FOLDER_NOT_FOUND_MESSAGE, "FOLDER_NOT_FOUND")
+    assert "/dashboards/f/" in hidden.message
+
+
+async def test_folder_scan_bad_url(backend: IcecreamBackend) -> None:
+    assert (await failure_of(backend.folder_scan("hello world"))).code == "INVALID_URL"
+    # Another Grafana's folder link is not this one's folder.
+    other = "https://elsewhere.test/dashboards/f/f1/"
+    assert (await failure_of(backend.folder_scan(other))).code == "INVALID_URL"
+
+
+async def test_operators(backend: IcecreamBackend, mock: respx.MockRouter) -> None:
+    route = mock.get(f"{COMPLIANCE}/api/v1/notification-policies").respond(
+        json={"policies": ["Appchi - ops"]}
+    )
+    assert await backend.operators() == ["Appchi - ops"]
+    assert route.calls.last.request.url.params["prefix"] == "Appchi - "
+
+
+# Lists: only the rules in folders the person may View.
+
+
+async def test_operators_and_known_values_come_only_from_viewable_rules(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_list(
+        mock,
+        [
+            labelled_rule("a", "f1", **{"Appchi - ops": "true", "site": "kafka-eu"}),
+            labelled_rule("b", "f1", site="kafka-eu", application="checkout-api"),
+            labelled_rule("c", "secret", **{"Appchi - other-vendor": "true", "site": "hidden"}),
+            labelled_rule("d", "", **{"Appchi - nofolder": "true", "site": "nowhere"}),
+        ],
+        "f1",
+        "secret",
+    )
+    mock_permissions(mock, VIEW, folder="f1")
+    mock_permissions(mock, HIDDEN, folder="secret")
+    # A rule with no folder grants nothing, and costs no call (A16).
+    stray = mock.get(url__startswith=PERMISSIONS).respond(json=VIEW)
+    assert await backend.visible_operators() == ["Appchi - ops"]
+    assert not stray.called
+    values = await backend.known_values()
+    assert values["site"] == [{"value": "kafka-eu", "count": 2}]
+    assert values["application"] == [{"value": "checkout-api", "count": 1}]
+    assert values["component"] == []
+    assert [rule.uid for rule in await backend.viewable_rules()] == ["a", "b"]
+
+
+async def test_a_failed_view_check_hides_the_folder(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_list(
+        mock,
+        [labelled_rule("a", "f1", site="kafka-eu"), labelled_rule("b", "f2", site="hidden-site")],
+        "f1",
+        "f2",
+    )
+    mock_permissions(mock, VIEW, folder="f1")
+    mock_permissions(mock, VIEW, folder="f2").respond(500)
+    mock.get(f"{GRAFANA}/api/folders/f2").respond(json={"uid": "f2", "title": "f2"})
+    values = await backend.known_values()
+    assert [v["value"] for v in values["site"]] == ["kafka-eu"]
+
+
+async def test_caps_and_sorts_values(backend: IcecreamBackend, mock: respx.MockRouter) -> None:
+    rules = [labelled_rule(f"r{i}", "f1", site=f"site-{i:02d}") for i in range(40)]
+    rules += [labelled_rule("x1", "f1", site="site-39"), labelled_rule("x2", "f1", site="site-39")]
+    mock_list(mock, rules, "f1")
+    mock_permissions(mock, VIEW, folder="f1")
+    sites = (await backend.known_values())["site"]
+    assert len(sites) == 30
+    assert sites[0] == {"value": "site-39", "count": 3}
+    assert sites[1] == {"value": "site-00", "count": 1}
+
+
+async def test_many_folders_are_checked_once_each(
+    app: FastAPI, backend: IcecreamBackend, caller: Caller, mock: respx.MockRouter
+) -> None:
+    folders = [f"f{n:03d}" for n in range(300)]
+    mock_list(mock, [labelled_rule(f"r{f}", f, site="kafka-eu") for f in folders], *folders)
+    calls = {"in_flight": 0, "peak": 0, "total": 0}
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        calls["in_flight"] += 1
+        calls["total"] += 1
+        calls["peak"] = max(calls["peak"], calls["in_flight"])
+        await asyncio.sleep(0.001)
+        calls["in_flight"] -= 1
+        return httpx.Response(200, json=VIEW)
+
+    mock.get(url__startswith=PERMISSIONS).mock(side_effect=answer)
+    assert (await backend.known_values())["site"] == [{"value": "kafka-eu", "count": 300}]
+    # The next turn, inside the View cache's 30 s.
+    assert len(await fresh(app, caller).visible_operators()) == 0
+    assert calls["peak"] <= 8 and calls["total"] == 300
+
+
+async def test_the_viewable_rules_are_read_once_per_backend(
+    backend: IcecreamBackend, mock: respx.MockRouter, clock: FakeClock
+) -> None:
+    mock_list(mock, [labelled_rule("a", "f1", site="kafka-eu")], "f1")
+    checks = mock_permissions(mock, VIEW, folder="f1")
+    await backend.known_values()
+    clock.advance(60)  # past the View cache: the backend still holds its answer
+    await backend.visible_operators()
+    assert checks.call_count == 1
+
+
+# The migration target
+
+
+async def test_migration_target(backend: IcecreamBackend, mock: respx.MockRouter) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock.get(f"{RULES}/v2").respond(json=grafana_rule("v2", "Good", compliant=True))
+    mock.get(RULES).respond(json=[grafana_rule("o1", "Kafka lag")])
+    mock_permissions(mock, VIEW)
+    target = await backend.migration_target(f"{GRAFANA}/alerting/grafana/o1/view")
+    assert target == {
+        "rule_uid": "o1",
+        "rule_title": "Kafka lag",
+        "folder_uid": "f1",
+        "rule_url": f"{GRAFANA}/alerting/grafana/o1/view",
+        "updated": "2026-01-01T00:00:00Z",
+        "migrated": False,
+        "is_v2": False,
+        "original_annotations": {},
+        "existing_v2": None,
+    }
+    assert (await backend.migration_target("v2"))["is_v2"] is True
+
+
+async def test_migration_target_is_v2_by_the_operator_label(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    """A rule that already sends to V2 but misses fields is V2: migrate refuses it (A4)."""
+    routed = {**grafana_rule("o1", "Kafka lag"), "labels": {"Appchi - ops": "true"}}
+    mock.get(f"{RULES}/o1").respond(json=routed)
+    mock.get(RULES).respond(json=[routed])
+    mock_permissions(mock, VIEW)
+    assert (await backend.migration_target("o1"))["is_v2"] is True
+
+
+async def test_migration_target_reports_updated_migrated_and_a_taken_title(
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
+) -> None:
+    original = {**grafana_rule("o1", "Kafka lag"), "annotations": {"summary": "Lag is high"}}
+    mock.get(f"{RULES}/o1").respond(json=original)
+    mock.get(RULES).respond(json=[original, grafana_rule("hand", "Kafka lag-v2")])
+    mock.get(f"{RULES}/copy").respond(json=grafana_rule("copy", "Kafka lag-v2", compliant=True))
+    mock_permissions(mock, VIEW)
+    record(services, "o1", "copy", folder="elsewhere")
+    target = await backend.migration_target("o1")
+    assert target["updated"] == "2026-01-01T00:00:00Z"
+    assert target["migrated"] is True
+    assert target["existing_v2"] == {
+        "title": "Kafka lag-v2",
+        "rule_url": f"{GRAFANA}/alerting/grafana/hand/view",
+    }
+    assert target["original_annotations"] == {"summary": "Lag is high"}
+
+
+async def test_migration_target_a_copy_check_that_fails_is_upstream(
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock.get(f"{RULES}/copy").respond(500)
+    mock_permissions(mock, VIEW)
+    record(services, "o1", "copy")
+    assert (await failure_of(backend.migration_target("o1"))).code == "UPSTREAM_ERROR"
+
+
+# The dry run (behind ASSISTANT_DRY_RUN_ENABLED; with the service account, Yarin 2026-12-03)
+
+THRESHOLD_RULE = {
+    **grafana_rule("t1", "Kafka lag"),
+    "condition": "C",
+    "for": "5m",
+    "data": [
+        {"refId": "A", "datasourceUid": "prom", "model": {"expr": "lag"}},
+        {
+            "refId": "C",
+            "datasourceUid": "__expr__",
+            "model": {
+                "type": "threshold",
+                "expression": "A",
+                "conditions": [{"evaluator": {"params": [80], "type": "gt"}}],
+            },
+        },
+    ],
+}
+
+
+def backtest_frame(states: list[str]) -> dict[str, Any]:
+    return {
+        "schema": {
+            "fields": [
+                {"name": "Time", "type": "time"},
+                {"type": "string", "labels": {"instance": "a", "team": "ops"}},
+            ]
+        },
+        "data": {"values": [[1_764_000_000_000 + i * 60_000 for i in range(len(states))], states]},
+    }
+
+
+def mock_dry_run_rule(mock: respx.MockRouter) -> None:
+    mock.get(f"{RULES}/t1").respond(json=THRESHOLD_RULE)
+    mock_permissions(mock, VIEW)
+    mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(
+        json={"interval": 60}
+    )
+
+
+async def test_dry_run_compares_v1_and_v2(backend: IcecreamBackend, mock: respx.MockRouter) -> None:
+    mock_dry_run_rule(mock)
+    bodies: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        threshold = body["data"][1]["model"]["conditions"][0]["evaluator"]["params"][0]
+        # V1 (80) fires twice; V2 (90) only once.
+        # Incidents 10 intervals apart, well outside the 2-interval tolerance.
+        states = ["Alerting"] + ["Normal"] * 9 + ["Alerting", "Normal"]
+        if threshold == 90:
+            states = ["Alerting"] + ["Normal"] * 11
+        return httpx.Response(200, json=backtest_frame(states))
+
+    mock.post(BACKTEST).mock(side_effect=answer)
+    # A shorter wait, so no V1 incident is left out as "shorter than the new wait".
+    result = await backend.dry_run("t1", threshold=90, for_="2m")
+    assert result["condition"] == {
+        "threshold": {"from": 80.0, "to": 90.0, "comparison": "gt"},
+        "for": {"from": "5m", "to": "2m"},
+    }
+    dry_run = result["dry_run"]
+    assert (dry_run["verdict"], dry_run["matched"]) == ("missed", 1)
+    assert (dry_run["v1"]["incidents"], dry_run["v2"]["incidents"]) == (2, 1)
+    assert dry_run["interval_seconds"] == 60
+    assert (dry_run["missed"], dry_run["extra"], dry_run["ignored_short"]) == (1, 0, 0)
+    assert sorted(b["for"] for b in bodies) == ["2m", "5m"]
+    assert all(b["interval"] == "60s" for b in bodies)
+
+
+async def test_dry_run_without_changes_has_no_condition(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_dry_run_rule(mock)
+    mock.post(BACKTEST).respond(json=backtest_frame(["Normal"] * 3))
+    result = await backend.dry_run("t1", threshold=None, for_=None)
+    assert result["condition"] is None
+    assert result["dry_run"]["verdict"] == "nothing"
+
+
+async def test_backtest_switched_off(backend: IcecreamBackend, mock: respx.MockRouter) -> None:
+    mock_dry_run_rule(mock)
+    mock.post(BACKTEST).respond(404, json={"message": "Backtesting API is not enabled"})
+    error = await failure_of(backend.dry_run("t1", threshold=None, for_=None))
+    assert error.code == "BACKTEST_DISABLED"
+
+
+async def test_an_unreadable_rule_group_falls_back_to_60_s_and_says_so(
+    backend: IcecreamBackend, mock: respx.MockRouter, caplog: pytest.LogCaptureFixture
+) -> None:
+    mock.get(f"{RULES}/t1").respond(json=THRESHOLD_RULE)
+    mock_permissions(mock, VIEW)
+    mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(
+        500, text="sk-BODY-canary"
+    )
+    route = mock.post(BACKTEST).respond(json=backtest_frame(["Alerting", "Normal"]))
+    await backend.dry_run("t1", threshold=None, for_=None)
+    assert json.loads(route.calls.last.request.content)["interval"] == "60s"
+    [line] = [r.getMessage() for r in caplog.records if "rule group interval" in r.getMessage()]
+    assert line.startswith("[assistant] rule group interval unavailable, using 60 s: ")
+    assert "sk-BODY-canary" not in caplog.text
+
+
+async def test_dry_run_refuses_an_unsafe_threshold(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock_permissions(mock, VIEW)
+    mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(
+        json={"interval": 60}
+    )
+    error = await failure_of(backend.dry_run("o1", threshold=90, for_=None))
+    assert error.code == "CONDITION_NOT_EDITABLE"
+
+
+async def test_plain_dry_run_runs_one_backtest(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_dry_run_rule(mock)
+    route = mock.post(BACKTEST).respond(json=backtest_frame(["Alerting", "Normal"]))
+    result = await backend.dry_run("t1", threshold=None, for_=None)
+    assert route.call_count == 1
+    assert result["dry_run"]["verdict"] == "passed"
+
+
+async def test_backtest_has_its_own_timeout_and_the_service_account(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_dry_run_rule(mock)
+    route = mock.post(BACKTEST).respond(json=backtest_frame(["Normal"]))
+    await backend.dry_run("t1", threshold=None, for_=None)
+    request = route.calls.last.request
+    assert request.extensions["timeout"]["read"] == 60.0
+    assert request.headers["Authorization"] == f"Bearer {ADMIN_TOKEN}"
+
+
+async def test_a_backtest_the_service_account_may_not_run_is_upstream(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_dry_run_rule(mock)
+    mock.post(BACKTEST).respond(403, json={"message": "forbidden"})
+    error = await failure_of(backend.dry_run("t1", threshold=None, for_=None))
+    assert error.code == "UPSTREAM_ERROR"
+
+
+async def test_unreadable_frame_is_an_upstream_error(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_dry_run_rule(mock)
+    mock.post(BACKTEST).respond(
+        json={"schema": {"fields": [{"name": "Time"}, "x"]}, "data": {"values": [[None], [1]]}}
+    )
+    error = await failure_of(backend.dry_run("t1", threshold=None, for_=None))
+    assert error.code == "UPSTREAM_ERROR"
+
+
+async def test_raising_the_wait_ignores_short_v1_incidents(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_dry_run_rule(mock)
+    # V1 fires twice for one step (1m, shorter than the new 10m wait); V2 never fires.
+    mock.post(BACKTEST).mock(
+        side_effect=lambda request: httpx.Response(
+            200,
+            json=backtest_frame(
+                ["Alerting"] + ["Normal"] * 9 + ["Alerting", "Normal"]
+                if json.loads(request.content)["for"] == "5m"
+                else ["Normal"] * 12
+            ),
+        )
+    )
+    result = await backend.dry_run("t1", threshold=None, for_="10m")
+    # 1m incidents are shorter than the extra 5m, so both are left out.
+    assert (result["dry_run"]["verdict"], result["dry_run"]["ignored_short"]) == ("nothing", 2)
+
+
+async def test_longer_wait_ignores_by_the_extra_wait(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock_dry_run_rule(mock)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        wait = json.loads(request.content)["for"]
+        # V1 (5m) fires for 7 steps; V2 (10m) fires for the last 2 of them.
+        states = ["Normal"] + ["Alerting"] * 7 + ["Normal"]
+        if wait == "10m":
+            states = ["Normal"] * 6 + ["Alerting"] * 2 + ["Normal"]
+        return httpx.Response(200, json=backtest_frame(states))
+
+    mock.post(BACKTEST).mock(side_effect=answer)
+    result = await backend.dry_run("t1", threshold=None, for_="10m")
+    assert (result["dry_run"]["verdict"], result["dry_run"]["ignored_short"]) == ("passed", 0)
+
+
+async def test_a_hidden_rule_is_never_backtested(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/t1").respond(json=THRESHOLD_RULE)
+    mock_permissions(mock, HIDDEN)
+    route = mock.post(BACKTEST).respond(json=backtest_frame(["Normal"]))
+    error = await failure_of(backend.dry_run("t1", threshold=None, for_=None))
+    assert error.code == "RULE_NOT_FOUND" and not route.called

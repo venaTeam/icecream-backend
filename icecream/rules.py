@@ -91,7 +91,8 @@ def viewable(may_view: Mapping[str, bool], folder_uid: str | None) -> bool:
 
 
 # A registry row's `folder_uid` is the original's folder for a clone-and-delete (its source) and a
-# seed (the folder scanned), but the copy's for a plain clone and a create (the destination).
+# seed (the folder scanned), but the copy's for a plain clone, a create and an assistant clone
+# (the destination).
 _ORIGINAL_FOLDER_VIA = ("clone-and-delete", "seed")
 
 

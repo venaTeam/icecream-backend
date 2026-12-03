@@ -47,6 +47,43 @@ SQL_HOST=localhost SQL_PASSWORD=... poetry run pytest -q -m integration -rs
 They use `SQL_TEST_DATABASE` (default `alerts_bi_test`) and `master`, and skip when SQL Server
 can't be reached.
 
+## The Alert Standard assistant
+
+The assistant (`icecream/assistant`, routes under `/api/assistant`) is **off** unless
+`ASSISTANT_ENABLED=true`. Off, none of its routes exist and none of its settings are read. On, it
+reads these, and the backend won't start when one is wrong:
+
+| Setting | Default | |
+|---|---|---|
+| `ASSISTANT_ENABLED` | `false` | `true` turns the assistant on |
+| `LLM_BASE_URL` | none, required | any OpenAI-compatible `/chat/completions` endpoint |
+| `LLM_MODEL` | none, required | the model id |
+| `LLM_API_KEY` | unset | sent as the bearer key; never logged |
+| `LLM_TIMEOUT_MS` | `120000` | per model call, at least `1000` |
+| `LLM_MAX_COMPLETION_TOKENS` | `0` | `0` = not sent |
+| `ASSISTANT_MAX_TOOL_STEPS` | `6` | model rounds with tools in one answer |
+| `ASSISTANT_MAX_CONCURRENCY` | `4` | answers in flight; more get 429 `busy` |
+| `ASSISTANT_TURN_DEADLINE_MS` | `240000` | one answer, at least `30000`; under the Route and nginx timeouts |
+| `ASSISTANT_DRY_RUN_ENABLED` | `false` | offers the Grafana backtest tool |
+| `ASSISTANT_METRICS_TOKEN` | unset | bearer token for `GET /api/assistant/metrics` (Prometheus); unset, that route is 404 |
+
+The metrics carry counts and answer times only: no login, team, message, answer, label or
+annotation.
+
+Local trial against Anthropic's OpenAI-compatible endpoint: add to the untracked `.env`
+
+```bash
+ASSISTANT_ENABLED=true
+LLM_BASE_URL=https://api.anthropic.com/v1/
+LLM_MODEL=<a Claude model id>
+LLM_API_KEY=<your Anthropic key>
+```
+
+then sign in and `POST /api/assistant/chat` with `{"messages": [{"role": "user", "content":
+"..."}], "context": {"team": "<team id>"}}`. To create a migration card it returns, send the card's
+`team`, `values`, `policy` and `updated` to `POST /api/assistant/migrations/{uid}`; the original is
+kept.
+
 ## Cutover from the old tool
 
 The old migration tool kept its registry in a SQLite file, `migrations.db`. At cutover it is

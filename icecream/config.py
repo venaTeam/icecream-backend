@@ -46,6 +46,8 @@ class Settings:
     # The database on the SQL Server that SQL_HOST, SQL_PORT, SQL_USER and SQL_PASSWORD name;
     # alerts_bi_shared reads those four itself.
     sql_database: str = "alerts_bi_dev"
+    # The Alert Standard assistant; its own settings are read only when this is true.
+    assistant_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -111,6 +113,7 @@ class Settings:
             grafana_insecure_tls=env.get("GRAFANA_INSECURE_TLS") == "true",
             migration_status_token=env.get("MIGRATION_STATUS_TOKEN") or None,
             sql_database=env.get("SQL_DATABASE") or defaults.sql_database,
+            assistant_enabled=env.get("ASSISTANT_ENABLED") == "true",
         )
         if not settings.grafana_admin_token:
             errors.append(ADMIN_TOKEN_REQUIRED)

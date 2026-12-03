@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 import httpx
@@ -31,9 +32,11 @@ from fastapi.testclient import TestClient
 from icecream.actions import lock
 from icecream.actions import migrate as migrate_action
 from icecream.config import Settings
-from icecream.contract.models import TeamIn
+from icecream.contract.models import MigrateIn, TeamIn
+from icecream.deps import Caller
 from icecream.errors import RegistryUnavailableError
 from icecream.main import create_app
+from icecream.session.store import SessionData
 from icecream.sql import open_pool
 from icecream.states import Bit
 from icecream.teams import TeamStore
@@ -346,6 +349,61 @@ def test_migrate_and_delete_records_the_source_folder(
         f"POST {RULES.removeprefix(GRAFANA)}",
         f"DELETE {RULES.removeprefix(GRAFANA)}/{ORIGINAL}",
     ]
+
+
+def migrate_as(
+    client: TestClient, team_id: str, *, created_via: str | None, delete_original: bool = False
+) -> None:
+    """The action itself, as another surface calls it, on the app's own loop and services."""
+    form = MigrateIn(
+        team=team_id,
+        values=VALUES,
+        policy=POLICY,
+        folder_url=f"{GRAFANA}/dashboards/f/{DST}/x",
+        delete_original=delete_original,
+        updated=UPDATED,
+    )
+    who = Caller(session=None, data=SessionData(login="alice", org_role="Admin"))  # type: ignore[arg-type]
+    client.portal.call(  # type: ignore[union-attr]
+        partial(
+            migrate_action.migrate,
+            client.app.state.services,  # type: ignore[attr-defined]
+            who,
+            ORIGINAL,
+            form,
+            created_via=created_via,
+        )
+    )
+
+
+def test_created_via_is_recorded_as_given(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
+) -> None:
+    migrate_as(client, team_id, created_via="assistant")
+
+    [row] = records(pool)
+    assert row["created_via"] == "assistant"
+    assert (row["folder_uid"], row["deleted_original"]) == (DST, False)  # the destination (A7)
+    assert grafana.writes() == [f"POST {RULES.removeprefix(GRAFANA)}"]  # the original stays
+
+
+def test_without_created_via_the_values_are_unchanged(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
+) -> None:
+    grafana.delete(ORIGINAL)
+    migrate_as(client, team_id, created_via=None)
+    grafana.copy().respond(404)  # the copy is deleted in Grafana: the original can migrate again
+    migrate_as(client, team_id, created_via=None, delete_original=True)
+
+    assert [row["created_via"] for row in records(pool)] == ["clone", "clone-and-delete"]
+
+
+def test_the_route_ignores_a_created_via_in_the_body(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
+) -> None:
+    assert migrate(client, team_id, created_via="assistant").status_code == 200
+
+    assert [row["created_via"] for row in records(pool)] == ["clone"]
 
 
 # What is refused before anything changes.

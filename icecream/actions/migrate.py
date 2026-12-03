@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from starlette.concurrency import run_in_threadpool
 
@@ -52,6 +52,9 @@ log = logging.getLogger(__name__)
 
 UNAVAILABLE = "This rule is no longer available for creation or migration."
 NOT_DELETED = "The v2 rule was created. The original was not deleted."
+# The surfaces that may name a plain clone. Closed: other readers of `created_via` (`rules`,
+# `registry`, History) give each stored value its meaning, so an unknown or reused one would mislead.
+_NAMED_VIA = frozenset({"assistant"})
 
 
 async def _original(services: Services, uid: str) -> dict[str, Any]:
@@ -115,7 +118,18 @@ async def _delete_original(
     return True
 
 
-async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn) -> Migrated:
+async def migrate(
+    services: Services,
+    caller: Caller,
+    uid: str,
+    body: MigrateIn,
+    *,
+    created_via: Literal["assistant"] | None = None,
+) -> Migrated:
+    """`created_via` names a plain clone made by another surface; None keeps "clone" and
+    "clone-and-delete". A named surface never deletes: its row's `folder_uid` is the destination."""
+    if created_via is not None and (created_via not in _NAMED_VIA or body.delete_original):
+        raise ValueError("created_via is not a surface that makes a plain clone")  # no value (NF-5)
     await get_team(services, body.team)  # an unknown team is a 404 before any check (A4)
 
     # 1. The values and the destination.
@@ -172,7 +186,8 @@ async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn)
                 created_title=copy.title,
                 folder_uid=source if body.delete_original else dest,
                 deleted_original=False,
-                created_via="clone-and-delete" if body.delete_original else "clone",
+                created_via=created_via
+                or ("clone-and-delete" if body.delete_original else "clone"),
                 migrated_by=caller.login,
                 team_id=body.team,
             )

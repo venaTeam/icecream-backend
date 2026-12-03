@@ -7,9 +7,13 @@ dependencies = [
     "alerts-bi-shared==0.1.11",
     "fastapi==0.141.1",
     "httpx==0.28.1",
+    # openai's compiled JSON parser, held at the version the alerts-bi-admin engine locks.
+    "jiter==0.16.0",
+    "openai==1.109.1",
     "pydantic==2.13.4",
     "python-dotenv==1.2.4",
     "uvicorn==0.52.1",
+    "prometheus-client (==0.26.0)",
 ]
 
 [tool.poetry]
