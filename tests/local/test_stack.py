@@ -59,6 +59,7 @@ class Calls:
         self.sql: list[str] = []
         self.fail: str | None = None  # a word of the command that fails
         self.running = False  # whether SQL Server's container is already up
+        self.setup_output = "applied 025_web_sessions\napplied 026_rule_migrations\n"
 
     def run(self, args: Sequence[str], **options: Any) -> subprocess.CompletedProcess[str]:
         command = list(args)
@@ -78,7 +79,7 @@ class Calls:
         elif "load_icecream_sample.py" in " ".join(command):
             stdout = "Checkout Platform: 6 weeks, 160 alert rows, 2 migrated rules\n"
         elif command[-2:] == ["db", "setup"]:
-            stdout = "applied 025_web_sessions\napplied 026_rule_migrations\n"
+            stdout = self.setup_output
         return subprocess.CompletedProcess(command, code, stdout, noise)
 
     def poetry_runs(self) -> list[tuple[Path | None, Mapping[str, str] | None]]:
@@ -122,7 +123,7 @@ def admin(tmp_path: Path) -> Path:
     (folder / "docker-compose.yml").write_text("services: {}\n")
     (folder / "scripts" / "load_icecream_sample.py").write_text("")
     (folder / ".env").write_text(
-        f"SQL_HOST=sql.example.test\nSQL_PORT=14330\nSQL_USER={SQL_USER}\n"
+        f"SQL_HOST=127.0.0.1\nSQL_PORT=14330\nSQL_USER={SQL_USER}\n"
         f"SQL_PASSWORD={PASSWORD}\nSQL_DATABASE=alerts_bi_dev\nSQL_TEST_DATABASE=alerts_bi_test\n"
     )
     return folder
@@ -153,9 +154,9 @@ def test_stack_prints_no_secret(
 def test_stack_up_runs_the_steps_in_order(calls: Calls, admin: Path, tmp_path: Path) -> None:
     stack.up(admin, tmp_path / ".env")
 
-    local, theirs = str(stack.LOCAL_COMPOSE), str(admin / "docker-compose.yml")
+    local, theirs = str(grafana_ctl.LOCAL_COMPOSE), str(admin / "docker-compose.yml")
     assert calls.started() == [
-        ["docker", "compose", "-f", local, "up", "-d", "--wait"],
+        ["docker", "compose", "-p", "icecream", "-f", local, "up", "-d", "--wait"],
         ["docker", "compose", "-f", theirs, "up", "-d", "sqlserver"],
         ["poetry", "run", "alerts-bi-admin", "db", "setup"],
         [
@@ -190,7 +191,7 @@ def test_up_writes_the_connection_settings_and_keeps_the_other_lines(
     written = dotenv_values(env_path)
     assert written["LOG_LEVEL"] == "debug"
     assert written["SQL_DATABASE"] == "icecream_local"
-    assert written["SQL_HOST"] == "sql.example.test"
+    assert written["SQL_HOST"] == "127.0.0.1"
     assert written["SQL_PORT"] == "14330"
     assert written["SESSION_COOKIE_SECURE"] == "auto"
     assert written["GRAFANA_ADMIN_TOKEN"] == TOKEN
@@ -227,7 +228,7 @@ def test_a_real_session_secret_is_kept(calls: Calls, admin: Path, tmp_path: Path
 def test_the_password_comes_from_the_running_container_when_nothing_else_has_it(
     calls: Calls, admin: Path, tmp_path: Path
 ) -> None:
-    (admin / ".env").write_text("SQL_HOST=sql.example.test\n")
+    (admin / ".env").write_text("SQL_HOST=localhost\n")
 
     stack.up(admin, tmp_path / ".env")
 
@@ -279,7 +280,7 @@ def test_down_stops_both_and_deletes_nothing(calls: Calls, admin: Path) -> None:
     stack.down(admin)
 
     assert calls.commands == [
-        ["docker", "compose", "-f", str(stack.LOCAL_COMPOSE), "stop"],
+        ["docker", "compose", "-p", "icecream", "-f", str(grafana_ctl.LOCAL_COMPOSE), "stop"],
         ["docker", "compose", "-f", str(admin / "docker-compose.yml"), "stop", "sqlserver"],
     ]
     assert calls.sql == []
@@ -290,7 +291,7 @@ def test_reset_drops_the_local_database_and_grafanas_volume_only(calls: Calls, a
 
     assert calls.sql == ["wait", "icecream_local"]
     flat = [" ".join(command) for command in calls.commands]
-    assert f"docker compose -f {stack.LOCAL_COMPOSE} down -v" in flat
+    assert f"docker compose -p icecream -f {grafana_ctl.LOCAL_COMPOSE} down -v" in flat
     assert all("-v" not in command for command in calls.commands if str(admin) in " ".join(command))
     # Admin's SQL Server was started to be asked, and stopped again.
     theirs = f"docker compose -f {admin / 'docker-compose.yml'}"
@@ -328,6 +329,107 @@ def test_the_librarys_own_lines_are_not_shown(
 
     shown = capsys.readouterr()
     assert "sql-warning.example.test" not in shown.out + shown.err
+
+
+def test_the_childs_own_text_is_not_shown_when_nothing_was_applied(
+    calls: Calls, admin: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # With no "applied" line the child's own text is not passed on: a fixed one is shown.
+    calls.setup_output = f"anything it likes, {PASSWORD} {TOKEN}\n"
+
+    stack.up(admin, tmp_path / ".env")
+
+    shown = capsys.readouterr()
+    assert "Migrations: up to date" in shown.out
+    assert PASSWORD not in shown.out + shown.err
+    assert TOKEN not in shown.out + shown.err
+
+
+def test_an_unexpected_error_shows_its_type_and_never_its_text(
+    calls: Calls,
+    admin: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def refuses(config: SqlConfig) -> None:
+        raise RuntimeError(f"login failed for {SQL_USER} with {PASSWORD}")
+
+    monkeypatch.setattr(stack, "ensure_database", refuses)
+
+    assert stack.main(["up"], admin, tmp_path / ".env") == 1
+
+    shown = capsys.readouterr()
+    assert "Failed: RuntimeError" in shown.err
+    for secret in (PASSWORD, SQL_USER, "login failed"):
+        assert secret not in shown.out + shown.err
+
+
+@pytest.mark.parametrize("command", ["up", "reset"])
+@pytest.mark.parametrize("host", ["db.example.test", "10.0.0.5", "localhost.example.test", "::2"])
+def test_a_sql_server_that_is_not_this_machine_is_refused(
+    calls: Calls,
+    admin: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    host: str,
+) -> None:
+    (admin / ".env").write_text(f"SQL_HOST={host}\nSQL_PASSWORD={PASSWORD}\n")
+
+    assert stack.main([command], admin, tmp_path / ".env") == 1
+
+    shown = capsys.readouterr()
+    assert shown.err.strip() == stack.NOT_LOCAL
+    assert host not in shown.out + shown.err
+    # Before anything ran or was written.
+    assert calls.commands == []
+    assert calls.sql == []
+    assert not (tmp_path / ".env").exists()
+
+
+def test_the_environment_cannot_aim_the_stack_at_another_server(
+    calls: Calls, admin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SQL_HOST", "db.example.test")
+
+    assert stack.main(["reset"], admin, tmp_path / ".env") == 1
+    assert calls.sql == []
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "LocalHost"])
+def test_this_machine_is_accepted_under_any_of_its_names(
+    calls: Calls, admin: Path, tmp_path: Path, host: str
+) -> None:
+    (admin / ".env").write_text(f"SQL_HOST={host}\nSQL_PASSWORD={PASSWORD}\n")
+
+    assert stack.main(["up"], admin, tmp_path / ".env") == 0
+
+
+@pytest.mark.parametrize("command", ["up", "down", "reset"])
+def test_every_call_on_this_repos_compose_file_names_its_project(
+    calls: Calls,
+    admin: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    # An exported COMPOSE_PROJECT_NAME would otherwise send `down -v` to another project.
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "alerts-bi")
+
+    assert stack.main([command], admin, tmp_path / ".env") == 0
+
+    local = [c for c in calls.commands if str(grafana_ctl.LOCAL_COMPOSE) in c]
+    assert local
+    for compose in local:
+        assert compose[:6] == [
+            "docker",
+            "compose",
+            "-p",
+            "icecream",
+            "-f",
+            str(grafana_ctl.LOCAL_COMPOSE),
+        ]
 
 
 def test_the_admin_directory_is_required(
@@ -413,9 +515,65 @@ def test_stop_and_start_drive_the_grafana_service(monkeypatch: pytest.MonkeyPatc
     grafana_ctl.main(["start"])
 
     assert seen == [
-        ["docker", "compose", "-f", local, "stop", "grafana"],
-        ["docker", "compose", "-f", local, "up", "-d", "--wait", "grafana"],
+        ["docker", "compose", "-p", "icecream", "-f", local, "stop", "grafana"],
+        ["docker", "compose", "-p", "icecream", "-f", local, "up", "-d", "--wait", "grafana"],
     ]
+
+
+def test_a_uid_is_one_path_segment() -> None:
+    with respx.mock(base_url=grafana_ctl.DEFAULT_GRAFANA_URL) as router:
+        rule = {"uid": "x", "annotations": {}, "updated": "t"}
+        got = router.route(method="GET").respond(200, json=rule)
+        put = router.route(method="PUT").respond(200, json=rule)
+
+        grafana_ctl.main(["touch", "a/b?c#d"])
+
+    expected = b"/api/v1/provisioning/alert-rules/a%2Fb%3Fc%23d"
+    assert got.calls.last.request.url.raw_path == expected
+    assert put.calls.last.request.url.raw_path == expected
+
+
+def test_touch_tells_an_unknown_uid_from_another_failure() -> None:
+    with respx.mock(base_url=grafana_ctl.DEFAULT_GRAFANA_URL) as router:
+        router.get("/api/v1/provisioning/alert-rules/gone").respond(404, json={})
+        router.get("/api/v1/provisioning/alert-rules/sick").respond(500, text="stack trace")
+
+        with pytest.raises(SystemExit) as unknown:
+            grafana_ctl.main(["touch", "gone"])
+        with pytest.raises(SystemExit) as failed:
+            grafana_ctl.main(["touch", "sick"])
+
+    assert str(unknown.value) == "Grafana answered 404. Is the UID right?"
+    assert str(failed.value) == "Grafana answered 500."
+    assert "stack trace" not in str(failed.value)
+
+
+def test_touch_of_a_grafana_that_is_down_says_so() -> None:
+    with respx.mock(base_url=grafana_ctl.DEFAULT_GRAFANA_URL) as router:
+        router.get("/api/v1/provisioning/alert-rules/r1").mock(side_effect=httpx.ConnectError("x"))
+
+        with pytest.raises(SystemExit, match="did not answer"):
+            grafana_ctl.main(["touch", "r1"])
+
+
+@pytest.mark.parametrize("command", ["stop", "start"])
+@pytest.mark.parametrize(
+    "failure", [subprocess.CalledProcessError(3, "docker"), FileNotFoundError()]
+)
+def test_a_docker_failure_is_a_fixed_message(
+    monkeypatch: pytest.MonkeyPatch, command: str, failure: Exception
+) -> None:
+    def broken(args: Sequence[str], **_options: Any) -> None:
+        raise failure
+
+    monkeypatch.setattr(grafana_ctl.subprocess, "run", broken)
+
+    with pytest.raises(SystemExit) as stopped:
+        grafana_ctl.main([command])
+
+    message = str(stopped.value)
+    assert message.startswith("Docker could not ")
+    assert "Traceback" not in message
 
 
 # -- the real stack (ICECREAM_STACK=1) ------------------------------------------------------

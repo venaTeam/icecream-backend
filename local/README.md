@@ -19,7 +19,9 @@ poetry run python local/stack.py up
 
 `up` runs, in order, and prints step names and counts only:
 
-1. `docker compose -f local/docker-compose.yml up -d --wait` (Grafana, Prometheus);
+1. `docker compose -p icecream -f local/docker-compose.yml up -d --wait` (Grafana, Prometheus; every
+   call on this file names the project `icecream`, so an exported `COMPOSE_PROJECT_NAME` cannot
+   redirect `stop` or `down -v`);
 2. admin's SQL Server (`docker compose -f $ALERTS_BI_ADMIN_DIR/docker-compose.yml up -d sqlserver`),
    then waits until it answers. A server that is already running is used as it is, whichever
    checkout's compose project started it;
@@ -32,7 +34,8 @@ poetry run python local/stack.py up
    into `.env` (mode 600, your other lines kept). It also writes a `SESSION_SECRET` when `.env` has
    none, and keeps the one it has.
 
-It never prints a setting from `.env` (not the SQL password, the token or the session secret), and
+It refuses to run (`up`, `reset`) when `SQL_HOST` is not this machine (`127.0.0.1`, `localhost`
+or `::1`): it drops and fills a database. It never prints a setting from `.env` (not the SQL password, the token or the session secret), and
 holds back what its steps print. A step that fails is named with the command to run by hand.
 The SQL password comes from the environment (`SQL_PASSWORD`), then admin's `.env`, then the running
 `alerts-bi-sqlserver` container. If the `poetry` on your PATH is older than 2, which admin's

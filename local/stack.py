@@ -39,12 +39,17 @@ from dotenv import dotenv_values
 
 import seed_grafana
 from env_file import update_env_file
+from grafana_ctl import local_compose
 
 REPO = Path(__file__).resolve().parents[1]
-LOCAL_COMPOSE = REPO / "local" / "docker-compose.yml"
 SAMPLE = REPO / "local" / "sample" / "mock_teams.json"
 ENV_PATH = REPO / ".env"
 DATABASE = "icecream_local"
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+NOT_LOCAL = (
+    "Refusing: SQL_HOST is not this machine. The stack drops and fills a database, so it runs "
+    "only against 127.0.0.1, localhost or ::1."
+)
 SQL_CONTAINER = "alerts-bi-sqlserver"  # container_name in admin's compose file
 SESSION_SECRET_PLACEHOLDERS = ("", "change-me-in-production")
 MIN_SESSION_SECRET_LENGTH = 16  # Settings.from_env refuses less
@@ -101,19 +106,35 @@ def admin_dir(env_path: Path = ENV_PATH) -> Path:
     return folder
 
 
+def _sql_found(admin: Path) -> dict[str, str]:
+    """The SQL settings but the password: the environment, then admin's .env, then defaults."""
+    file = dotenv_values(admin / ".env")
+    return {
+        key: os.environ.get(key) or file.get(key) or default
+        for key, default in SQL_DEFAULTS.items()
+    }
+
+
+def require_local_sql(admin: Path) -> None:
+    """The stack drops and fills a database, so only on this machine; before anything else runs."""
+    if _sql_found(admin)["SQL_HOST"].strip().lower() not in LOCAL_HOSTS:
+        raise StackError(NOT_LOCAL)
+
+
 def sql_settings(admin: Path) -> dict[str, str]:
     """The SQL server's settings: the environment, then admin's .env, then what admin's own
     container was started with. The password is only ever held, never printed."""
+    require_local_sql(admin)
     file = dotenv_values(admin / ".env")
-
-    def pick(key: str) -> str | None:
-        return os.environ.get(key) or file.get(key)
-
-    found = {key: pick(key) or default for key, default in SQL_DEFAULTS.items()}
-    password = pick("SQL_PASSWORD") or file.get("MSSQL_SA_PASSWORD") or _container_password()
+    password = (
+        os.environ.get("SQL_PASSWORD")
+        or file.get("SQL_PASSWORD")
+        or file.get("MSSQL_SA_PASSWORD")
+        or _container_password()
+    )
     if not password:
         raise StackError("No SQL password: set SQL_PASSWORD, in the environment or admin's .env.")
-    return {**found, "SQL_PASSWORD": password}
+    return {**_sql_found(admin), "SQL_PASSWORD": password}
 
 
 def _container_password() -> str | None:
@@ -220,8 +241,9 @@ def _start_sql(admin: Path) -> dict[str, str]:
 
 
 def up(admin: Path, env_path: Path = ENV_PATH) -> None:
+    require_local_sql(admin)
     _say(1, "Grafana and Prometheus: starting")
-    _step(_compose(LOCAL_COMPOSE, "up", "-d", "--wait"))
+    _step(local_compose("up", "-d", "--wait"))
 
     _say(2, "SQL Server: starting, then waiting for it to answer")
     settings = _start_sql(admin)
@@ -232,9 +254,9 @@ def up(admin: Path, env_path: Path = ENV_PATH) -> None:
     _say(4, "Admin's migrations: applying")
     env = _admin_env(settings)
     migrated = _step([_poetry(), "run", "alerts-bi-admin", "db", "setup"], cwd=admin, env=env)
-    # One "applied <name>" line per migration, or "database is up to date".
+    # One "applied <name>" line per migration; with none, a fixed text and not the child's own.
     count = sum(line.startswith("applied ") for line in migrated.splitlines())
-    print(f"{count} migrations applied" if count else migrated.strip())
+    print(f"{count} migrations applied" if count else "Migrations: up to date")
 
     _say(5, "Grafana: seeding")
     seed_grafana.main(seed_grafana.DEFAULT_GRAFANA_URL, env_path)
@@ -259,16 +281,17 @@ def up(admin: Path, env_path: Path = ENV_PATH) -> None:
 
 
 def down(admin: Path) -> None:
-    _step(_compose(LOCAL_COMPOSE, "stop"))
+    _step(local_compose("stop"))
     _step(_compose(admin / "docker-compose.yml", "stop", "sqlserver"))
     print("Stopped. Nothing was deleted.")
 
 
 def reset(admin: Path) -> None:
+    require_local_sql(admin)
     settings = _start_sql(admin)
     drop_database(sql_config(settings), DATABASE)
     _step(_compose(admin / "docker-compose.yml", "stop", "sqlserver"))
-    _step(_compose(LOCAL_COMPOSE, "down", "-v"))
+    _step(local_compose("down", "-v"))
     print("Dropped the local database and removed Grafana's volume.")
 
 
