@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from starlette.concurrency import run_in_threadpool
 
 from icecream.actions.payloads import SEND_ALERT, check_values
-from icecream.actions.reads import _standard, _team, _team_rules
+from icecream.actions.reads import get_standard, get_team
 from icecream.actions.write import (
     CHANGED,
     CHOOSE_POLICY,
@@ -36,7 +36,7 @@ from icecream.contract.models import EditIn, RuleRow, Saved
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.errors import RuleNotFoundError, failure
-from icecream.rules import RULE_DELETED
+from icecream.rules import RULE_DELETED, load_team_rules
 from icecream.standard import (
     OPERATOR_FIELD,
     StandardSchema,
@@ -106,13 +106,14 @@ def _edit_v1(
     annotations: dict[str, str],
 ) -> dict[str, str]:
     """ED-3: the six fields only; every other label and annotation stays, `object` and
-    `component` too. A v1 rule is held to the standard's length limits, not its lists (A19)."""
-    if body.policy and sends_to_v2({body.policy: "true"}):
-        raise ApiError(400, "would_be_v2", WOULD_BE_V2)  # migration is how a rule becomes v2
+    `component` too. A v1 rule is held to the standard's length limits, not its lists (A19).
+    `body.policy` is ignored: the form shows a v1 rule the team's first policy for Migrate."""
     if unknown := [name for name in body.values if name not in V1_FIELDS]:
         raise ApiError(400, "unknown_field", NOT_A_V1_FIELD, dict.fromkeys(unknown, NOT_A_V1_FIELD))
     fields = [(name, "annotation" if name in _V1_ANNOTATIONS else "label") for name in V1_FIELDS]
     changed = _apply(fields, body.values, old, labels, annotations)
+    if sends_to_v2(labels):  # defensive: migration is how a rule becomes v2
+        raise ApiError(400, "would_be_v2", WOULD_BE_V2)
     if not js_trim(annotations.get("message", "")):
         raise refuse("message", EMPTY_MESSAGE)
     check_values(schema, changed, v2=False)
@@ -153,16 +154,14 @@ async def _row(
     services: Services, caller: Caller, team: TeamRecord, uid: str, folder_uid: str
 ) -> RuleRow:
     """The rule as the team's row, with its state today, from the cache as it is now."""
-    rules, groups, _week = await _team_rules(
-        services, team, await services.rule_cache.snapshot(), [uid]
-    )
+    rules, _snapshot, groups, _week = await load_team_rules(services, team, None, extra=[uid])
     access = FolderAccess(services.admin, caller, services.view_cache)
     may_view = await access.can_view_all({folder_uid, *rules.folders_of(uid)})
     return rules.row(uid, groups, may_view=may_view)
 
 
 async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) -> Saved:
-    team = await _team(services, body.team)  # an unknown team is a 404 before any check (A4)
+    team = await get_team(services, body.team)  # an unknown team is a 404 before any check (A4)
 
     # 1. The rule, fresh, and Edit on the folder it is in now (A6).
     original = await fresh_rule(services, uid)
@@ -172,17 +171,17 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
         raise ApiError(409, "changed", CHANGED)
 
     # 3. The change, and every check of its values.
-    schema = await _standard(services)
+    schema = await get_standard(services)
     old = (original.get("labels") or {}, original.get("annotations") or {})
     labels, annotations = dict(old[0]), dict(old[1])
     v2 = sends_to_v2(old[0])
     changed = (_edit_v2 if v2 else _edit_v1)(schema, body, old, labels, annotations)
 
     # The rule as Grafana has it now (NF-2): its state before the change is read from that.
-    services.rule_cache.put(original)
+    fresh = services.rule_cache.put(original)
     row = await _row(services, caller, team, uid, folder_uid)
     if not changed:
-        return Saved(rule=row, state=row.state, previous=row.state)
+        return Saved(rule=row, state=row.state, previous=row.state, updated=fresh.updated)
     before = row.state
 
     # 4. The PUT: the fresh rule with its changed labels and annotations only.
@@ -199,7 +198,10 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
     except Exception as exc:
         log.warning("[edit] the rule %s was not saved: %s", uid, failure(exc))
         raise ApiError(502, "save_failed", NOT_SAVED) from exc
-    cache_answer(services, sent, answer)  # shown at once (NF-2)
+    saved = cache_answer(services, sent, answer)  # shown at once (NF-2)
+    # The next save of this form must send Grafana's new `updated` (GR-6); an answer without it
+    # leaves nothing to send.
+    updated = saved.updated if isinstance(answer, dict) and answer.get("updated") else None
 
     # 5. Its audit, by the names of the fields. Grafana has the change, so a failure here is
     # logged by uid and not answered (A11).
@@ -224,4 +226,4 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
     except Exception as exc:
         log.error("[edit] the saved change of %s could not be reloaded: %s", uid, failure(exc))
         raise ApiError(503, "saved_not_shown", SAVED_NOT_SHOWN) from exc
-    return Saved(rule=row, state=row.state, previous=before)
+    return Saved(rule=row, state=row.state, previous=before, updated=updated)

@@ -82,7 +82,7 @@ class RuleView:
     folder_uid: str | None = None
 
 
-def _viewable(may_view: Mapping[str, bool], folder_uid: str | None) -> bool:
+def viewable(may_view: Mapping[str, bool], folder_uid: str | None) -> bool:
     """Only a folder that is known and that Grafana said yes to: fail closed. An org Admin may
     View every folder, so for them one that is unknown (None) counts as viewable too."""
     if isinstance(may_view, FolderViews) and may_view.admin:
@@ -219,7 +219,7 @@ class TeamRules:
 
     def folder_ref(self, uid: str, may_view: Mapping[str, bool]) -> FolderRef:
         """The folder; its title only when the caller may View it, else its UID."""
-        title = self._snapshot.folders.get(uid, uid) if _viewable(may_view, uid) else uid
+        title = self._snapshot.folders.get(uid, uid) if viewable(may_view, uid) else uid
         return FolderRef(uid=uid, title=title, url=folder_url(self._grafana_url, uid))
 
     def _title(self, uid: str, registry_title: str | None) -> str:
@@ -290,16 +290,16 @@ class TeamRules:
         migrated = None
         if record is not None and view.state == "migrated":
             copy, title, folder = self._copy(record)
-            migrated = migration_ref(record, title if _viewable(may_view, folder) else copy)
+            migrated = migration_ref(record, title if viewable(may_view, folder) else copy)
         original = self._original(uid)
         copy_of = None
-        if original and _viewable(may_view, original[2]):
+        if original and viewable(may_view, original[2]):
             copy_of = RuleRef(uid=original[0], title=original[1])
 
         return RuleRow(
             uid=uid,
             title=self._title(uid, record.original_title if record else None)
-            if _viewable(may_view, view.folder_uid)
+            if viewable(may_view, view.folder_uid)
             else uid,
             schema=facts.schema,
             state=view.state,
@@ -339,7 +339,7 @@ def state_counts(rules: TeamRules) -> dict[State, int]:
 def viewable_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> list[str]:
     """The team's rules the caller may View: an allow-list (GR-2), the one a screen leaves the
     other rules' alerts out by."""
-    return [view.uid for view in rules.views() if _viewable(may_view, view.folder_uid)]
+    return [view.uid for view in rules.views() if viewable(may_view, view.folder_uid)]
 
 
 def rules_page(
@@ -372,7 +372,7 @@ def rules_page(
         rows = [
             rules.row(view.uid, by_rule[view.uid], may_view=may_view)
             for view in members
-            if _viewable(may_view, view.folder_uid) and state in (None, "all", view.state)
+            if viewable(may_view, view.folder_uid) and state in (None, "all", view.state)
         ]
         rows.sort(
             key=lambda row: (STATE_ORDER.index(row.state), row.title.casefold(), row.title, row.uid)
@@ -402,7 +402,7 @@ def rules_page(
             {
                 folder_uid
                 for folder_uid in (*team.folder_uids, *(view.folder_uid for view in shown))
-                if not _viewable(may_view, folder_uid)
+                if not viewable(may_view, folder_uid)
             }
         ),
         sections=sections,
@@ -411,7 +411,12 @@ def rules_page(
 
 
 async def load_team_rules(
-    services: Services, team: TeamRecord, week: date | None, app: str | None = None
+    services: Services,
+    team: TeamRecord,
+    week: date | None,
+    app: str | None = None,
+    *,
+    extra: Collection[str] = (),
 ) -> tuple[TeamRules, Snapshot, list[RuleGroup], Week | None]:
     """What the Rules screen, the rule page and the Overview all start from: the team's rules with
     today's states, Grafana's snapshot, and the groups of the chosen week with that week (None
@@ -420,7 +425,8 @@ async def load_team_rules(
     `app` filters the chosen week's groups only: the states stay those of the unfiltered latest
     week (RS-6), and so do the team's rules. A rule of the chosen week is the team's though it fired in no later week or sits
     in no folder of the team, and so is the original of one of its live migrations, even deleted
-    with it (WK-10, RS-3)."""
+    with it (WK-10, RS-3). `extra` names more rules, with the team's state today, that a screen
+    shows though they are not the team's: a rule or a folder that isn't (A12)."""
     # Grafana, the weeks' groups and the registry's own rules at once.
     snapshot, (latest, chosen, chosen_week), made_here, migrations = await asyncio.gather(
         services.rule_cache.snapshot(),
@@ -436,13 +442,13 @@ async def load_team_rules(
         if app is not None and chosen_week is not None
         else [g.rule_uid for g in chosen if g.rule_uid is not None]
     )
-    extra = {*fired} | {
+    named = {*fired, *extra} | {
         row.original_uid
         for row in migrations
         if row.original_uid is not None and row.created_uid in snapshot.rules
     }
     # Once, for the registry read and the build.
-    uids = team_uids(team, snapshot, latest, made, extra)
+    uids = team_uids(team, snapshot, latest, made, named)
     rows = await run_in_threadpool(services.registry.migrations_for, uids)
     rules = TeamRules.build(
         team,
@@ -509,7 +515,7 @@ def rule_page(
         raise ApiError(404, "not_found", RULE_NOT_FOUND)
     if view.state == "deleted":
         raise ApiError(404, "rule_deleted", RULE_DELETED)
-    if not _viewable(may_view, view.folder_uid):
+    if not viewable(may_view, view.folder_uid):
         raise ApiError(403, "folder_access", FOLDER_ACCESS)
     row = rules.row(uid, groups, may_view=may_view)
     return RulePage(

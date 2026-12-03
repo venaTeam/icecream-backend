@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from starlette.concurrency import run_in_threadpool
 
 from icecream.actions.payloads import build_labels, build_skeleton_rule, check_values
-from icecream.actions.reads import _standard, _team
+from icecream.actions.reads import get_standard, get_team
 from icecream.actions.write import (
     CHOOSE_POLICY,
     PASTE_FOLDER,
@@ -42,7 +42,7 @@ GIVE_TITLE = "Give the rule a title."
 
 
 async def create_rule(services: Services, caller: Caller, body: CreateIn) -> Created:
-    await _team(services, body.team)  # an unknown team is a 404 before any check (A4)
+    await get_team(services, body.team)  # an unknown team is a 404 before any check (A4)
 
     # 1. to 3. What the form's three parts say, in its order.
     dest = parse_folder_url(body.folder_url or "", services.settings.grafana_url)
@@ -55,7 +55,7 @@ async def create_rule(services: Services, caller: Caller, body: CreateIn) -> Cre
         raise refuse("policy", CHOOSE_POLICY)
 
     # 4. The values.
-    schema = await _standard(services)
+    schema = await get_standard(services)
     check_values(schema, body.values, v2=True)
     labels, annotations = build_labels(schema, body.values, policy)
 

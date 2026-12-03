@@ -2,7 +2,7 @@
 `SQL_TEST_DATABASE`), with Grafana and the compliance service faked over HTTP.
 
 The harness is test_migrate.py's: its fixtures, its folders and its clean-up, whose uids start with
-`icecream-it-mig-` and a random part of this run. `rule_changes` is append-only, so a test counts
+`icecream-mig-` and a random part of this run. `rule_changes` is append-only, so a test counts
 the audit rows it adds instead of deleting them. Run with
 `pytest -m integration -rs tests/integration/test_edit_rule.py`.
 """
@@ -206,6 +206,39 @@ def test_the_answer_has_the_rule_and_its_states(
     assert answer["state"] == answer["rule"]["state"] == answer["previous"]
 
 
+def test_a_second_save_of_the_same_form_is_no_conflict(
+    client: TestClient, grafana: Grafana, puts: Puts, team_id: str
+) -> None:
+    """The answer has the rule's new `updated`: sent with the next save, it matches (GR-6)."""
+    serve(grafana, v1_rule())
+
+    first = edit_v1(client, team_id, severity="critical")
+    assert (first.status_code, first.json()["updated"]) == (200, NEW_UPDATED)
+    second = edit(
+        client,
+        team_id,
+        values={**V1_FORM, "severity": "high"},
+        updated=first.json()["updated"],
+    )
+
+    assert second.status_code == 200, second.text
+    assert [p["labels"]["severity"] for p in puts.sent] == ["critical", "high"]
+    # The form's own `updated` is stale now.
+    stale = edit_v1(client, team_id, severity="error")
+    assert error(stale)[:2] == (409, "changed")
+
+
+def test_nothing_changed_answers_the_rules_updated(
+    client: TestClient, grafana: Grafana, puts: Puts, team_id: str
+) -> None:
+    serve(grafana, v1_rule())
+
+    response = edit(client, team_id, values=V1_FORM)
+
+    assert (response.status_code, response.json()["updated"]) == (200, UPDATED)
+    assert puts.sent == []
+
+
 def test_the_change_shows_at_once(
     client: TestClient, grafana: Grafana, puts: Puts, team_id: str
 ) -> None:
@@ -309,6 +342,24 @@ def test_template_and_quotes_kept(
     assert json.loads(puts.route.calls.last.request.content)["annotations"]["message"] == TEMPLATE
 
 
+def test_v1_edit_ignores_the_forms_policy(
+    client: TestClient,
+    grafana: Grafana,
+    puts: Puts,
+    team_id: str,
+    audited: Callable[[], list[dict[str, Any]]],
+) -> None:
+    """The form shows a v1 rule the team's first policy (for Migrate), and sends it back."""
+    serve(grafana, v1_rule())
+
+    response = edit(client, team_id, values={**V1_FORM, "severity": "critical"}, policy=POLICY)
+
+    assert response.status_code == 200, response.text
+    [sent] = puts.sent
+    assert sent["labels"] == {**v1_rule()["labels"], "severity": "critical"}  # no policy label
+    assert [json.loads(row["fields"]) for row in audited()] == [["severity"]]
+
+
 def test_v1_edit_cannot_switch_to_v2(
     client: TestClient,
     grafana: Grafana,
@@ -318,15 +369,10 @@ def test_v1_edit_cannot_switch_to_v2(
 ) -> None:
     serve(grafana, v1_rule())
 
-    response = edit(client, team_id, values=V1_FORM, policy=POLICY)
-    assert error(response) == (
-        400,
-        "would_be_v2",
-        "This change would send the rule to Appchi V2. Migrate it instead.",
-    )
-    # Nor through a value of its own.
-    response = edit(client, team_id, values={**V1_FORM, POLICY: "true"})
-    assert error(response)[:2] == (400, "unknown_field")
+    # Not through a value of its own, whatever the policy sent.
+    for policy in (None, POLICY):
+        response = edit(client, team_id, values={**V1_FORM, POLICY: "true"}, policy=policy)
+        assert error(response)[:2] == (400, "unknown_field")
     assert puts.sent == []
     assert audited() == []
 
@@ -654,7 +700,7 @@ def test_answer_fails_after_the_put_says_it_was_saved(
 ) -> None:
     """GR-5: the first state read (before the PUT) works; the one for the answer raises."""
     serve(grafana, v1_rule())
-    real, builds = edit_action._team_rules, []
+    real, builds = edit_action.load_team_rules, []
 
     async def second_fails(*args: Any, **kwargs: Any) -> Any:
         builds.append(1)
@@ -662,7 +708,7 @@ def test_answer_fails_after_the_put_says_it_was_saved(
             raise DatabaseUnavailableError
         return await real(*args, **kwargs)
 
-    monkeypatch.setattr(edit_action, "_team_rules", second_fails)
+    monkeypatch.setattr(edit_action, "load_team_rules", second_fails)
     caplog.set_level(logging.DEBUG)
 
     response = edit_v1(client, team_id, message=SECRET_VALUE, severity="critical")
@@ -697,6 +743,7 @@ def test_a_save_answered_with_no_json_is_saved(
     response = edit_v1(client, team_id, severity="critical")
 
     assert response.status_code == 200, response.text
+    assert response.json()["updated"] is None  # nothing to send with the next save: load the form
     assert [json.loads(row["fields"]) for row in audited()] == [["severity"]]
     page = client.get(f"/api/rules/{ORIGINAL}", params={"team": team_id}).json()
     assert {"name": "severity", "value": "critical"} in page["labels"]  # what was sent is cached

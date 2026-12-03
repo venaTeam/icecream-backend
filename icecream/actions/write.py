@@ -11,7 +11,7 @@ import secrets
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from icecream.actions.reads import FOLDER_NOT_FOUND, RULE_NEEDS_ACCESS, _unavailable
+from icecream.actions.reads import FOLDER_NOT_FOUND, RULE_NEEDS_ACCESS, unavailable
 from icecream.errors import ApiError
 from icecream.grafana.errors import (
     FolderNotFoundError,
@@ -48,7 +48,7 @@ async def fresh[T](call: Awaitable[T]) -> T:
     try:
         return await call
     except Exception as exc:
-        raise _unavailable(exc) from exc
+        raise unavailable(exc) from exc
 
 
 async def allowed(
@@ -61,7 +61,7 @@ async def allowed(
     except FolderNotFoundError:
         return False
     except Exception as exc:
-        raise _unavailable(exc) from exc
+        raise unavailable(exc) from exc
 
 
 async def fresh_rule(services: Services, uid: str) -> dict[str, Any]:
@@ -71,7 +71,7 @@ async def fresh_rule(services: Services, uid: str) -> dict[str, Any]:
     except RuleNotFoundError:
         raise ApiError(404, "rule_deleted", RULE_DELETED) from None
     except Exception as exc:
-        raise _unavailable(exc) from exc
+        raise unavailable(exc) from exc
 
 
 async def edit_folder(services: Services, caller: Caller, rule: dict[str, Any]) -> str:

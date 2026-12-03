@@ -312,7 +312,7 @@ STAGE4_PROPERTIES = {
     "CreateIn": {"team", "folder_url", "title", "values", "policy"},
     "Created": {"rule", "url", "folder"},
     "EditIn": {"team", "values", "policy", "updated"},
-    "Saved": {"rule", "state", "previous"},
+    "Saved": {"rule", "state", "previous", "updated"},
     "Deleted": {"deleted", "folder", "alerts", "reopened_original"},
 }
 STAGE4_OPTIONAL = {
@@ -340,12 +340,52 @@ def test_stage4_models(schema: dict[str, Any]) -> None:
     for name, field in (
         ("RuleForm", "policy"),
         ("Migrated", "warning"),
+        ("Saved", "updated"),
         ("Deleted", "reopened_original"),
     ):
         assert {"type": "null"} in schemas[name]["properties"][field]["anyOf"], (name, field)
     assert schemas["RuleForm"]["properties"]["alerts"]["items"] == {
         "$ref": "#/components/schemas/AlertRef"
     }
+
+
+# The codes the frontend tells apart (GR-6), named in the description of the status they come with.
+STAGE4_CODES = {
+    ("post", "/api/rules/{uid}/migrate"): {
+        "409": ["changed", "already_migrated", "unavailable", "title_exists", "migration_running"],
+        "400": ["missing_fields", "invalid_values", "policy", "folder_url"],
+        "502": ["create_failed", "create_and_undo_failed"],
+        "503": ["record_failed", "record_and_undo_failed"],
+    },
+    ("post", "/api/rules"): {
+        "409": ["title_exists"],
+        "400": ["folder_url", "title", "policy", "invalid_values"],
+        "503": ["record_failed", "record_and_undo_failed"],
+    },
+    ("put", "/api/rules/{uid}"): {
+        "409": ["changed"],
+        "400": ["unknown_field", "would_be_v2", "message", "policy"],
+        "404": ["rule_deleted"],
+        "502": ["save_failed"],
+        "503": ["saved_not_shown"],
+    },
+    ("delete", "/api/rules/{uid}"): {
+        "409": ["migration_running"],
+        "404": ["rule_deleted"],
+        "502": ["delete_failed"],
+    },
+}
+
+
+@pytest.mark.parametrize(("route", "codes"), STAGE4_CODES.items(), ids=str)
+def test_stage4_routes_list_their_error_codes(
+    schema: dict[str, Any], route: tuple[str, str], codes: dict[str, list[str]]
+) -> None:
+    method, path = route
+    for status, names in codes.items():
+        description = schema["paths"][path][method]["responses"][status]["description"]
+        for name in names:
+            assert f"`{name}`" in description, (route, status, name)
 
 
 @pytest.mark.parametrize(("route", "models"), STAGE4_ROUTES.items(), ids=str)

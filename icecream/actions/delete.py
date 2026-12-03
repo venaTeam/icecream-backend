@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from starlette.concurrency import run_in_threadpool
 
 from icecream.actions.lock import migration_lock
-from icecream.actions.reads import _team
+from icecream.actions.reads import get_team
 from icecream.actions.write import edit_folder, fresh, fresh_rule
 from icecream.contract.models import Deleted, FolderRef, RuleRef
 from icecream.errors import ApiError
@@ -24,7 +24,7 @@ from icecream.grafana.access import FolderAccess
 from icecream.grafana.errors import RuleNotFoundError, failure
 from icecream.grafana.rule_cache import Snapshot
 from icecream.registry.live import live_migrations
-from icecream.rules import _viewable
+from icecream.rules import viewable
 from icecream.urls import folder_url
 
 if TYPE_CHECKING:
@@ -53,12 +53,12 @@ async def _reopened(
         return None
     access = FolderAccess(services.admin, caller, services.view_cache)
     may_view = await access.can_view_all({original.folder_uid})
-    shown = original.title if _viewable(may_view, original.folder_uid) else original.uid
+    shown = original.title if viewable(may_view, original.folder_uid) else original.uid
     return RuleRef(uid=original.uid, title=shown)
 
 
 async def delete_rule(services: Services, caller: Caller, uid: str, team: str) -> Deleted:
-    await _team(services, team)  # an unknown team is a 404 before any check (A4)
+    await get_team(services, team)  # an unknown team is a 404 before any check (A4)
 
     async with migration_lock(services.pool, uid):
         # 1. The rule, fresh, and Edit on the folder it is in now (A6).

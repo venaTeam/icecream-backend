@@ -2,7 +2,7 @@
 with Grafana and the compliance service faked over HTTP.
 
 The harness is test_migrate.py's: its fixtures, its rules and its clean-up, whose uids start with
-`icecream-it-mig-` and a random part of this run (the weeks seeded here too). `rule_changes` is
+`icecream-mig-` and a random part of this run (the weeks seeded here too). `rule_changes` is
 append-only, so a test counts the audit rows it adds instead of deleting them. Run with
 `pytest -m integration -rs tests/integration/test_delete_rule.py`.
 """
@@ -560,7 +560,7 @@ def test_shared_rule_two_teams(
 ) -> None:
     other = TeamStore(pool, GRAFANA).create(
         TeamIn(
-            name=f"Icecream It Mig {RUN} Other",
+            name=f"Icecream Mig {RUN} Other",
             v1_operators=[],
             v2_operators=[POLICY],
             folders=[f"{GRAFANA}/dashboards/f/{DST}/x"],

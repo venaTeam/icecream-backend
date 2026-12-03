@@ -19,11 +19,11 @@ from icecream.actions.lock import migration_lock
 from icecream.actions.payloads import build_cloned_rule, build_labels, check_values
 from icecream.actions.reads import (
     RULE_NEEDS_ACCESS,
-    _standard,
-    _team,
-    _unavailable,
     already_migrated,
+    get_standard,
+    get_team,
     live_copy,
+    unavailable,
 )
 from icecream.actions.write import (
     CHANGED,
@@ -31,12 +31,12 @@ from icecream.actions.write import (
     PASTE_FOLDER,
     allowed,
     destination,
+    new_uid,
     post_rule,
     record,
     refuse_taken_title,
     undo_rule,
 )
-from icecream.actions.write import new_uid as _new_uid
 from icecream.contract.models import FolderRef, Migrated, MigrateIn, RuleRef
 from icecream.errors import ApiError
 from icecream.grafana.errors import RuleNotFoundError, failure
@@ -60,7 +60,7 @@ async def _original(services: Services, uid: str) -> dict[str, Any]:
     except RuleNotFoundError:
         raise ApiError(409, "unavailable", UNAVAILABLE) from None
     except Exception as exc:
-        raise _unavailable(exc) from exc
+        raise unavailable(exc) from exc
 
 
 def _mark_deleted(registry: RegistryStore, row_id: int) -> None:
@@ -116,10 +116,10 @@ async def _delete_original(
 
 
 async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn) -> Migrated:
-    await _team(services, body.team)  # an unknown team is a 404 before any check (A4)
+    await get_team(services, body.team)  # an unknown team is a 404 before any check (A4)
 
     # 1. The values and the destination.
-    schema = await _standard(services)
+    schema = await get_standard(services)
     check_values(schema, body.values, v2=True)
     labels, annotations = build_labels(schema, body.values, body.policy)
     if not sends_to_v2(labels):
@@ -136,9 +136,9 @@ async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn)
         # 3. The original, fresh. Its own folder is checked before anything is said about it,
         # even that it was migrated (GR-2): Edit when it will be deleted, else View.
         original = await _original(services, uid)
-        source: str = original["folderUID"]
+        source: str = original.get("folderUID") or ""  # no folder grants nothing (as `edit_folder`)
         level = FolderPermission.EDIT if body.delete_original else FolderPermission.VIEW
-        if not await allowed(services, caller, source, level):
+        if not source or not await allowed(services, caller, source, level):
             raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
         if original.get("updated") != body.updated:
             raise ApiError(409, "changed", CHANGED)  # GR-6
@@ -154,7 +154,7 @@ async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn)
         title = await destination(services, caller, dest)
 
         # 6. Nothing is overwritten (GR-3).
-        cloned = {**build_cloned_rule(original, labels, annotations, dest), "uid": _new_uid()}
+        cloned = {**build_cloned_rule(original, labels, annotations, dest), "uid": new_uid()}
         await refuse_taken_title(services, dest, title, cloned["title"])
 
         # 7. The copy, shown at once (NF-2).

@@ -43,7 +43,7 @@ type Phase = Literal["no_data", "phase_0", "phase_1", "phase_2", "done"]
 
 
 class ErrorBody(BaseModel):
-    """The one error body of every route. `fields` names the invalid fields of a 422.
+    """The one error body of every route. `fields` names the invalid fields of a 400 or 422.
 
     Codes: `bad_request` (400: a body or value the route refuses), `unauthorized` (401),
     `forbidden` (403: another origin, or no permission), `not_found` (404),
@@ -403,7 +403,10 @@ class RuleForm(BaseModel):
     carried: list[str] = Field(description="The names of the fields that keep the rule's value.")
     updated: str = Field(description="The rule's `updated` in Grafana: sent back with the action.")
     alerts: list[AlertRef] = Field(description="The rule's alerts of the week.")
-    policy: str | None = Field(description="The rule's notification policy, if it has one.")
+    policy: str | None = Field(
+        description="A v2 rule's own policy; for a v1 rule the team's first, preselected for "
+        "Migrate."
+    )
 
 
 class MigrateIn(BaseModel):
@@ -448,7 +451,7 @@ class Created(BaseModel):
 class EditIn(BaseModel):
     team: str
     values: dict[str, str]
-    policy: str | None = None
+    policy: str | None = Field(default=None, description="v2 only; ignored for a v1 rule.")
     updated: str = Field(description="The `updated` of the form the values came from.")
 
 
@@ -456,6 +459,10 @@ class Saved(BaseModel):
     rule: RuleRow
     state: State
     previous: State
+    updated: str | None = Field(
+        description="The rule's `updated` in Grafana now: send it with the next save of the open "
+        "form. None when Grafana's answer did not say; load the form again."
+    )
 
 
 class Deleted(BaseModel):
@@ -463,5 +470,7 @@ class Deleted(BaseModel):
     folder: FolderRef
     alerts: int = Field(description="The rule's alerts of the latest week; they now say deleted.")
     reopened_original: RuleRef | None = Field(
-        description="The original that is migratable again, when a copy was deleted."
+        description="The original that is migratable again, when a copy was deleted. None for a "
+        "rule that is no live copy, and for a copy whose original is already deleted (it reopens "
+        "nothing)."
     )

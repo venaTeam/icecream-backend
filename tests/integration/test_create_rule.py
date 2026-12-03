@@ -2,7 +2,7 @@
 with Grafana and the compliance service faked over HTTP.
 
 The harness is test_migrate.py's: its fixtures, its folders and its clean-up, whose uids start with
-`icecream-it-mig-` and a random part of this run. The new rule's uid is its `COPY`. `rule_changes`
+`icecream-mig-` and a random part of this run. The new rule's uid is its `COPY`. `rule_changes`
 is append-only, so the test counts the audit rows of the new uid. Run with
 `pytest -m integration -rs tests/integration/test_create_rule.py`.
 """

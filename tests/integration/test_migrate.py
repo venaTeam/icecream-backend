@@ -1,7 +1,7 @@
 """Migrate a rule once (ICE-17 Task 4) on a real SQL Server (`icecream_it`, or `SQL_TEST_DATABASE`),
 with Grafana and the compliance service faked over HTTP. Each step that can fail is a test.
 
-Every row these tests write starts with `icecream-it-mig-` and a random part of this run: teams,
+Every row these tests write starts with `icecream-mig-` and a random part of this run: teams,
 a run with its publication and alerts, and registry rows, deleted by that prefix before and after
 each test. Run with `pytest -m integration -rs tests/integration/test_migrate.py`.
 """
@@ -54,7 +54,7 @@ from tests.test_standard_fields import REAL_SCHEMA
 pytestmark = pytest.mark.integration
 
 RUN = secrets.token_hex(3)
-PREFIX = f"icecream-it-mig-{RUN}-"
+PREFIX = f"icecream-mig-{RUN}-"
 SRC, DST = f"{PREFIX}src", f"{PREFIX}dst"
 FOLDER_TITLES = {SRC: "Checkout API", DST: "Checkout V2"}
 ORIGINAL, COPY = f"{PREFIX}lat", f"{PREFIX}lat-copy"
@@ -71,14 +71,14 @@ VALUES = {
     "severity": "critical",
 }
 NOT_CREATED = "The v2 rule could not be created. The original is still in Grafana."
-NEW_UID = migrate_action._new_uid
+NEW_UID = migrate_action.new_uid
 
 
 @pytest.fixture(autouse=True)
 def copy_uids(monkeypatch: pytest.MonkeyPatch) -> None:
     """The copies' uids, in the order they are chosen: COPY, then COPY2, COPY3, ..."""
     uids = iter([COPY, *(f"{COPY}{n}" for n in range(2, 10))])
-    monkeypatch.setattr(migrate_action, "_new_uid", lambda: next(uids))
+    monkeypatch.setattr(migrate_action, "new_uid", lambda: next(uids))
 
 
 @pytest.fixture
@@ -87,7 +87,7 @@ def sql_settings(settings: Settings) -> Settings:
 
 
 def clean(pool: WebDatabasePool) -> None:
-    like = {"p": f"icecream-it-mig-{RUN}%"}
+    like = {"p": f"icecream-mig-{RUN}%"}
     with pool.connect() as db, db.transaction():
         db.execute("DELETE FROM review_publications WHERE run_id LIKE :p", like)
         db.execute("DELETE FROM runs WHERE run_id LIKE :p", like)  # and its alerts
@@ -136,7 +136,7 @@ def client(sign_in: Callable[[str], TestClient]) -> TestClient:
 def team_id(pool: WebDatabasePool) -> str:
     record = TeamStore(pool, GRAFANA).create(
         TeamIn(
-            name=f"Icecream It Mig {RUN}",
+            name=f"Icecream Mig {RUN}",
             v1_operators=[],
             v2_operators=[POLICY],
             folders=[f"{GRAFANA}/dashboards/f/{SRC}/x"],
@@ -360,7 +360,7 @@ def test_migrate_and_delete_records_the_source_folder(
         ({"policy": "  "}, (400, "policy")),
         ({"policy": "ops"}, (400, "policy")),
         ({"folder_url": "https://evil.test/dashboards/f/x/y"}, (400, "folder_url")),
-        ({"team": "icecream-it-mig-nobody"}, (404, "not_found")),
+        ({"team": "icecream-mig-nobody"}, (404, "not_found")),
     ],
 )
 def test_wrong_value_refused(
@@ -512,6 +512,21 @@ def test_no_source_view_says_nothing_of_the_rule(
 
     assert error(response) == (403, "folder_access", "This rule requires Grafana folder access.")
     assert len(grafana.posted) == 1
+
+
+def test_a_rule_with_no_folder_grants_nothing(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
+) -> None:
+    """An answer without `folderUID` is 403 as for an edit, not a 500."""
+    grafana.original.respond(json={k: v for k, v in original_rule().items() if k != "folderUID"})
+
+    assert error(migrate(client, team_id)) == (
+        403,
+        "folder_access",
+        "This rule requires Grafana folder access.",
+    )
+    assert grafana.writes() == []
+    assert records(pool) == []
 
 
 # What fails after the checks.

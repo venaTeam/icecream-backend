@@ -2,7 +2,7 @@
 `SQL_TEST_DATABASE`), with Grafana and the compliance service faked over HTTP.
 
 The harness is test_migrate.py's: its fixtures, its rules and its clean-up, whose uids start with
-`icecream-it-mig-` and a random part of this run. `rule_changes` is append-only, so a test counts
+`icecream-mig-` and a random part of this run. `rule_changes` is append-only, so a test counts
 the audit rows it adds instead of deleting them. Run with
 `pytest -m integration -rs tests/integration/test_migrate_and_delete.py`.
 """

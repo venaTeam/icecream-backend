@@ -7,10 +7,8 @@ names the team first: an unknown team is a 404 before any check or read (A4).
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from starlette.concurrency import run_in_threadpool
@@ -27,15 +25,14 @@ from icecream.errors import ADMIN_ERROR, COMPLIANCE_FAILED, ApiError
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.client import GRAFANA_UNREACHABLE, GrafanaClient
 from icecream.grafana.errors import GrafanaAdminAuthError, RuleNotFoundError, failure
-from icecream.grafana.rule_cache import LiveRule, Snapshot
-from icecream.registry.live import live_migrations
+from icecream.grafana.rule_cache import LiveRule
 from icecream.registry.store import MigrationRow
-from icecream.rules import RULE_DELETED, TeamRules, team_uids
+from icecream.rules import RULE_DELETED, load_team_rules
 from icecream.standard import StandardSchema, resolve_field_value, v2_operator
 from icecream.states import STATE_ORDER
 from icecream.teams import TEAM_NOT_FOUND, TeamRecord
 from icecream.urls import folder_url, parse_folder_uid, parse_folder_url, parse_rule_uid
-from icecream.weekly import RuleGroup, Week
+from icecream.weekly import RuleGroup
 
 if TYPE_CHECKING:
     from icecream.deps import Caller, Services
@@ -54,7 +51,7 @@ FOLDER_NOT_FOUND = "Folder not found."
 FOLDER_ORDER = ("ready_to_migrate", "review_first", "fix_noise_first", "delete_first", "migrated")
 
 
-def _unavailable(exc: Exception) -> ApiError:
+def unavailable(exc: Exception) -> ApiError:
     """A Grafana read failed for a reason other than a missing rule: never its text (NF-5)."""
     if isinstance(exc, GrafanaAdminAuthError):
         return ApiError(502, ADMIN_ERROR, str(exc))
@@ -85,13 +82,13 @@ async def live_copy(services: Services, uid: str) -> MigrationRow | None:
         reverse=True,
     )
     for row in newest_first:
-        if row.created_uid is None:
+        if not row.created_uid:
             continue  # a row of the old tool whose copy is not known
         try:
             if await copy_exists(services.admin, row.created_uid):
                 return row
         except Exception as exc:
-            raise _unavailable(exc) from exc
+            raise unavailable(exc) from exc
     return None
 
 
@@ -109,7 +106,7 @@ async def _may_view(access: FolderAccess, folder_uid: str) -> bool:
     try:
         return await access.check_view(folder_uid)
     except Exception as exc:
-        raise _unavailable(exc) from exc
+        raise unavailable(exc) from exc
 
 
 async def _live_rule(services: Services, uid: str, *, fresh: bool) -> LiveRule:
@@ -122,42 +119,15 @@ async def _live_rule(services: Services, uid: str, *, fresh: bool) -> LiveRule:
     except RuleNotFoundError:
         raise ApiError(404, "rule_deleted", RULE_DELETED) from None
     except Exception as exc:
-        raise _unavailable(exc) from exc
+        raise unavailable(exc) from exc
     return services.rule_cache.put(raw)
 
 
-async def _team(services: Services, team_id: str) -> TeamRecord:
+async def get_team(services: Services, team_id: str) -> TeamRecord:
     record = await run_in_threadpool(services.teams.get, team_id)
     if record is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
     return record
-
-
-async def _team_rules(
-    services: Services, team: TeamRecord, snapshot: Snapshot, extra: Iterable[str]
-) -> tuple[TeamRules, list[RuleGroup], Week | None]:
-    """The team's rules and those of `extra` (a rule or a folder that isn't the team's: A12),
-    each with the team's state today, and the latest week's groups and that week.
-
-    shortcut: this is `load_team_rules` for the latest week with more uids, written beside it
-    because the weekly lane owns that function; fold it in when that has merged."""
-    (latest, _chosen, week), made_here = await asyncio.gather(
-        run_in_threadpool(services.weekly.latest_and_chosen_groups, team.team_id, None),
-        run_in_threadpool(services.registry.created_by_team, team.team_id),
-    )
-    made = frozenset(made_here)
-    uids = list(dict.fromkeys([*team_uids(team, snapshot, latest, made), *extra]))
-    rows = await run_in_threadpool(services.registry.migrations_for, uids)
-    rules = TeamRules.build(
-        team,
-        snapshot,
-        live_migrations(rows, snapshot.rules.keys()),
-        latest,
-        made,
-        grafana_url=services.settings.grafana_url,
-        uids=uids,
-    )
-    return rules, latest, week
 
 
 def _by_title(row: RuleRow) -> tuple[str, str, str]:
@@ -194,7 +164,7 @@ async def folder_rules(
 ) -> FolderRules:
     """MG-9: the folder's rules in two lanes, with the team's states. The folder may be any
     folder, not only the team's."""
-    team = await _team(services, team_id)
+    team = await get_team(services, team_id)
     # The View check first: for a caller who may not, an unknown folder and a hidden one answer
     # alike (no hint which UIDs exist).
     access = FolderAccess(services.admin, caller, services.view_cache)
@@ -208,11 +178,11 @@ async def folder_rules(
         try:
             title = await services.admin.get_folder(folder_uid)
         except Exception as exc:
-            raise _unavailable(exc) from exc
+            raise unavailable(exc) from exc
         if title is None:
             raise ApiError(404, "not_found", FOLDER_NOT_FOUND)
 
-    rules, latest, _week = await _team_rules(services, team, snapshot, in_folder)
+    rules, snapshot, latest, _week = await load_team_rules(services, team, None, extra=in_folder)
     may_view = await access.can_view_all(
         {folder_uid}.union(*(rules.folders_of(uid) for uid in in_folder))
     )
@@ -245,7 +215,7 @@ async def folder_rules(
     )
 
 
-async def _standard(services: Services) -> StandardSchema:
+async def get_standard(services: Services) -> StandardSchema:
     """The standard, the cached one when the compliance service is down."""
     try:
         return await services.standard_schema.get()
@@ -273,15 +243,14 @@ def _values(rule: LiveRule, schema: StandardSchema) -> dict[str, str | None]:
 async def rule_form(services: Services, caller: Caller, team_id: str, uid: str) -> RuleForm:
     """What the form of one rule starts from: its live values (read fresh, so `updated` is
     Grafana's now), the week's alerts of the rule (MG-4) and the policy to start with (MG-5)."""
-    team = await _team(services, team_id)
+    team = await get_team(services, team_id)
     rule = await _live_rule(services, uid, fresh=True)
     access = FolderAccess(services.admin, caller, services.view_cache)
     if not await _may_view(access, rule.folder_uid):
         raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
 
-    schema = await _standard(services)
-    snapshot = await services.rule_cache.snapshot()
-    rules, groups, week = await _team_rules(services, team, snapshot, [uid])
+    schema = await get_standard(services)
+    rules, _snapshot, groups, week = await load_team_rules(services, team, None, extra=[uid])
     may_view = await access.can_view_all({rule.folder_uid, *rules.folders_of(uid)})
     alerts = (
         []
