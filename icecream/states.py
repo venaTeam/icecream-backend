@@ -26,6 +26,9 @@ class Bit(IntFlag):
     STUCK = 8
     FLAPPING = 16
     HIDDEN_IN_PANEL = 32
+    # Icecream's own, never in an alert's mask: the rule's query can never fire
+    # (`cant_fire.py`), from the rule itself. Far from admin's bits, which may grow.
+    CANT_FIRE = 1 << 16
 
 
 PROBLEM_OF: dict[Bit, Problem] = {
@@ -35,9 +38,11 @@ PROBLEM_OF: dict[Bit, Problem] = {
     Bit.STUCK: "stuck",
     Bit.FLAPPING: "flapping",
     Bit.HIDDEN_IN_PANEL: "hidden_in_panel",
+    Bit.CANT_FIRE: "cant_fire",
 }
 # The order the problems are listed in (the mock's `PROBLEM_FILTERS`); it also breaks count ties.
 PROBLEM_ORDER: tuple[Bit, ...] = (
+    Bit.CANT_FIRE,
     Bit.HEARTBEAT,
     Bit.HIDDEN_IN_PANEL,
     Bit.STUCK,
@@ -53,6 +58,7 @@ PROBLEM_TAG: dict[Bit, str] = {
     Bit.STUCK: "Stuck",
     Bit.FLAPPING: "Flapping",
     Bit.HIDDEN_IN_PANEL: "Hidden in panel",
+    Bit.CANT_FIRE: "Can't fire",
 }
 
 LANES: tuple[State, ...] = ("delete_first", "fix_noise_first", "review_first", "ready_to_migrate")
@@ -73,7 +79,7 @@ V2_STATE_OF: dict[Category, State] = {
 }
 
 # The bits each lane looks at; `lane_sql.py` builds the SQL from these same masks.
-DELETE_MASK = Bit.HEARTBEAT | Bit.HIDDEN_IN_PANEL
+DELETE_MASK = Bit.CANT_FIRE | Bit.HEARTBEAT | Bit.HIDDEN_IN_PANEL
 NOISE_MASK = Bit.STUCK | Bit.FLAPPING
 REVIEW_MASK = Bit.GENERIC_MESSAGE | Bit.CRITICAL_NO_RUNBOOK
 # Stuck and Flapping are patterns of the week, not a defect of the alert, so To fix ignores them.
@@ -94,6 +100,13 @@ class RuleFacts:
     deleted: bool
     ready: bool = False
     fixed_mask: int = 0
+    # The rule's query can never fire (`cant_fire.py`): the Delete lane, whatever its alerts.
+    cant_fire: bool = False
+
+    @property
+    def bits(self) -> int:
+        """The rule's own problems, which no alert carries."""
+        return Bit.CANT_FIRE if self.cant_fire else 0
 
 
 @dataclass(frozen=True)
@@ -163,13 +176,17 @@ def rule_state(rule: RuleFacts, alerts: Iterable[AlertFacts]) -> State:
         if rule.deleted:
             return "deleted"
         # A v1 rule with no alerts this week is quiet, so nothing stops its migration (OQ-4).
-        return _most_urgent((alert_lane(a, rule) for a in alerts), "ready_to_migrate")
+        lanes = [alert_lane(a, rule) for a in alerts]
+        if rule.bits:
+            lanes.append(review_lane(rule.bits))
+        return _most_urgent(lanes, "ready_to_migrate")
     if rule.deleted:
         return "deleted"
     # A fixed problem is in no count, lane or filter (WK-8), so the open bits decide.
-    return _most_urgent(
-        (V2_STATE_OF[v2_category(a.mask & ~rule.fixed_mask, a.checked)] for a in alerts), "v2"
-    )
+    states = [V2_STATE_OF[v2_category(a.mask & ~rule.fixed_mask, a.checked)] for a in alerts]
+    if rule.bits:
+        states.append(V2_STATE_OF[v2_category(rule.bits, False)])
+    return _most_urgent(states, "v2")
 
 
 def to_fix(alert: AlertFacts, rule: RuleFacts | None) -> bool:

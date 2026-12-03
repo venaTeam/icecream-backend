@@ -184,6 +184,7 @@ class TeamRules:
                 migrated=registry is not None,
                 # With the list stale, a missing rule may just be newer than it (LM-3).
                 deleted=rule is None and not snapshot.stale,
+                cant_fire=bool(rule and rule.cant_fire),
             )
             folder_uid = (
                 rule.folder_uid if rule else _original_folder(registry) if registry else None
@@ -284,7 +285,7 @@ class TeamRules:
         view = self._views[uid]
         facts = view.facts
         mine = [g for g in groups if g.rule_uid == uid]
-        open_bits = 0
+        open_bits = facts.bits
         for g in mine:
             open_bits |= g.mask & ~facts.fixed_mask
         lanes = [

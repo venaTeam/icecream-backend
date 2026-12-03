@@ -53,6 +53,7 @@ def test_bits_match_admin_migration_024() -> None:
         "STUCK": 8,
         "FLAPPING": 16,
         "HIDDEN_IN_PANEL": 32,
+        "CANT_FIRE": 1 << 16,  # Icecream's own, from the rule's query: never an alert's bit
     }
 
 
@@ -79,6 +80,7 @@ HAND_LANES = [
     (0, "ready_to_migrate"),
     (Bit.HEARTBEAT, "delete_first"),
     (Bit.HIDDEN_IN_PANEL, "delete_first"),
+    (Bit.CANT_FIRE, "delete_first"),
     (Bit.STUCK, "fix_noise_first"),
     (Bit.FLAPPING, "fix_noise_first"),
     (Bit.GENERIC_MESSAGE, "review_first"),
@@ -155,6 +157,22 @@ def test_rule_takes_most_urgent() -> None:
 
 def test_quiet_v1_rule_is_ready() -> None:
     assert rule_state(QUIET_V1, []) == "ready_to_migrate"
+
+
+def test_a_rule_that_cant_fire_is_in_the_delete_lane() -> None:
+    """A rule-level problem: the Delete lane (v1) or V2 delete, with or without alerts."""
+    dead_v1 = RuleFacts("v1", migrated=False, deleted=False, cant_fire=True)
+    dead_v2 = RuleFacts("v2", migrated=False, deleted=False, cant_fire=True)
+    assert rule_state(dead_v1, []) == "delete_first"
+    assert rule_state(dead_v1, [v1(Bit.FLAPPING)]) == "delete_first"
+    assert rule_state(dead_v2, []) == "v2_delete"
+    assert rule_state(dead_v2, [v2(Bit.GENERIC_MESSAGE)]) == "v2_delete"
+    # Migrated and deleted still come first.
+    assert rule_state(RuleFacts("v1", migrated=True, deleted=False, cant_fire=True), []) == (
+        "migrated"
+    )
+    assert todo(dead_v1.bits, "delete_first", verified=False) == "delete_rule"
+    assert PROBLEM_ORDER[0] == Bit.CANT_FIRE
 
 
 def test_deleted_original_with_copy_is_migrated() -> None:

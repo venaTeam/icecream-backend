@@ -305,3 +305,29 @@ def test_labels_and_annotations_stay_out_of_repr(cache: RuleCache, rules: respx.
     assert "CPU is high" not in text
     assert "Appchi - ops" not in text
     assert "r1" in text
+
+
+def test_a_rule_whose_query_can_never_fire_is_marked(cache: RuleCache, rules: respx.Route) -> None:
+    dead = {
+        **grafana_rule("r3", "Dead"),
+        "data": [
+            {
+                "refId": "A",
+                "datasourceUid": "__expr__",
+                "model": {"type": "math", "expression": "1 > 2"},
+            }
+        ],
+    }
+    real = {
+        **grafana_rule("r4", "Real"),
+        "data": [{"refId": "A", "datasourceUid": "prom", "model": {"expr": "up == 0"}}],
+    }
+
+    async def scenario() -> None:
+        await cache.snapshot()
+        cache.put(dead)
+        cache.put(real)
+        snap = await cache.snapshot()
+        assert (snap.rules["r3"].cant_fire, snap.rules["r4"].cant_fire) == (True, False)
+
+    asyncio.run(scenario())

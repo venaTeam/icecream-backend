@@ -1,0 +1,109 @@
+"""query_can_never_fire: True only when the condition reads no data at all."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from icecream.actions.payloads import build_skeleton_rule
+from icecream.cant_fire import query_can_never_fire
+
+
+def prom(ref: str, expr: Any) -> dict[str, Any]:
+    return {"refId": ref, "datasourceUid": "prom", "model": {"refId": ref, "expr": expr}}
+
+
+def expr(ref: str, **model: Any) -> dict[str, Any]:
+    return {"refId": ref, "datasourceUid": "__expr__", "model": {"refId": ref, **model}}
+
+
+def rule(*data: dict[str, Any], condition: str = "C") -> dict[str, Any]:
+    return {"condition": condition, "data": list(data)}
+
+
+def reduce_threshold(query: dict[str, Any]) -> dict[str, Any]:
+    """The usual shape: A is the query, B reduces it, C compares."""
+    return rule(
+        query,
+        expr("B", type="reduce", expression="A", reducer="last"),
+        expr("C", type="threshold", expression="B", conditions=[]),
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["vector(0)", "vector(1) == 2", " vector( 1 ) > bool 2 ", "scalar(vector(3)) * 1e3 + .5"],
+)
+def test_a_constant_promql_query_can_never_fire(text: str) -> None:
+    assert query_can_never_fire(reduce_threshold(prom("A", text)))
+
+
+def test_math_over_constant_queries_can_never_fire() -> None:
+    assert query_can_never_fire(
+        rule(
+            prom("A", "vector(0)"),
+            prom("B", "vector(1)"),
+            expr("C", type="math", expression="$A + ${B} > 5"),
+        )
+    )
+
+
+def test_math_with_no_data_source_query_can_never_fire() -> None:
+    """New v2 rule's placeholder (Yarin accepted it shows Can't fire until its query is written)."""
+    assert query_can_never_fire(build_skeleton_rule("f", "t", {}, {}))
+
+
+def test_classic_conditions_over_a_constant_can_never_fire() -> None:
+    classic = expr("C", type="classic_conditions", conditions=[{"query": {"params": ["A"]}}])
+    assert query_can_never_fire(rule(prom("A", "vector(0)"), classic))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "up == 0",
+        "some_metric",
+        'rate(http_requests_total{job="api"}[5m]) > 1',
+        "sum by (job) (kafka_consumergroup_lag)",
+        "absent(up)",
+        "vector(time()) > 0",
+        "vector(0) or up",
+        'count_over_time({app="kafka"}[5m])',
+        "Inf",
+        "",
+    ],
+)
+def test_a_query_on_data_is_never_flagged(text: str) -> None:
+    """A quiet query on a real series, or anything not understood, is False."""
+    assert not query_can_never_fire(reduce_threshold(prom("A", text)))
+
+
+def test_math_that_reads_a_real_query_is_never_flagged() -> None:
+    assert not query_can_never_fire(
+        rule(prom("A", "vector(0)"), prom("B", "up"), expr("C", type="math", expression="$A + $B"))
+    )
+
+
+def test_only_the_queries_the_condition_reads_count() -> None:
+    assert query_can_never_fire(
+        rule(prom("A", "up"), prom("B", "vector(0)"), expr("C", type="math", expression="$B > 1"))
+    )
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {},
+        {"condition": "C", "data": "nope"},
+        {"condition": "", "data": []},
+        rule(prom("A", "vector(0)"), condition="Z"),  # the condition names no query
+        rule(prom("A", "vector(0)"), {"refId": "C", "datasourceUid": "__expr__"}),  # no model
+        rule(prom("A", "vector(0)"), expr("C", type="sql", expression="SELECT 1")),
+        rule(prom("A", None), expr("C", type="threshold", expression="A")),
+        rule(expr("C", type="classic_conditions", conditions=[{"query": {}}])),
+        rule(expr("C", type="reduce", expression="")),
+    ],
+)
+def test_an_unparsable_rule_is_never_flagged(broken: dict[str, Any]) -> None:
+    assert not query_can_never_fire(broken)

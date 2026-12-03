@@ -28,6 +28,7 @@ type State = Literal[
     "deleted",
 ]
 type Problem = Literal[
+    "cant_fire",
     "heartbeat",
     "generic_message",
     "critical_no_runbook",

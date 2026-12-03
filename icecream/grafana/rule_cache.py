@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from icecream.cant_fire import query_can_never_fire
 from icecream.errors import ApiError
 from icecream.grafana.client import GRAFANA_UNREACHABLE, GrafanaClient
 from icecream.grafana.errors import failure
@@ -34,6 +35,7 @@ class LiveRule:
     annotations: Mapping[str, str] = field(repr=False)
     updated: str
     schema: Literal["v1", "v2"]
+    cant_fire: bool = False  # its query can never fire (`cant_fire.py`)
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,7 @@ def _live_rule(rule: Mapping[str, Any]) -> LiveRule:
         annotations=dict(rule.get("annotations") or {}),
         updated=rule.get("updated") or "",
         schema="v2" if sends_to_v2(labels) else "v1",
+        cant_fire=query_can_never_fire(rule),
     )
 
 
