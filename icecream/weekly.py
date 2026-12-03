@@ -213,6 +213,82 @@ TO_FIX_COUNT_SQL = f"""SELECT ISNULL(SUM({TO_FIX_SQL}), 0) AS to_fix FROM icecre
 {FACTS_JOIN}
 WHERE a.run_id = :run_id"""
 
+# The reads of the screens, as constants so tests/integration/test_query_plans.py can run each one
+# under SET SHOWPLAN_XML. Every one of them reads one run (`run_id`), or, for History, the runs
+# of one team through the views.
+WEEKS_SQL = """SELECT run_id, window_start, window_end FROM icecream_weeks
+WHERE team_id = :team_id ORDER BY window_end DESC, window_start DESC"""
+
+# The week of a key, or the latest for a NULL key.
+FIND_WEEK_SQL = """SELECT TOP 1 run_id, window_start, window_end FROM icecream_weeks
+WHERE team_id = :team_id
+  AND (:key IS NULL OR CAST(window_end AS date) = CAST(:key AS date))
+ORDER BY window_end DESC, window_start DESC"""
+
+# HI-1: the team's weeks with their phase, then the v1 numbers, the v2 groups and the migrations.
+HISTORY_WEEKS_SQL = """SELECT w.run_id, w.window_start, w.window_end, r.phase_derived AS phase
+FROM icecream_weeks AS w JOIN portal_reviews AS r
+  ON r.team_id = w.team_id AND r.run_id = w.run_id
+WHERE w.team_id = :team_id ORDER BY w.window_end DESC, w.window_start DESC"""
+
+HISTORY_V1_SQL = """SELECT run_id, COUNT(*) AS alerts, COUNT(cycles) AS counted,
+          SUM(CAST(cycles AS BIGINT)) AS cycles,
+          COUNT(DISTINCT rule_uid) AS rules
+FROM icecream_alerts WHERE team_id = :team_id AND alert_schema = N'v1'
+GROUP BY run_id"""
+
+HISTORY_V2_SQL = """SELECT run_id, problem_mask, checked, COUNT(*) AS alerts FROM icecream_alerts
+WHERE team_id = :team_id AND alert_schema = N'v2'
+GROUP BY run_id, problem_mask, checked"""
+
+# A migration counts in the UTC week holding its `migrated_at`. A row of the old tool has no team:
+# it is the team's when its original fired for it, or (a clone-and-delete row keeps the original's
+# folder) sits in its folder.
+HISTORY_MIGRATED_SQL = """SELECT w.run_id, COUNT(*) AS migrated
+FROM icecream_weeks AS w JOIN rule_migrations AS m
+  ON m.migrated_at >= w.window_start AND m.migrated_at < w.window_end
+WHERE w.team_id = :team_id AND m.original_uid IS NOT NULL
+  AND m.created_via IN (N'clone', N'clone-and-delete')
+  AND (m.team_id = :team_id OR (m.team_id IS NULL AND (
+       EXISTS (SELECT 1 FROM icecream_alerts AS a
+               WHERE a.team_id = :team_id AND a.rule_uid = m.original_uid)
+       OR (m.created_via = N'clone-and-delete' AND m.folder_uid IN
+           (SELECT folder_uid FROM team_folders WHERE team_id = :team_id)))))
+GROUP BY w.run_id"""
+
+# One read, grouped in SQL (NF-3): never a row for each alert.
+RULE_GROUPS_SQL = """SELECT rule_uid, alert_schema, problem_mask, checked,
+       COUNT(*) AS alerts,
+       CASE WHEN COUNT(cycles) = COUNT(*) THEN SUM(CAST(cycles AS BIGINT)) END AS cycles,
+       SUM(CAST(events AS BIGINT)) AS events
+FROM icecream_alerts
+WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
+GROUP BY rule_uid, alert_schema, problem_mask, checked"""
+
+RULE_UIDS_SQL = """SELECT DISTINCT rule_uid FROM icecream_alerts
+WHERE run_id = :run_id AND rule_uid IS NOT NULL"""
+
+APPLICATIONS_SQL = """SELECT DISTINCT application FROM icecream_alerts WHERE run_id = :run_id
+ORDER BY application"""
+
+PHASE_SQL = """SELECT phase_derived AS phase FROM portal_reviews
+WHERE team_id = :team_id AND run_id = :run_id"""
+
+# OV-5: the loudest alert among those with no rule and those of the rules in `:visible`.
+LOUDEST_SQL = """SELECT TOP 1 alert_id, application, component, events FROM icecream_alerts
+WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
+  AND (rule_uid IS NULL OR rule_uid IN
+       (SELECT uid COLLATE Latin1_General_100_BIN2
+        FROM OPENJSON(:visible) WITH (uid NVARCHAR(256) '$')))
+ORDER BY events DESC, first_seen, alert_id"""
+
+# RP-2: the alerts of one rule in one week, most events first.
+RULE_ALERTS_SQL = """SELECT window_start, window_end, run_id, alert_id, alert_schema, application,
+       key_field, component, node_name, message, severity, rule_uid, rule_url,
+       problem_mask, checked, cycles, events, active_seconds, first_seen, last_seen
+FROM icecream_alerts WHERE run_id = :run_id AND rule_uid = :rule_uid
+ORDER BY events DESC, first_seen, alert_id"""
+
 # An alert id is the hex of a SHA-256: 64 lowercase characters, or it is no alert's.
 ALERT_ID = re.compile(r"[0-9a-f]{64}")
 
@@ -265,20 +341,13 @@ class WeeklyReader:
     def weeks(self, team_id: str) -> list[Week]:
         """The team's published weeks, newest first."""
         with self._db() as db:
-            rows = db.query(
-                """SELECT run_id, window_start, window_end FROM icecream_weeks
-                   WHERE team_id = :team_id ORDER BY window_end DESC, window_start DESC""",
-                {"team_id": team_id},
-            )
+            rows = db.query(WEEKS_SQL, {"team_id": team_id})
         return [_week(row) for row in rows]
 
     def _find(self, team_id: str, key: date | None) -> Week | None:
         with self._db() as db:
             row = db.query_one(
-                """SELECT TOP 1 run_id, window_start, window_end FROM icecream_weeks
-                   WHERE team_id = :team_id
-                     AND (:key IS NULL OR CAST(window_end AS date) = CAST(:key AS date))
-                   ORDER BY window_end DESC, window_start DESC""",
+                FIND_WEEK_SQL,
                 {"team_id": team_id, "key": None if key is None else key.isoformat()},
             )
         return None if row is None else replace(_week(row), latest=key is None)
@@ -300,49 +369,12 @@ class WeeklyReader:
         the registry. The numbers are the week's own, so a later edit or migration never moves
         them (HI-2)."""
         with self._db() as db:
-            weeks = db.query(
-                """SELECT w.run_id, w.window_start, w.window_end, r.phase_derived AS phase
-                   FROM icecream_weeks AS w JOIN portal_reviews AS r
-                     ON r.team_id = w.team_id AND r.run_id = w.run_id
-                   WHERE w.team_id = :team_id ORDER BY w.window_end DESC, w.window_start DESC""",
-                {"team_id": team_id},
-            )
-            v1 = {
-                row["run_id"]: row
-                for row in db.query(
-                    """SELECT run_id, COUNT(*) AS alerts, COUNT(cycles) AS counted,
-                              SUM(CAST(cycles AS BIGINT)) AS cycles,
-                              COUNT(DISTINCT rule_uid) AS rules
-                       FROM icecream_alerts WHERE team_id = :team_id AND alert_schema = N'v1'
-                       GROUP BY run_id""",
-                    {"team_id": team_id},
-                )
-            }
-            v2 = db.query(
-                """SELECT run_id, problem_mask, checked, COUNT(*) AS alerts FROM icecream_alerts
-                   WHERE team_id = :team_id AND alert_schema = N'v2'
-                   GROUP BY run_id, problem_mask, checked""",
-                {"team_id": team_id},
-            )
+            weeks = db.query(HISTORY_WEEKS_SQL, {"team_id": team_id})
+            v1 = {row["run_id"]: row for row in db.query(HISTORY_V1_SQL, {"team_id": team_id})}
+            v2 = db.query(HISTORY_V2_SQL, {"team_id": team_id})
             migrated = {
                 row["run_id"]: row["migrated"]
-                for row in db.query(
-                    # A migration counts in the UTC week holding its `migrated_at`. A row of the
-                    # old tool has no team: it is the team's when its original fired for it, or
-                    # (a clone-and-delete row keeps the original's folder) sits in its folder.
-                    """SELECT w.run_id, COUNT(*) AS migrated
-                       FROM icecream_weeks AS w JOIN rule_migrations AS m
-                         ON m.migrated_at >= w.window_start AND m.migrated_at < w.window_end
-                       WHERE w.team_id = :team_id AND m.original_uid IS NOT NULL
-                         AND m.created_via IN (N'clone', N'clone-and-delete')
-                         AND (m.team_id = :team_id OR (m.team_id IS NULL AND (
-                              EXISTS (SELECT 1 FROM icecream_alerts AS a
-                                      WHERE a.team_id = :team_id AND a.rule_uid = m.original_uid)
-                              OR (m.created_via = N'clone-and-delete' AND m.folder_uid IN
-                                  (SELECT folder_uid FROM team_folders WHERE team_id = :team_id)))))
-                       GROUP BY w.run_id""",
-                    {"team_id": team_id},
-                )
+                for row in db.query(HISTORY_MIGRATED_SQL, {"team_id": team_id})
             }
         v2_alerts: Counter[str] = Counter()
         v2_meeting: Counter[str] = Counter()
@@ -377,17 +409,7 @@ class WeeklyReader:
     def rule_groups(self, run_id: str, app: str | None = None) -> list[RuleGroup]:
         """One read, grouped in SQL (NF-3): never a row for each alert."""
         with self._db() as db:
-            rows = db.query(
-                """SELECT rule_uid, alert_schema, problem_mask, checked,
-                          COUNT(*) AS alerts,
-                          CASE WHEN COUNT(cycles) = COUNT(*) THEN SUM(CAST(cycles AS BIGINT)) END
-                              AS cycles,
-                          SUM(CAST(events AS BIGINT)) AS events
-                   FROM icecream_alerts
-                   WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
-                   GROUP BY rule_uid, alert_schema, problem_mask, checked""",
-                {"run_id": run_id, "app": app},
-            )
+            rows = db.query(RULE_GROUPS_SQL, {"run_id": run_id, "app": app})
         return [
             RuleGroup(
                 row["rule_uid"],
@@ -423,31 +445,19 @@ class WeeklyReader:
     def rule_uids(self, run_id: str) -> list[str]:
         """The distinct rules the week's alerts name, whatever the application."""
         with self._db() as db:
-            rows = db.query(
-                "SELECT DISTINCT rule_uid FROM icecream_alerts"
-                " WHERE run_id = :run_id AND rule_uid IS NOT NULL",
-                {"run_id": run_id},
-            )
+            rows = db.query(RULE_UIDS_SQL, {"run_id": run_id})
         return [row["rule_uid"] for row in rows]
 
     def applications(self, run_id: str) -> list[str]:
         """The week's distinct applications, sorted: the filter's choices."""
         with self._db() as db:
-            rows = db.query(
-                "SELECT DISTINCT application FROM icecream_alerts WHERE run_id = :run_id"
-                " ORDER BY application",
-                {"run_id": run_id},
-            )
+            rows = db.query(APPLICATIONS_SQL, {"run_id": run_id})
         return [row["application"] for row in rows]
 
     def phase(self, team_id: str, run_id: str) -> Phase:
         """The review phase of the week (admin's `phase_derived`); `no_data` when it has none."""
         with self._db() as db:
-            row = db.query_one(
-                "SELECT phase_derived AS phase FROM portal_reviews"
-                " WHERE team_id = :team_id AND run_id = :run_id",
-                {"team_id": team_id, "run_id": run_id},
-            )
+            row = db.query_one(PHASE_SQL, {"team_id": team_id, "run_id": run_id})
         return "no_data" if row is None else row["phase"]
 
     def loudest(self, run_id: str, app: str | None, visible: Collection[str]) -> Loudest | None:
@@ -456,12 +466,7 @@ class WeeklyReader:
         Ties go to the earliest seen, then the lowest id."""
         with self._db() as db:
             row = db.query_one(
-                """SELECT TOP 1 alert_id, application, component, events FROM icecream_alerts
-                   WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
-                     AND (rule_uid IS NULL OR rule_uid IN
-                          (SELECT uid COLLATE Latin1_General_100_BIN2
-                           FROM OPENJSON(:visible) WITH (uid NVARCHAR(256) '$')))
-                   ORDER BY events DESC, first_seen, alert_id""",
+                LOUDEST_SQL,
                 {"run_id": run_id, "app": app, "visible": json.dumps(list(visible))},
             )
         if row is None:
@@ -560,13 +565,5 @@ class WeeklyReader:
         # shortcut: every alert of the rule that week; cap or page when the weekly plan sets the
         # alert-list limit.
         with self._db() as db:
-            rows = db.query(
-                """SELECT window_start, window_end, run_id, alert_id, alert_schema, application,
-                          key_field, component, node_name, message, severity, rule_uid, rule_url,
-                          problem_mask, checked, cycles, events, active_seconds, first_seen,
-                          last_seen
-                   FROM icecream_alerts WHERE run_id = :run_id AND rule_uid = :rule_uid
-                   ORDER BY events DESC, first_seen, alert_id""",
-                {"run_id": run_id, "rule_uid": rule_uid},
-            )
+            rows = db.query(RULE_ALERTS_SQL, {"run_id": run_id, "rule_uid": rule_uid})
         return [_record(row) for row in rows]

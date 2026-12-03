@@ -1,0 +1,67 @@
+name: plan-check
+
+# NF-1 and NF-3 hold only while every read of the weekly screens seeks run_icecream_alerts on
+# run_id. This runs the plans of those reads (tests/integration/test_query_plans.py) on a SQL
+# Server 2022 that holds the schema of alerts-bi-admin, and fails on a scan.
+#
+# Waiting for approval (the plans index): it needs a secret, ADMIN_REPO_TOKEN, a token that can
+# read alerts-bi-admin, and `ref` below names the branch that has migrations 024 to 027 until
+# they are merged.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  plan-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SQL_HOST: localhost
+      SQL_PORT: "1433"
+      SQL_USER: sa
+      # A throwaway: the container below lives as long as this job. Not a password of any system.
+      SQL_PASSWORD: Icecream_ci_Plans_01!
+      SQL_DATABASE: alerts_bi_test
+      SQL_TEST_DATABASE: alerts_bi_test
+      ES_URL: http://localhost:9200
+      LLM_ENABLED: "false"
+      # An unreachable SQL Server fails the check instead of skipping it.
+      ICECREAM_STACK: "1"
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-CU14-ubuntu-22.04
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: ${{ env.SQL_PASSWORD }}
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P $MSSQL_SA_PASSWORD -Q 'SELECT 1' || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: venaTeam/alerts-bi-admin
+          ref: feat/icecream
+          path: alerts-bi-admin
+          token: ${{ secrets.ADMIN_REPO_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pipx install poetry==2.3.1
+      - name: Create the schema with the migrations of alerts-bi-admin
+        working-directory: alerts-bi-admin
+        run: |
+          poetry sync --no-root
+          poetry run python -m ensurepip --upgrade
+          poetry run python -m pip install --no-deps -e .
+          poetry run alerts-bi-admin db setup
+      - run: poetry install
+      - run: poetry run pytest -q -m plan_check -rs
