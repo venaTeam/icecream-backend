@@ -1,7 +1,7 @@
 """Migrate a v1 rule: its v2 copy, made once, every check before the first change (GR-1 to GR-6).
 
 The steps are the plan's (ICE-17 Tasks 4 and 5). The SQL application lock is held from the read
-of the original to the registry insert, so two people pressing together make one copy (GR-4). The
+of the original to the end of its delete, so two people pressing together make one copy (GR-4). The
 original is deleted only after the copy and its record exist (GR-1, ED-7). When a step fails after
 the copy exists, the answer says what was done (GR-5). Nothing here reads a check result, whatever
 the rule's state (MG-3). Logs name uids and outcomes, never a value (NF-5, NF-6).
@@ -236,7 +236,7 @@ async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn)
         if chosen is None:
             raise ApiError(400, "folder_url", PASTE_FOLDER, {"folder_url": PASTE_FOLDER})
 
-    # 2. The lock, to the registry insert.
+    # 2. The lock, to the end of step 9.
     async with migration_lock(services.pool, uid):
         # 3. The original, fresh. Its own folder is checked before anything is said about it,
         # even that it was migrated (GR-2): Edit when it will be deleted, else View.
@@ -289,12 +289,13 @@ async def migrate(services: Services, caller: Caller, uid: str, body: MigrateIn)
             )
         except Exception:
             await _undo(services, uid, copy)
-    log.info("[migrate] %s migrated to %s", uid, copy.uid)
+        log.info("[migrate] %s migrated to %s", uid, copy.uid)
 
-    # 9. The original, only after the copy and its record exist.
-    deleted = body.delete_original and await _delete_original(
-        services, caller, uid, body, original, row_id
-    )
+        # 9. The original, only after the copy and its record exist, and still under the lock:
+        # nobody else migrates it while it is being deleted.
+        deleted = body.delete_original and await _delete_original(
+            services, caller, uid, body, original, row_id
+        )
     return Migrated(
         copy=RuleRef(uid=copy.uid, title=copy.title),
         copy_url=rule_view_url(services.settings.grafana_url, copy.uid),

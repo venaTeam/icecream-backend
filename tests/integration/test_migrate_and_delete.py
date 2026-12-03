@@ -17,7 +17,8 @@ from typing import Any
 import httpx
 import pytest
 import respx
-from alerts_bi_shared.db.connection import WebDatabasePool
+from alerts_bi_shared.config.sql import load_sql_config
+from alerts_bi_shared.db.connection import WebDatabasePool, connect
 from fastapi.testclient import TestClient
 
 from icecream.errors import DatabaseUnavailableError, RegistryUnavailableError
@@ -75,6 +76,21 @@ def audited(pool: WebDatabasePool) -> Callable[[], list[dict[str, Any]]]:
 
 def calls(grafana: Grafana) -> list[str]:
     return [f"{call.request.method} {call.request.url.path}" for call in grafana.mock.calls]
+
+
+def lock_probe(pool: WebDatabasePool) -> int:
+    """sp_getapplock on the original's lock from another session without waiting: 0 when it was
+    free (and is then released with the session), -1 when someone holds it."""
+    with connect(load_sql_config(), pool.database, autocommit=True) as other:
+        row = other.query_one(
+            """SET NOCOUNT ON; DECLARE @r INT;
+               EXEC @r = sp_getapplock @Resource = :r, @LockMode = 'Exclusive',
+                                       @LockOwner = 'Session', @LockTimeout = 0;
+               SELECT @r AS r""",
+            {"r": f"icecream-migrate:{ORIGINAL}"},
+        )
+    assert row is not None
+    return int(row["r"])
 
 
 @contextmanager
@@ -160,6 +176,26 @@ def test_deleted_after_copy_and_record(
     assert error(resolve(client, ORIGINAL))[:2] == (404, "rule_deleted")
 
 
+def test_the_lock_is_held_while_the_original_is_deleted(
+    client: TestClient,
+    grafana: Grafana,
+    pool: WebDatabasePool,
+    team_id: str,
+) -> None:
+    during: list[int] = []
+
+    def deleting(request: httpx.Request) -> httpx.Response:
+        during.append(lock_probe(pool))
+        return httpx.Response(204)
+
+    grafana.delete(ORIGINAL).mock(side_effect=deleting)
+
+    assert migrate(client, team_id, **TO_DST).json()["original_deleted"] is True
+
+    assert during == [-1]  # held during the DELETE, so a second migration waits (GR-4)
+    assert lock_probe(pool) == 0  # and released after it
+
+
 def test_clone_without_delete_touches_nothing_else(
     client: TestClient,
     grafana: Grafana,
@@ -229,8 +265,10 @@ def test_delete_fails_warning(
     pool: WebDatabasePool,
     team_id: str,
     audited: Callable[[], list[dict[str, Any]]],
+    caplog: pytest.LogCaptureFixture,
     status: int,
 ) -> None:
+    caplog.set_level(logging.DEBUG)
     assert resolve(client, ORIGINAL).status_code == 200  # the rule list is cached
     grafana.delete(ORIGINAL).respond(status, json={"message": SECRET_LABEL})
 
@@ -240,6 +278,9 @@ def test_delete_fails_warning(
     assert response.json()["copy"] == {"uid": COPY, "title": "Checkout latency-v2"}
     assert (response.json()["original_deleted"], response.json()["warning"]) == (False, NOT_DELETED)
     assert SECRET_LABEL not in response.text
+    assert "was not deleted" in caplog.text  # the failure was logged, by status and path only
+    for secret in (SECRET_LABEL, ADMIN_TOKEN):
+        assert secret not in caplog.text
     # The copy and its record stay; the original is not marked or audited.
     [row] = records(pool)
     assert (row["created_uid"], row["created_via"], row["deleted_original"]) == (
@@ -252,6 +293,26 @@ def test_delete_fails_warning(
     assert error(migrate(client, team_id, **TO_DST))[1] == "already_migrated"
     grafana.original.respond(404)
     assert error(resolve(client, ORIGINAL))[1] == "already_migrated"
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout("slow"), httpx.ConnectError("down")])
+def test_delete_transport_failure_warning(
+    client: TestClient,
+    grafana: Grafana,
+    pool: WebDatabasePool,
+    team_id: str,
+    audited: Callable[[], list[dict[str, Any]]],
+    failure: httpx.TransportError,
+) -> None:
+    grafana.delete(ORIGINAL).mock(side_effect=failure)
+
+    response = migrate(client, team_id, **TO_DST)
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["original_deleted"], response.json()["warning"]) == (False, NOT_DELETED)
+    [row] = records(pool)
+    assert (row["created_uid"], row["deleted_original"]) == (COPY, False)
+    assert audited() == []
 
 
 def test_delete_not_found_counts_as_deleted(
@@ -348,7 +409,9 @@ def test_original_shows_migrated_and_keeps_rule(
 
     response = migrate(client, team_id, delete_original=True)
     assert response.json()["original_deleted"] is True
+    # Grafana now lists the copy and not the original, so a refresh of the list would agree.
     grafana.original.respond(404)
+    grafana.list.respond(json=grafana.posted)
     shown = client.get(page, params={"team": team_id})
 
     assert shown.status_code == 200, shown.text  # not 404 `rule_deleted`
