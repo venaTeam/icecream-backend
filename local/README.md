@@ -13,7 +13,7 @@ and a checkout of `migration-compliance` are all you need.
 The whole stack, with the mock's six teams, from the repository root:
 
 ```bash
-export ALERTS_BI_ADMIN_DIR=../alerts-bi-admin   # the checkout whose branch has migrations to 026
+export ALERTS_BI_ADMIN_DIR=../alerts-bi-admin   # on branch feat/icecream or later: it has the migrations and scripts/load_icecream_sample.py
 poetry run python local/stack.py up
 ```
 
@@ -29,7 +29,8 @@ poetry run python local/stack.py up
 4. `poetry run alerts-bi-admin db setup` in the admin checkout, on `icecream_local`;
 5. the Grafana seed below;
 6. admin's `scripts/load_icecream_sample.py`, which writes the six teams, their published weeks and
-   their migrated rules into `icecream_local`;
+   their migrated rules into `icecream_local`, with its alert links pointing at this stack's Grafana
+   (`--grafana-url http://127.0.0.1:3400`);
 7. writes `SQL_DATABASE=icecream_local`, the SQL connection settings and `SESSION_COOKIE_SECURE=auto`
    into `.env` (mode 600, your other lines kept). It also writes a `SESSION_SECRET` when `.env` has
    none, and keeps the one it has.

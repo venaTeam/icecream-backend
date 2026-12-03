@@ -166,6 +166,8 @@ def test_stack_up_runs_the_steps_in_order(calls: Calls, admin: Path, tmp_path: P
             "scripts/load_icecream_sample.py",
             "--sample",
             str(stack.SAMPLE),
+            "--grafana-url",
+            "http://127.0.0.1:3400",  # the local Grafana: where seed_grafana put the rules
         ],
     ]
     assert calls.sql == ["wait", "create"]
@@ -447,6 +449,20 @@ def test_the_admin_directory_can_be_named_in_env_file(
     env_path.write_text(f"ALERTS_BI_ADMIN_DIR={admin}\n")
 
     assert stack.admin_dir(env_path) == admin
+
+
+def test_an_admin_checkout_without_the_sample_loader_is_refused(
+    calls: Calls, admin: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # An admin checkout of main has the migrations but not the loader; fail before any step runs.
+    (admin / "scripts" / "load_icecream_sample.py").unlink()
+    env_path = tmp_path / ".env"
+    env_path.write_text(f"ALERTS_BI_ADMIN_DIR={admin}\n")
+
+    assert stack.main(["up"], None, env_path) == 1
+
+    assert "feat/icecream" in capsys.readouterr().err
+    assert calls.commands == []
 
 
 # -- grafana_ctl: the switches the old fake Grafana was for ---------------------------------

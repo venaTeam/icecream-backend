@@ -13,7 +13,8 @@ A SQL Server that is already running (the container alerts-bi-sqlserver, whichev
 compose project started it) is used as it is. down and reset stop SQL Server through admin's own
 compose project, so they leave a server of another project running.
 
-Needs ALERTS_BI_ADMIN_DIR, the alerts-bi-admin checkout (the environment, or a line in .env), and
+Needs ALERTS_BI_ADMIN_DIR, the alerts-bi-admin checkout of branch feat/icecream or later, which has
+the sample loader (the environment, or a line in .env), and
 POETRY when the poetry on PATH is older than 2 (admin's pyproject needs 2).
 
 Prints step names and counts only. What the steps print is held back, but for the lines of the two
@@ -43,6 +44,7 @@ from grafana_ctl import local_compose
 
 REPO = Path(__file__).resolve().parents[1]
 SAMPLE = REPO / "local" / "sample" / "mock_teams.json"
+LOADER = "scripts/load_icecream_sample.py"  # in the admin checkout, from its feat/icecream
 ENV_PATH = REPO / ".env"
 DATABASE = "icecream_local"
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -103,6 +105,11 @@ def admin_dir(env_path: Path = ENV_PATH) -> Path:
     folder = Path(named).expanduser().absolute()
     if not (folder / "docker-compose.yml").is_file():
         raise StackError("ALERTS_BI_ADMIN_DIR is not the alerts-bi-admin checkout.")
+    if not (folder / LOADER).is_file():
+        raise StackError(
+            "ALERTS_BI_ADMIN_DIR has no scripts/load_icecream_sample.py: use the admin checkout "
+            "of branch feat/icecream (or later)."
+        )
     return folder
 
 
@@ -263,7 +270,17 @@ def up(admin: Path, env_path: Path = ENV_PATH) -> None:
 
     _say(6, "Sample teams: loading into SQL")
     loaded = _step(
-        [_poetry(), "run", "python", "scripts/load_icecream_sample.py", "--sample", str(SAMPLE)],
+        [
+            _poetry(),
+            "run",
+            "python",
+            LOADER,
+            "--sample",
+            str(SAMPLE),
+            # The alert links point at this stack's Grafana, not at the sample's example host.
+            "--grafana-url",
+            seed_grafana.DEFAULT_GRAFANA_URL,
+        ],
         cwd=admin,
         env=env,
     )
