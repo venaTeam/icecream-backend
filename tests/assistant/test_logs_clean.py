@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from icecream.config import Settings
 from tests.assistant.test_routes import DRAFT, LLM, ask, llm_text, llm_tool_call, mock_rule
-from tests.conftest import GRAFANA, grafana_rule, mock_schema
+from tests.conftest import GRAFANA, RULES, grafana_rule, mock_schema
 
 MESSAGE = "sk-MESSAGE-canary"
 ANSWER = "sk-ANSWER-canary"
@@ -63,7 +63,7 @@ def test_a_whole_turn_logs_no_chat_value_or_secret(
     response = logged_in.post(
         "/api/assistant/chat",
         json=ask(
-            f"Migrate o1, component broker. {MESSAGE}",
+            f"Migrate o1, component broker, operator Appchi - ops. {MESSAGE}",
             rule_url=f"{GRAFANA}/alerting/grafana/o1/view",
             team="t1",
         ),
@@ -88,3 +88,22 @@ def test_a_whole_turn_logs_no_chat_value_or_secret(
     text += stderr
     assert not [c for c in CANARIES if c in text]
     assert not [v for v in logged_in.cookies.values() if v in text]
+
+
+def test_context_search_text_never_reaches_the_log(
+    logged_in: TestClient,
+    mock: respx.MockRouter,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """M2: the typed text travels in the body, so the request log (which writes the URL, at
+    INFO for a 400) never holds it."""
+    caplog.set_level(logging.DEBUG)
+    mock.get(RULES).respond(json=[])
+    mock.get(f"{GRAFANA}/api/search").respond(json=[])
+    found = logged_in.post("/api/assistant/context-search", json={"q": "sk-SEARCH-canary"})
+    too_long = logged_in.post("/api/assistant/context-search", json={"q": "sk-SEARCH-canary" * 9})
+    assert (found.status_code, too_long.status_code) == (200, 400)
+    text = "\n".join(r.getMessage() for r in caplog.records) + capsys.readouterr().err
+    assert "/api/assistant/context-search" in text, "the requests were logged"
+    assert "sk-SEARCH-canary" not in text

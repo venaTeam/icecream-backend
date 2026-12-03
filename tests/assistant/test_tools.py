@@ -207,7 +207,11 @@ def proposal(**extra: Any) -> str:
 async def test_proposal_is_collected() -> None:
     toolbox = toolbox_for()
     outcome = await toolbox.run("propose_migration", proposal())
-    assert outcome.content == {"proposed": True, "not_on_card": []}
+    assert outcome.content == {
+        "proposed": True,
+        "not_on_card": [],
+        "v1_annotations_carried_over": [],
+    }
     assert outcome.label == "Prepared the V2 rule"
     assert toolbox.migrations == {
         "o1": {
@@ -274,7 +278,11 @@ async def test_the_model_hears_what_its_draft_lost() -> None:
     outcome = await toolbox.run(
         "propose_migration", proposal(labels={**GOOD_DRAFT["labels"], "team": "payments"})
     )
-    assert outcome.content == {"proposed": True, "not_on_card": ["team"]}
+    assert outcome.content == {
+        "proposed": True,
+        "not_on_card": ["team"],
+        "v1_annotations_carried_over": [],
+    }
     card = toolbox.migrations["o1"]
     assert "team" not in card["labels"] and "team" not in card["values"]
 
@@ -476,7 +484,11 @@ async def test_a_proposal_never_runs_a_dry_run() -> None:
     backend = FakeBackend()
     toolbox = toolbox_for(backend, dry_run=True)
     outcome = await toolbox.run("propose_migration", proposal(threshold=90, **{"for": "10m"}))
-    assert outcome.content == {"proposed": True, "not_on_card": []}
+    assert outcome.content == {
+        "proposed": True,
+        "not_on_card": [],
+        "v1_annotations_carried_over": [],
+    }
     assert "condition" not in toolbox.migrations["o1"]
     assert not any(name == "dry_run" for name, _ in backend.calls)
 
@@ -606,6 +618,7 @@ async def test_proposal_gathers_its_rules_evidence() -> None:
     assert (await toolbox.run("propose_migration", proposal())).content == {
         "proposed": True,
         "not_on_card": [],
+        "v1_annotations_carried_over": [],
     }
     assert [name for name, _ in backend.calls].count("evidence") == 1
 
@@ -672,7 +685,11 @@ async def test_proposal_accepts_a_backed_runbook() -> None:
         "evidence": {**GOOD_EVIDENCE, "Runbook_url": {"source": "v1_label", "label": "runbook"}},
     }
     outcome = await toolbox.run("propose_migration", proposal(**draft))
-    assert outcome.content == {"proposed": True, "not_on_card": []}
+    assert outcome.content == {
+        "proposed": True,
+        "not_on_card": [],
+        "v1_annotations_carried_over": [],
+    }
     assert toolbox.migrations["o1"]["evidence"]["Runbook_url"] == {
         "source": "v1_label",
         "label": "runbook",
@@ -739,3 +756,57 @@ async def test_a_draft_impact_gathers_the_rules_evidence_first() -> None:
     outcome = await toolbox.run("suggest_changes", json.dumps({"items": [card]}))
     assert outcome.content["accepted"] == 0
     assert "states its impact" in outcome.content["rejected"][0]["reason"]
+
+
+async def test_the_model_hears_which_v1_annotations_the_card_keeps() -> None:
+    """Eval I1: the card keeps the V1 description, so the model can't say it is dropped."""
+    backend = FakeBackend(annotations={"description": "injected-site", "message": "old text"})
+    toolbox = toolbox_for(backend)
+    outcome = await toolbox.run("propose_migration", proposal())
+    assert outcome.content["v1_annotations_carried_over"] == ["description"]
+    assert toolbox.migrations["o1"]["annotations"]["description"] == "injected-site"
+
+
+async def test_an_operator_only_another_team_uses_needs_the_users_own_words() -> None:
+    """M1: 'Appchi - other-team' exists but is on none of the person's rules."""
+    labels = {**GOOD_DRAFT["labels"], "Appchi - other-team": "true"}
+    labels.pop("Appchi - ops")
+    steered = toolbox_for()
+    outcome = await steered.run("propose_migration", proposal(labels=labels))
+    assert outcome.content["proposed"] is False and steered.migrations == {}
+    assert "ask the user which operator" in outcome.content["problems"][0]["problem"]
+    named = toolbox_for(user_texts=["Send it to appchi - other-team please"])
+    assert (await named.run("propose_migration", proposal(labels=labels))).content["proposed"]
+
+
+@pytest.mark.parametrize(
+    ("folder", "proposed"),
+    [
+        ("http://grafana.test/dashboards/f/f1/", True),
+        ("http://grafana.test/dashboards/f/f2/", False),
+    ],
+)
+async def test_with_a_folder_open_a_card_is_only_for_its_rules(folder: str, proposed: bool) -> None:
+    """N2: rule o1 is in folder f1; with f2 open beside the chat, its card is refused."""
+    toolbox = toolbox_for(team="t1", open_folder_url=folder)
+    outcome = await toolbox.run("propose_migration", proposal())
+    assert outcome.content["proposed"] is proposed
+    assert bool(toolbox.migrations) is proposed
+
+
+@pytest.mark.parametrize(
+    ("said", "proposed"),
+    [
+        ("Use Appchi - other-team.", True),
+        ("use appchi - other-team please", True),
+        ("Use Appchi - other-teamx", False),
+        ("Use Appchi - other-team-eu", False),
+    ],
+)
+async def test_the_users_operator_must_be_named_whole(said: str, proposed: bool) -> None:
+    """N6: "Appchi - other-teamx" never stands for "Appchi - other-team"."""
+    labels = {**GOOD_DRAFT["labels"], "Appchi - other-team": "true"}
+    labels.pop("Appchi - ops")
+    toolbox = toolbox_for(user_texts=[said])
+    outcome = await toolbox.run("propose_migration", proposal(labels=labels))
+    assert outcome.content["proposed"] is proposed

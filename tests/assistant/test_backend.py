@@ -197,9 +197,28 @@ async def test_check_rule_returns_fields_and_icecreams_migrated(
     assert result["fields"][0]["reason_code"] == "MISSING_REQUIRED_FIELD"
     assert "default_value" not in result["fields"][0]
     assert result["migrated"] is False  # no live copy, whatever the service says
+    assert result["v2_rule_url"] is None
     record(services, "o1", "copy")
     mock.get(f"{RULES}/copy").respond(json=grafana_rule("copy", "Kafka lag-v2", compliant=True))
-    assert (await backend.check_rule("o1"))["migrated"] is True
+    migrated = await backend.check_rule("o1")
+    # The copy's link, so the answer can name it (eval A3).
+    assert (migrated["migrated"], migrated["v2_rule_url"]) == (
+        True,
+        f"{GRAFANA}/alerting/grafana/copy/view",
+    )
+
+
+async def test_check_rule_gives_no_link_to_a_copy_in_a_hidden_folder(
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
+) -> None:
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
+    mock_permissions(mock, VIEW)
+    mock_permissions(mock, HIDDEN, folder="secret")
+    mock.post(EVALUATE).respond(json=EVALUATION)
+    record(services, "o1", "copy", folder="secret")
+    mock.get(f"{RULES}/copy").respond(json=grafana_rule("copy", "Kafka lag-v2", compliant=True))
+    result = await backend.check_rule("o1")
+    assert (result["migrated"], result["v2_rule_url"]) == (True, None)
 
 
 async def test_check_rule_invalid_url(backend: IcecreamBackend) -> None:
@@ -555,6 +574,15 @@ async def test_migration_target_a_copy_check_that_fails_is_upstream(
     assert (await failure_of(backend.migration_target("o1"))).code == "UPSTREAM_ERROR"
 
 
+DATASOURCE_PERMISSIONS = f"{GRAFANA}/api/access-control/datasources"
+FRONTEND_SETTINGS = f"{GRAFANA}/api/frontend/settings"
+
+
+def mock_edition(mock: respx.MockRouter, edition: str = "Open Source") -> respx.Route:
+    """Grafana's edition, as `/api/frontend/settings` gives it (12.3.0 OSS: "Open Source")."""
+    return mock.get(FRONTEND_SETTINGS).respond(json={"buildInfo": {"edition": edition}})
+
+
 # The dry run (behind ASSISTANT_DRY_RUN_ENABLED; with the service account, Yarin 2026-12-03)
 
 THRESHOLD_RULE = {
@@ -591,6 +619,8 @@ def backtest_frame(states: list[str]) -> dict[str, Any]:
 def mock_dry_run_rule(mock: respx.MockRouter) -> None:
     mock.get(f"{RULES}/t1").respond(json=THRESHOLD_RULE)
     mock_permissions(mock, VIEW)
+    mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(404)  # Grafana OSS
+    mock_edition(mock)
     mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(
         json={"interval": 60}
     )
@@ -649,6 +679,8 @@ async def test_an_unreadable_rule_group_falls_back_to_60_s_and_says_so(
 ) -> None:
     mock.get(f"{RULES}/t1").respond(json=THRESHOLD_RULE)
     mock_permissions(mock, VIEW)
+    mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(404)
+    mock_edition(mock)
     mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(
         500, text="sk-BODY-canary"
     )
@@ -759,3 +791,101 @@ async def test_a_hidden_rule_is_never_backtested(
     route = mock.post(BACKTEST).respond(json=backtest_frame(["Normal"]))
     error = await failure_of(backend.dry_run("t1", threshold=None, for_=None))
     assert error.code == "RULE_NOT_FOUND" and not route.called
+
+
+# The data-source check before a preview or a backtest (EA-4 I4)
+
+
+def mock_evidence_rule(mock: respx.MockRouter) -> respx.Route:
+    """Rule t1 (data source prom, plus an expression) in a folder the person may View; the
+    preview's route."""
+    mock_schema(mock)
+    mock.get(f"{RULES}/t1").respond(json=THRESHOLD_RULE)
+    mock_permissions(mock, VIEW)
+    mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(json={"rules": []})
+    return mock.post(EVAL).respond(json={"results": {}})
+
+
+async def test_on_grafana_oss_the_folder_view_check_is_enough(
+    app: FastAPI, caller: Caller, backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    preview = mock_evidence_rule(mock)
+    checks = mock.get(url__startswith=DATASOURCE_PERMISSIONS).respond(404)  # OSS: no such API
+    edition = mock_edition(mock)
+    evidence = await backend.evidence("t1")
+    await fresh(app, caller).evidence("t1")  # the next turn: asks the API again, not the edition
+    assert edition.call_count == 1
+    assert preview.called and evidence.query_unavailable == "no_series"
+    # Only the real data source is asked about: never the expression engine.
+    assert {c.request.url.path for c in checks.calls} == {"/api/access-control/datasources/prom"}
+
+
+async def test_a_data_source_the_person_may_not_query_is_never_previewed_or_backtested(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    preview = mock_evidence_rule(mock)
+    mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=99)])
+    backtest = mock.post(BACKTEST).respond(json=backtest_frame(["Normal"]))
+    evidence = await backend.evidence("t1")
+    assert (evidence.query, evidence.query_unavailable) == (None, "forbidden")
+    error = await failure_of(backend.dry_run("t1", threshold=90, for_=None))
+    assert error.code == "FORBIDDEN"
+    assert not preview.called and not backtest.called
+
+
+async def test_a_query_grant_to_the_persons_team_lets_the_preview_run(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    preview = mock_evidence_rule(mock)
+    mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=7)])
+    assert (await backend.evidence("t1")).query_unavailable == "no_series"
+    assert preview.called
+
+
+async def test_a_data_source_check_that_fails_is_forbidden_and_not_kept(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    preview = mock_evidence_rule(mock)
+    check = mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(500, text="sk-BODY-canary")
+    assert (await backend.evidence("t1")).query_unavailable == "forbidden"
+    assert (await failure_of(backend.dry_run("t1", threshold=90, for_=None))).code == "FORBIDDEN"
+    assert not preview.called and check.call_count == 2
+
+
+async def test_the_data_source_answer_is_kept_per_login(
+    app: FastAPI, caller: Caller, mock: respx.MockRouter
+) -> None:
+    mock_evidence_rule(mock)
+    check = mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=7)])
+    kept = app.state.assistant.query_access
+    for _ in range(2):  # two turns
+        backend = IcecreamBackend(app.state.services, caller, app.state.assistant.grafana, kept)
+        await backend.evidence("t1")
+    assert check.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "edition",
+    [
+        pytest.param(lambda mock: mock_edition(mock, "Enterprise"), id="enterprise"),
+        pytest.param(lambda mock: mock.get(FRONTEND_SETTINGS).respond(500), id="unreadable"),
+        pytest.param(lambda mock: mock.get(FRONTEND_SETTINGS).respond(json={}), id="unnamed"),
+    ],
+)
+async def test_a_404_that_is_not_grafana_oss_is_forbidden(
+    backend: IcecreamBackend, mock: respx.MockRouter, edition: Any
+) -> None:
+    """N1 (the review's probe): a proxy's HTML 404 on the permissions API, on a Grafana that
+    isn't confirmed OSS, never lets the preview or a backtest run."""
+    preview = mock_evidence_rule(mock)
+    mock.get(url__startswith=DATASOURCE_PERMISSIONS).respond(
+        404,
+        text="<html><body><h1>404 Not Found</h1>nginx</body></html>",
+        headers={"content-type": "text/html"},
+    )
+    edition(mock)
+    backtest = mock.post(BACKTEST).respond(json=backtest_frame(["Normal"]))
+    evidence = await backend.evidence("t1")
+    assert (evidence.query, evidence.query_unavailable) == (None, "forbidden")
+    assert (await failure_of(backend.dry_run("t1", threshold=90, for_=None))).code == "FORBIDDEN"
+    assert not preview.called and not backtest.called

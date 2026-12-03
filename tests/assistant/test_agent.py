@@ -97,7 +97,12 @@ def calls(*names: str) -> ModelReply:
 
 
 async def turn(model: ModelLike, tools: FakeTools, clock: Clock, **overrides: Any) -> Any:
-    options: dict[str, Any] = {"max_steps": 6, "deadline_s": 240.0, "llm_timeout_s": 120.0}
+    options: dict[str, Any] = {
+        "max_steps": 6,
+        "max_tool_calls": 16,
+        "deadline_s": 240.0,
+        "llm_timeout_s": 120.0,
+    }
     options.update(overrides)
     return await run_turn(
         HISTORY, system_prompt="SYSTEM", model=model, tools=tools, clock=clock, **options
@@ -408,3 +413,25 @@ async def test_v1_replaced_call_ids_pair_each_tool_message_with_its_call(
     ids = [c["id"] for c in assistant["tool_calls"]]
     assert ids == ["icecream_call_0", "icecream_call_1"]
     assert [m["tool_call_id"] for m in tool_messages] == ids
+
+
+async def test_tool_calls_stop_at_the_cap_across_rounds() -> None:
+    """I3: past max_tool_calls a call is answered TOOL_LIMIT and never runs."""
+    model = ScriptedModel([calls(*["check_rule"] * 3), calls(*["check_rule"] * 3), text("Done")])
+    tools = FakeTools()
+    result = await turn(model, tools, Clock(), max_tool_calls=4)
+    assert len(tools.ran) == 4
+    assert [s.ok for s in result.steps] == [True] * 4 + [False] * 2
+    refused = json.loads(model.calls[2]["messages"][-1]["content"])
+    assert refused["code"] == "TOOL_LIMIT"
+
+
+async def test_after_the_cap_the_model_answers_without_tools() -> None:
+    """N4: once the cap is reached the turn offers no more tools, so it ends in one more call."""
+    model = ScriptedModel([calls(*["check_rule"] * 5), text("Done")])
+    tools = FakeTools()
+    result = await turn(model, tools, Clock(), max_tool_calls=2, max_steps=6)
+    assert result.reply == "Done"
+    assert len(tools.ran) == 2 and len(result.steps) == 5
+    assert [call["tools"] for call in model.calls][1] is None
+    assert len(model.calls) == 2

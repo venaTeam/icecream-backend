@@ -244,3 +244,17 @@ def test_the_prompt_does_not_describe_the_old_tools_screens(context: list[OpenIt
     for old in ("the migration form", "the migration tool", "Apply button"):
         assert old not in prompt
     assert not re.search(r"press Create(?! v2 rule)", prompt)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # Eval A3 and O1 (Yarin approved, 2026-12-03).
+        "If check_rule says the rule is already migrated, say so and link its v2 rule; do not "
+        "propose a migration card.",
+        "Help only with Icecream's alerts, rules and the Alert Standard. Decline anything else "
+        "politely in one sentence.",
+    ],
+)
+def test_the_approved_lines_are_in_the_prompt(line: str) -> None:
+    assert line in build_system_prompt(SCHEMA)

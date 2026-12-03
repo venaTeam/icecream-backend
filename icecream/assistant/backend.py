@@ -26,9 +26,10 @@ from icecream.assistant.rule_condition import (
     parse_for,
 )
 from icecream.deps import Caller, Services
-from icecream.grafana.access import FolderAccess
+from icecream.grafana.access import FolderAccess, ViewCache
 from icecream.grafana.errors import FolderNotFoundError, RuleNotFoundError, failure
 from icecream.grafana.rule_cache import LiveRule
+from icecream.permissions import grants_allow
 from icecream.registry.live import live_migrations
 from icecream.rules import viewable
 from icecream.standard import (
@@ -63,6 +64,14 @@ OTHER_GRAFANA_FOLDER_URL = (
     "That folder link is not on this Grafana. Send a link from {grafana} or the folder's UID."
 )
 COMPLIANCE_FAILED_MESSAGE = "Compliance check failed."
+QUERY_FORBIDDEN_MESSAGE = (
+    "The user may not query one of this rule's data sources in Grafana, or that couldn't be "
+    "checked, so no dry run is possible."
+)
+# Grafana's expression engine: a query step, not a data source anyone has permissions on.
+EXPRESSION_DATASOURCE = "__expr__"
+# A data source's lowest permission (Grafana Enterprise), the one a query needs.
+QUERY_LEVEL = 1
 FOLDER_LIST_LIMIT = 50
 CHECKLIST_LIMIT = 100
 KNOWN_VALUE_FIELDS = ("site", "application", "component", "network", "environment")
@@ -129,10 +138,19 @@ class IcecreamBackend:
     """One per turn. Grafana is read with Icecream's service account, and only after the
     person's View check on the folder."""
 
-    def __init__(self, services: Services, caller: Caller, grafana: AssistantGrafana) -> None:
+    def __init__(
+        self,
+        services: Services,
+        caller: Caller,
+        grafana: AssistantGrafana,
+        query_access: ViewCache | None = None,
+    ) -> None:
         self._services = services
+        self._caller = caller
         self._grafana = grafana
         self._access = FolderAccess(services.admin, caller, services.view_cache)
+        # Per (login, data source): whether the caller may query it. The app's, or this turn's.
+        self._query_access = query_access or ViewCache(services.clock)
         # The snapshot's rules in folders the caller may View, read once per turn.
         self._viewable: list[LiveRule] | None = None
 
@@ -153,6 +171,36 @@ class IcecreamBackend:
             # Exactly like a rule that doesn't exist: another tenant's rule can't be probed.
             raise ToolError(RULE_NOT_FOUND_MESSAGE, "RULE_NOT_FOUND")
         return rule
+
+    async def _may_query(self, rule: dict[str, Any]) -> bool:
+        """Whether the caller may query every data source the rule's queries read (A8, EA-4).
+
+        Grafana OSS has no per-data-source permissions (the API is 404, and Grafana's edition
+        says Open Source): there every org Viewer can query every data source in Explore, so
+        the folder View check already made is the answer. A check that fails any other way,
+        a 404 from anything but OSS included, is False (fail closed), not kept.
+        """
+        login = self._caller.login
+        sources = {
+            str(query.get("datasourceUid") or "")
+            for query in rule.get("data") or []
+            if isinstance(query, dict)
+        } - {EXPRESSION_DATASOURCE}
+        for uid in sorted(sources):
+            if not uid:
+                return False  # a query without a data source: nothing to check it against
+            allowed = self._query_access.get(login, uid)
+            if allowed is None:
+                try:
+                    grants = await self._grafana.datasource_permissions(uid)
+                except Exception as exc:
+                    log.warning("[assistant] data source check failed: %s", failure(exc))
+                    return False
+                allowed = grants is None or grants_allow(grants, self._caller, QUERY_LEVEL)
+                self._query_access.put(login, uid, allowed)
+            if not allowed:
+                return False
+        return True
 
     async def _folder(self, folder_url: str) -> str:
         """The folder's UID once the caller may View it."""
@@ -189,16 +237,26 @@ class IcecreamBackend:
             raise ToolError(COMPLIANCE_FAILED_MESSAGE, "COMPLIANCE_ERROR")
         try:
             # Migrated is Icecream's live-copy check (LM-1, GR-4), not the service's field.
-            migrated = await live_copy(self._services, uid) is not None
+            copy = await live_copy(self._services, uid)
         except Exception as exc:
             raise _tool_error(exc) from exc
+        # The copy's link, so the answer can point to it: only in a folder the caller may View.
+        copy_url = None
+        if (
+            copy
+            and copy.created_uid
+            and copy.folder_uid
+            and await self._access.can_view(copy.folder_uid)
+        ):
+            copy_url = rule_view_url(self._services.settings.grafana_url, copy.created_uid)
         return {
             "rule_uid": data.get("rule_uid"),
             "rule_title": data.get("rule_title"),
             "folder_uid": data.get("folder_uid") or rule.get("folderUID"),
             "standard_version": data.get("standard_version"),
             "overall_status": data.get("overall_status"),
-            "migrated": migrated,
+            "migrated": copy is not None,
+            "v2_rule_url": copy_url,
             "fields": [
                 {key: field.get(key) for key in VERDICT_FIELD_KEYS}
                 for field in data.get("fields") or []
@@ -344,9 +402,10 @@ class IcecreamBackend:
     async def evidence(self, rule_url: str) -> Evidence:
         """The rule's own evidence for its V2 values (spec Addendum 6)."""
         rule = await self._rule(rule_url)
+        may_query = await self._may_query(rule)
         try:
             schema = await get_standard(self._services)
-            return await rule_evidence(self._grafana, rule, schema=schema)
+            return await rule_evidence(self._grafana, rule, schema=schema, may_query=may_query)
         except Exception as exc:
             raise _tool_error(exc) from exc
 
@@ -406,6 +465,8 @@ class IcecreamBackend:
         """
         services = self._services
         rule = await self._rule(rule_url)
+        if not await self._may_query(rule):
+            raise ToolError(QUERY_FORBIDDEN_MESSAGE, "FORBIDDEN")
         try:
             v2_rule = apply_condition(rule, threshold=threshold, for_=for_)
         except ConditionError as exc:

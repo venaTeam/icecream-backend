@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from enum import IntEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from icecream.grafana.client import GrafanaClient
 
@@ -14,8 +14,9 @@ if TYPE_CHECKING:
 # A built-in role grant means "this role or higher", so an Admin passes an
 # Editor-only grant.
 BUILT_IN_ROLE_RANK = {"viewer": 1, "editor": 2, "admin": 3}
-# The access-control API's text levels; any other value grants nothing.
-LEVELS = {"View": 1, "Edit": 2, "Admin": 4}
+# The access-control API's text levels; any other value grants nothing. "Query" is a data
+# source's lowest level (Grafana Enterprise), as View is a folder's.
+LEVELS = {"View": 1, "Query": 1, "Edit": 2, "Admin": 4}
 
 
 class FolderPermission(IntEnum):
@@ -38,9 +39,15 @@ async def check_folder_permission(
     set on the folder or inherited from a parent."""
     if is_org_admin(caller):
         return True
+    return grants_allow(await admin.get_folder_permissions(folder_uid), caller, level)
 
+
+def grants_allow(items: list[dict[str, Any]], caller: Caller, level: int) -> bool:
+    """True when one of the access-control API's grants gives the user `level` or more, by
+    role, team or user grant. An org Admin is allowed everything, as in Grafana."""
+    if is_org_admin(caller):
+        return True
     org_role = caller.data.org_role
-    items = await admin.get_folder_permissions(folder_uid)
     team_ids = {team.get("id") for team in caller.data.teams}
     for item in items:
         # A service account's grant is never the user's, even under the same login.
