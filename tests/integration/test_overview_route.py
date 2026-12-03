@@ -37,11 +37,11 @@ from icecream.grafana.access import FolderAccess, FolderViews
 from icecream.grafana.rule_cache import LiveRule, Snapshot
 from icecream.overview import build_overview
 from icecream.registry.store import SqlRegistry
-from icecream.rules import load_team_rules, viewable_uids
+from icecream.rules import TeamRules, load_team_rules, viewable_uids
 from icecream.sql import open_pool
 from icecream.states import Bit
-from icecream.teams import TeamStore
-from icecream.weekly import WeeklyReader
+from icecream.teams import TeamRecord, TeamStore
+from icecream.weekly import RuleGroup, Week, WeeklyReader
 from tests.conftest import GRAFANA, FakeClock, mock_permissions
 from tests.integration.test_rules_route import (
     PREFIX,
@@ -528,10 +528,13 @@ async def _snapshot(snapshot: Snapshot) -> Snapshot:
     return snapshot
 
 
-def stack_overview(local: WebDatabasePool, team_id: str, fixed: Snapshot | None) -> Overview:
-    """The Overview of one sample team, built from the local stack's reads and the code the route
-    runs. The stack has no Grafana that matches the sample, so the rules come from `fixed`; with
-    None they are the rules the sample's alerts and migrations name, each live."""
+def stack_rules(
+    local: WebDatabasePool, team_id: str, fixed: Snapshot | None
+) -> tuple[TeamRecord, WeeklyReader, TeamRules, list[RuleGroup], Week]:
+    """One sample team of the local stack, as the routes load it: its record, the reader, its rules
+    with today's states, the latest week's groups and that week. The stack has no Grafana that
+    matches the sample, so the rules come from `fixed`; with None they are the rules the sample's
+    alerts and migrations name, each live."""
     weekly, registry = WeeklyReader(local), SqlRegistry(local, time.time)
     record = TeamStore(local, GRAFANA).get(team_id)
     assert record is not None, f"icecream_local has no team {team_id!r}: run `local/stack.py up`"
@@ -563,6 +566,13 @@ def stack_overview(local: WebDatabasePool, team_id: str, fixed: Snapshot | None)
     )
     rules, _, groups, week = asyncio.run(load_team_rules(cast(Services, services), record, None))
     assert week is not None
+    return record, weekly, rules, groups, week
+
+
+def stack_overview(local: WebDatabasePool, team_id: str, fixed: Snapshot | None) -> Overview:
+    """The Overview of one sample team, built from the local stack's reads and the code the route
+    runs."""
+    record, weekly, rules, groups, week = stack_rules(local, team_id, fixed)
     everyone = viewable_uids(rules, FolderViews({}, admin=True))
     return build_overview(
         record,

@@ -43,6 +43,12 @@ class Week:
     # its key may be the newest too, unless `latest_and_chosen_groups` (which knows) returned it.
     latest: bool = field(default=False, compare=False)
 
+    def ref(self, latest: bool) -> WeekRef:
+        """The week as a screen shows it; `latest` is what the route knows of it."""
+        return WeekRef(
+            key=self.key, window_start=self.window_start, window_end=self.window_end, latest=latest
+        )
+
 
 @dataclass(frozen=True)
 class RuleGroup:

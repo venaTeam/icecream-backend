@@ -23,7 +23,6 @@ from icecream.contract.models import (
     Side,
     State,
     Totals,
-    WeekRef,
 )
 from icecream.rules import TeamRules, listed, state_counts
 from icecream.states import (
@@ -132,14 +131,7 @@ def build_overview(
         if volumes[schema].alerts
     ]
     return Overview(
-        week=None
-        if week is None
-        else WeekRef(
-            key=week.key,
-            window_start=week.window_start,
-            window_end=week.window_end,
-            latest=latest,
-        ),
+        week=week.ref(latest) if week else None,
         applications=list(applications),
         alerts=sum(panel.totals.alerts for panel in panels),
         panels=panels,

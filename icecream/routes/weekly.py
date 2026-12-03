@@ -27,6 +27,7 @@ from icecream.deps import CallerDep, ServicesDep, require_session
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
 from icecream.overview import build_overview
+from icecream.plan import build_plan
 from icecream.rules import load_team_rules, viewable_uids
 from icecream.teams import TEAM_NOT_FOUND
 
@@ -79,9 +80,32 @@ async def overview(
     return answer
 
 
-@router.get("/plan", responses=errors(404, 501))
-async def plan(team_id: str, week: date | None = None, app: str | None = None) -> Plan:
-    not_built()
+@router.get("/plan", responses=errors(404))
+async def plan(
+    team_id: str,
+    caller: CallerDep,
+    services: ServicesDep,
+    week: date | None = None,
+    app: str | None = None,
+) -> Plan:
+    """What to do first, every v1 rule that fired in its lane, the v2 rules that need work (AP-1
+    to AP-5): the chosen week's alerts, the rules' states of today. The cards leave out the rules
+    the caller may not View (GR-2); the totals count them. No week and no key is the empty form
+    (`week` None); an unknown key is 404 `week_not_found`."""
+    team = await run_in_threadpool(services.teams.get, team_id)
+    if team is None:
+        raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+    rules, _, groups, chosen = await load_team_rules(services, team, week, app)
+    if chosen is None:
+        return build_plan(rules, None, [], False, {})
+    access = FolderAccess(services.admin, caller, services.view_cache)
+    applications, viewable = await asyncio.gather(
+        run_in_threadpool(services.weekly.applications, chosen.run_id),
+        access.can_view_all(rules.folders),
+    )
+    answer = build_plan(rules, chosen, groups, chosen.latest, viewable, applications)
+    log.info("[plan] team %s, week %s: %d alert(s)", team_id, chosen.key, answer.alerts)
+    return answer
 
 
 @router.get("/alerts", responses=errors(404, 501))

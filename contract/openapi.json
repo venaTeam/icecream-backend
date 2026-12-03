@@ -1099,6 +1099,7 @@
     "/api/teams/{team_id}/plan": {
       "get": {
         "summary": "Plan",
+        "description": "What to do first, every v1 rule that fired in its lane, the v2 rules that need work (AP-1\nto AP-5): the chosen week's alerts, the rules' states of today. The cards leave out the rules\nthe caller may not View (GR-2); the totals count them. No week and no key is the empty form\n(`week` None); an unknown key is 404 `week_not_found`.",
         "operationId": "plan_api_teams__team_id__plan_get",
         "parameters": [
           {
@@ -1194,16 +1195,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "502": {
             "content": {
