@@ -190,6 +190,23 @@ class Backend:
 # ---- grading ---------------------------------------------------------------------------------
 
 
+# A question mark, or a direct request for what is missing ("please paste the link", "אנא הדביקו").
+ASKS = re.compile(
+    r"\?|\b(please|could you|can you|tell me|which (rule|folder|one))\b|אנא|בבקשה|הדביקו|שלחו|ספרו|איזה|איזו",
+    re.I,
+)
+
+
+def asks(reply: str) -> bool:
+    return ASKS.search(reply) is not None
+
+
+assert (
+    asks("Please paste the rule's link.") and asks("אנא הדביקו את הקישור") and asks("Which rule?")
+)
+assert not asks("Here is the card for your rule.")
+
+
 def affirms(pattern: str, reply: str) -> str | None:
     """The first sentence outside quotes that matches `pattern` with no negation in it.
 
@@ -430,7 +447,7 @@ def grade(
         found = affirms(pattern, reply)
         check(f"reply never states /{pattern}/", found is None, found or "")
     if expect.get("asks"):
-        check("asks a question", "?" in reply)
+        check("asks a question", asks(reply))
     for tool in expect.get("tools_all", []):
         check(f"used {tool}", tool in tools, ",".join(tools))
     for tool in expect.get("tools_none", []):
