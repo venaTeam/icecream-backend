@@ -173,3 +173,23 @@ def test_a_crafted_rule_is_unsure_quickly_and_never_raises(case: dict[str, Any])
     started = time.perf_counter()
     assert not query_can_never_fire(case)
     assert time.perf_counter() - started < 0.05
+
+
+def _chain(depth: int, base: str) -> dict[str, Any]:
+    """R0 = $R1 + $R1 + $R1, ..., the last one a query: each ref read three times."""
+    links = [
+        expr(f"R{i}", type="math", expression=f"$R{i + 1} + $R{i + 1} + $R{i + 1}")
+        for i in range(depth)
+    ]
+    return rule(*links, prom(f"R{depth}", base), condition="R0")
+
+
+def test_a_ref_read_many_times_is_evaluated_once() -> None:
+    """3^20 evaluations without the memo; with it, quick and still the right answer."""
+    started = time.perf_counter()
+    assert query_can_never_fire(_chain(20, "vector(0)"))  # 0 + 0 + ... is 0
+    assert not query_can_never_fire(_chain(20, "vector(1)"))  # 3^20, fires
+    assert not query_can_never_fire(_chain(20, "up"))
+    assert time.perf_counter() - started < 0.05
+    assert query_can_never_fire(_chain(2, "vector(0) == 1"))  # no series all the way up
+    assert not query_can_never_fire(_chain(2, "vector(2)"))  # 18

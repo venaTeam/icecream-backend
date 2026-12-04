@@ -21,6 +21,7 @@ _MAX_QUERIES = 100
 _MAX_TEXT = 10_000
 _MAX_TOKENS = 2_000
 _MAX_DEPTH = 50
+_BUDGET = 10_000  # tokens plus node evaluations, across one whole rule
 EMPTY = None  # no series at all: nothing to alert on
 Value = float | None
 
@@ -64,47 +65,64 @@ def query_can_never_fire(rule: Mapping[str, Any]) -> bool:
         return False
     try:
         queries = {q.get("refId"): q for q in data if isinstance(q, dict)}
-        result = _node(queries, condition, frozenset())
+        result = _Walk(queries).node(condition, frozenset())
     except Exception:  # any failure means unsure → False
         return False
     # Grafana alerts on a non-zero condition; no series or 0 never fires.
     return result is EMPTY or result == 0
 
 
-def _node(queries: Mapping[Any, Any], ref: str, seen: frozenset[str]) -> Value:
-    if ref in seen:
-        raise _UnsureError
-    query = queries.get(ref) or {}
-    model = query.get("model")
-    if not isinstance(model, dict):
-        raise _UnsureError
-    if query.get("datasourceUid") != EXPRESSION_DATASOURCE:
-        return _Parser(model.get("expr"), promql=True).parse()
-    kind, expression = model.get("type"), model.get("expression")
-    if not isinstance(expression, str) or not expression.strip():
-        raise _UnsureError
-    seen = seen | {ref}
-    if kind == "math":
-        return _Parser(expression, refs=lambda r: _node(queries, r, seen)).parse()
-    value = _node(queries, expression.removeprefix("$"), seen)
-    if kind == "resample":
-        return value
-    if kind == "reduce":
-        if model.get("reducer") not in _SAME_VALUE_REDUCERS:
+class _Walk:
+    """One rule's walk: each refId is evaluated once (a ref read many times costs nothing more),
+    and one budget bounds every parser and node together."""
+
+    def __init__(self, queries: Mapping[Any, Any]) -> None:
+        self.queries, self.memo, self.budget = queries, dict[str, Value](), _BUDGET
+
+    def spend(self, cost: int = 1) -> None:
+        self.budget -= cost
+        if self.budget < 0:
             raise _UnsureError
-        return value
-    if kind == "threshold":
-        conditions = model.get("conditions")
-        first = conditions[0] if isinstance(conditions, list) and conditions else None
-        evaluator = first.get("evaluator") if isinstance(first, dict) else None
-        if not isinstance(evaluator, dict) or not isinstance(evaluator.get("params"), list):
+
+    def node(self, ref: str, seen: frozenset[str]) -> Value:
+        if ref in seen:
             raise _UnsureError
-        test = _THRESHOLDS.get(evaluator.get("type"))  # type: ignore[arg-type]
-        if test is None:
+        if ref not in self.memo:
+            self.spend()
+            self.memo[ref] = self._evaluate(ref, seen | {ref})
+        return self.memo[ref]
+
+    def _evaluate(self, ref: str, seen: frozenset[str]) -> Value:
+        query = self.queries.get(ref) or {}
+        model = query.get("model")
+        if not isinstance(model, dict):
             raise _UnsureError
-        params = [float(p) for p in evaluator["params"]]
-        return EMPTY if value is EMPTY else float(test(value, params))
-    raise _UnsureError  # classic_conditions, sql and anything newer
+        if query.get("datasourceUid") != EXPRESSION_DATASOURCE:
+            return _Parser(model.get("expr"), self.spend, promql=True).parse()
+        kind, expression = model.get("type"), model.get("expression")
+        if not isinstance(expression, str) or not expression.strip():
+            raise _UnsureError
+        if kind == "math":
+            return _Parser(expression, self.spend, refs=lambda r: self.node(r, seen)).parse()
+        value = self.node(expression.removeprefix("$"), seen)
+        if kind == "resample":
+            return value
+        if kind == "reduce":
+            if model.get("reducer") not in _SAME_VALUE_REDUCERS:
+                raise _UnsureError
+            return value
+        if kind == "threshold":
+            conditions = model.get("conditions")
+            first = conditions[0] if isinstance(conditions, list) and conditions else None
+            evaluator = first.get("evaluator") if isinstance(first, dict) else None
+            if not isinstance(evaluator, dict) or not isinstance(evaluator.get("params"), list):
+                raise _UnsureError
+            test = _THRESHOLDS.get(evaluator.get("type"))  # type: ignore[arg-type]
+            if test is None:
+                raise _UnsureError
+            params = [float(p) for p in evaluator["params"]]
+            return EMPTY if value is EMPTY else float(test(value, params))
+        raise _UnsureError  # classic_conditions, sql and anything newer
 
 
 class _Parser:
@@ -114,7 +132,11 @@ class _Parser:
     a comparison gives 1 or 0. Values are floats, or EMPTY for no series."""
 
     def __init__(
-        self, text: Any, promql: bool = False, refs: Callable[[str], Value] | None = None
+        self,
+        text: Any,
+        spend: Callable[[int], None],
+        promql: bool = False,
+        refs: Callable[[str], Value] | None = None,
     ) -> None:
         if not isinstance(text, str) or len(text) > _MAX_TEXT:
             raise _UnsureError
@@ -126,6 +148,7 @@ class _Parser:
                 raise _UnsureError
             assert found.lastgroup is not None
             self.tokens.append((found.lastgroup, found.group(found.lastgroup)))
+            spend(1)
             pos = found.end()
         self.promql, self.refs, self.at, self.depth = promql, refs, 0, 0
 
