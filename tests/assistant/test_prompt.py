@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+from pathlib import Path
 
 import pytest
 
-from icecream.assistant.prompt import KNOWLEDGE_DIR, OpenItem, build_system_prompt
+from icecream import assistant
+from icecream.assistant.prompt import DRY_RUN_ROLE, KNOWLEDGE_DIR, OpenItem, build_system_prompt
 from tests.conftest import SCHEMA
 
 # The alerts-bi-admin engine's copies at daf3f95. A local edit fails here; a new engine copy is
@@ -91,7 +93,7 @@ def test_prompt_mentions_split_and_guide_severity() -> None:
     prompt = " ".join(build_system_prompt(SCHEMA).split())
     assert "application_split" in prompt
     assert '{source: "guide"}' in prompt
-    assert "ask the user to type the values" in prompt
+    assert "put the best-fit product, part and node on the card as drafts" in prompt
 
 
 def test_prompt_keeps_the_rules_own_component_and_node() -> None:
@@ -185,7 +187,7 @@ def test_the_prompt_answers_in_the_users_language() -> None:
 def test_the_dry_run_section_does_not_put_a_dry_run_on_the_card() -> None:
     # Task 6's card carries no dry run and no threshold or pending period.
     prompt = " ".join(build_system_prompt(SCHEMA, dry_run=True).split())
-    assert "on the card" not in prompt
+    assert "on the card" not in " ".join(DRY_RUN_ROLE.split())
     assert "The migration card never changes the threshold or pending period" in prompt
 
 
@@ -258,3 +260,40 @@ def test_the_prompt_does_not_describe_the_old_tools_screens(context: list[OpenIt
 )
 def test_the_approved_lines_are_in_the_prompt(line: str) -> None:
     assert line in build_system_prompt(SCHEMA)
+
+
+# Yarin approved these on 2026-12-03: migrate with less effort, and the operator is the team's.
+APPROVED_MIGRATION_TEXTS = (
+    "If gather_evidence says the query can never fire, say so first and recommend deleting the "
+    "rule; propose a migration card only if the user still asks for one.",
+    'When nothing fits exactly, put the best-fit value on the card with {source: "draft"} and say '
+    "which of the alert's values it comes from; the card marks it for the user to confirm. If no "
+    "value fits at all, tell the user which of the alert's values (its labels, node, message or "
+    "query) shows it. Propose the card in the same answer; don't stop to ask first.",
+    "Never invent a value the evidence doesn't support; a best-fit value goes on the card as a "
+    "draft.",
+    "When blocked_application is set, the V1 application is generic: put the best-fit product on "
+    "the card as a draft and say which of the alert's values it comes from.",
+    "When a V1 application names a part in a shape the split can't read, put the best-fit "
+    "product, part and node on the card as drafts and say which of the alert's values each comes "
+    "from.",
+    "The Appchi-$operator label is set by the server from the team's v2 operator, mapped by the "
+    "admins; never ask for it or choose it. If the team has none, say an admin must map one first.",
+)
+
+
+def test_the_approved_migration_texts_are_verbatim() -> None:
+    prompt = " ".join(build_system_prompt(SCHEMA).split())
+    for text in APPROVED_MIGRATION_TEXTS:
+        assert text in prompt
+    assert "Never invent a rule's contents." in prompt  # the assistant still reads the rule
+    assert "ask which one" not in prompt  # the operator is forced, never asked
+
+
+def test_no_model_facing_text_says_guess() -> None:
+    """Yarin, 2026-12-04: a best-fit value, never a guess. The prompt, the tool descriptions and
+    the server's problem texts, standard.py's validation messages included (re-review M3)."""
+    sources = Path(assistant.__file__).parent.parent.rglob("*.py")  # the whole icecream package
+    found = [str(p) for p in sources if "guess" in p.read_text(encoding="utf-8").lower()]
+    assert found == []
+    assert "guess" not in build_system_prompt(SCHEMA).lower()

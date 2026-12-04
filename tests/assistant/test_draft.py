@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
 from icecream.assistant.draft import validate_draft
 
 SCHEMA: dict[str, Any] = {
@@ -54,12 +52,12 @@ GOOD_ANNOTATIONS = {"message": "CPU above 90% for 10m on api"}
 
 
 def problems_by_field(labels: dict[str, Any], annotations: dict[str, Any]) -> dict[str, str]:
-    found = validate_draft(labels, annotations, SCHEMA, OPERATORS, shown=OPERATORS)
+    found = validate_draft(labels, annotations, SCHEMA, OPERATORS)
     return {p["field"]: p["problem"] for p in found}
 
 
 def test_valid_draft_has_no_problems() -> None:
-    assert validate_draft(GOOD_LABELS, GOOD_ANNOTATIONS, SCHEMA, OPERATORS, shown=[]) == []
+    assert validate_draft(GOOD_LABELS, GOOD_ANNOTATIONS, SCHEMA, OPERATORS) == []
 
 
 def test_reports_every_problem() -> None:
@@ -83,7 +81,10 @@ def test_operator_label_must_be_single_real_and_true() -> None:
     no_operator = {k: v for k, v in GOOD_LABELS.items() if k != "Appchi - payments"}
     assert "required" in problems_by_field(no_operator, GOOD_ANNOTATIONS)["Appchi-$operator"]
     invented = {**no_operator, "Appchi - nobody": "true"}
-    assert "Appchi - payments" in problems_by_field(invented, GOOD_ANNOTATIONS)["Appchi-$operator"]
+    assert (
+        "not one of this team's"
+        in problems_by_field(invented, GOOD_ANNOTATIONS)["Appchi-$operator"]
+    )
     two = {**GOOD_LABELS, "Appchi - platform": "true"}
     assert "only one" in problems_by_field(two, GOOD_ANNOTATIONS)["Appchi-$operator"]
     not_true = {**no_operator, "Appchi - payments": "yes"}
@@ -100,44 +101,16 @@ def test_label_in_the_wrong_place_is_reported() -> None:
     assert "label" in found["component"]
 
 
-def test_an_unknown_operator_names_only_the_shown_operators() -> None:
+def test_an_operator_that_is_not_the_teams_is_refused() -> None:
     labels = {**GOOD_LABELS, "Appchi - nope": "true"}
     del labels["Appchi - payments"]
-    problems = validate_draft(
-        labels, GOOD_ANNOTATIONS, SCHEMA, OPERATORS, shown=["Appchi - payments"]
-    )
+    problems = validate_draft(labels, GOOD_ANNOTATIONS, SCHEMA, OPERATORS)
     problem = next(p["problem"] for p in problems if p["field"] == "Appchi-$operator")
-    assert "Appchi - payments" in problem
-    # Other tenants' operators are never named.
-    assert "Appchi - platform" not in problem
+    assert problem == "'Appchi - nope' is not one of this team's v2 operators; use list_operators"
 
 
-def test_with_no_operator_to_show_it_says_to_ask() -> None:
-    labels = {**GOOD_LABELS, "Appchi - nope": "true"}
-    del labels["Appchi - payments"]
-    problems = validate_draft(labels, GOOD_ANNOTATIONS, SCHEMA, OPERATORS, shown=[])
-    problem = next(p["problem"] for p in problems if p["field"] == "Appchi-$operator")
-    assert "Appchi - platform" not in problem and "Appchi - payments" not in problem
-    assert "ask" in problem.lower()
-
-
-def test_an_unknown_operator_with_nothing_shown_names_no_operator() -> None:
-    labels = {**GOOD_LABELS, "Appchi - nope": "true"}
-    del labels["Appchi - payments"]
-    problems = validate_draft(labels, GOOD_ANNOTATIONS, SCHEMA, OPERATORS, shown=[])
-    problem = next(p["problem"] for p in problems if p["field"] == "Appchi-$operator")
-    assert not any(operator in problem for operator in OPERATORS)
-
-
-def test_shown_has_no_default() -> None:
-    # A caller that forgets it must fail, not echo every operator there is.
-    with pytest.raises(TypeError):
-        validate_draft(GOOD_LABELS, GOOD_ANNOTATIONS, SCHEMA, OPERATORS)  # type: ignore[call-arg]
-
-
-def test_validation_still_uses_the_full_list() -> None:
-    # A team's first migration: its operator is on no visible rule yet.
+def test_any_of_the_teams_operators_is_valid() -> None:
     labels = {**GOOD_LABELS}
     del labels["Appchi - payments"]
     labels["Appchi - platform"] = "true"
-    assert validate_draft(labels, GOOD_ANNOTATIONS, SCHEMA, OPERATORS, shown=[]) == []
+    assert validate_draft(labels, GOOD_ANNOTATIONS, SCHEMA, OPERATORS) == []

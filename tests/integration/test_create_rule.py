@@ -175,7 +175,15 @@ def test_new_rule_listed_outside_team_folders(
 
     outside = next(s for s in page["sections"] if s["folder"] is None)
     [row] = [r for r in outside["rules"] if r["uid"] == NEW]
-    assert (row["new"], row["state"], row["schema"], row["title"]) == (True, "v2", "v2", TITLE)
+    # Its placeholder query (`vector(0) == 1`) can never fire until someone writes one (Yarin
+    # accepted it, 2026-12-03): V2, should be deleted, with Can't fire.
+    assert (row["new"], row["state"], row["schema"], row["title"]) == (
+        True,
+        "v2_delete",
+        "v2",
+        TITLE,
+    )
+    assert row["problems"] == ["cant_fire"]
     assert row["folder"]["uid"] == DST
     # The team's own folder lists no such rule.
     inside = next(s for s in page["sections"] if s["folder"] and s["folder"]["uid"] == SRC)

@@ -4122,6 +4122,7 @@
       "Problem": {
         "type": "string",
         "enum": [
+          "cant_fire",
           "heartbeat",
           "generic_message",
           "critical_no_runbook",

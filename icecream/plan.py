@@ -1,5 +1,5 @@
-"""The Action plan screen (ICE-14; AP-1 to AP-5): what to do first, every v1 rule that fired in its
-lane, and the v2 rules that need work.
+"""The Action plan screen (ICE-14; AP-1 to AP-5): what to do first, every v1 rule that fired (or can
+never fire, `cant_fire.py`) in its lane, and the v2 rules that need work.
 
 Pure: `build_plan` takes what the route reads. The alerts are the chosen week's, filtered by
 application (AP-5); a rule's lane, To do and state are today's (RS-6), so a rule that fired in an
@@ -14,7 +14,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 
 from icecream.contract.models import LaneColumn, Plan, PlanRow, State, Todo
-from icecream.rules import TeamRules, viewable_uids
+from icecream.rules import TeamRules, listed, viewable_uids
 from icecream.states import (
     LANES,
     PlanCandidate,
@@ -43,9 +43,11 @@ def build_plan(
     latest: bool,
     may_view: Mapping[str, bool],
     applications: Sequence[str] = (),
+    app: str | None = None,
 ) -> Plan:
-    """`groups` are the chosen week's (already filtered by application), `week` None the empty
-    form for a team with no week, `may_view` has an answer for each of `rules.folders`."""
+    """`groups` are the chosen week's (already filtered by `app`, the application), `week` None
+    the empty form for a team with no week, `may_view` has an answer for each of
+    `rules.folders`."""
     alerts = v2_alerts = v2_meeting = 0
     fired: defaultdict[str, list[RuleGroup]] = defaultdict(list)  # one pass, not one a rule
     for group in groups:
@@ -58,6 +60,13 @@ def build_plan(
             v2_alerts += group.alerts
             if v2_category(group.mask & ~fixed, group.checked) == "meets_standard":
                 v2_meeting += group.alerts
+
+    # A rule whose query can never fire never fires, yet it is in the Delete lane today: under the
+    # same application filter as the alerts, and not in the empty form (no week, no cards).
+    for dead in listed(rules) if week is not None else []:
+        application = dead.rule.labels.get("application") if dead.rule else None
+        if dead.facts.cant_fire and (app is None or application == app):
+            fired.setdefault(dead.uid, [])
 
     visible = set(viewable_uids(rules, may_view))
     total: Counter[State] = Counter()  # rules in each lane or v2 state, the hidden ones too
@@ -74,7 +83,7 @@ def build_plan(
             lane_alerts += sum(group.alerts for group in mine if group.schema == "v1")
         if uid not in visible:
             continue
-        open_bits = 0
+        open_bits = view.facts.bits
         for group in mine:
             open_bits |= group.mask & ~view.facts.fixed_mask
         row = PlanRow(

@@ -641,13 +641,14 @@ def test_the_card_calls_migrate_as_the_person_keeping_the_original(
         )
 
     monkeypatch.setattr(routes, "migrate", fake)
-    response = logged_in.post("/api/assistant/migrations/o1", json=CARD)
+    response = logged_in.post("/api/assistant/migrations/o1", json={**CARD, "policy": "Appchi - x"})
     assert response.status_code == 200
     assert response.json()["copy"] == {"uid": "c1", "title": "Broker down-v2"}
     [(login, uid, body, kwargs)] = seen
     assert (login, uid, kwargs) == ("alice", "o1", {"created_via": "assistant"})
     assert (body.folder_url, body.delete_original, body.updated) == (None, False, CARD["updated"])
-    assert (body.team, body.values, body.policy) == (CARD["team"], CARD["values"], CARD["policy"])
+    # the server's operator for t1, not the card's "Appchi - x"
+    assert (body.team, body.values, body.policy) == (CARD["team"], CARD["values"], "Appchi - ops")
 
 
 # EA-4: what injected text can steer, and what one person can spend
@@ -830,27 +831,22 @@ def test_a_turn_stops_when_the_person_leaves(
     assert app.state.assistant.in_flight == set()
 
 
-def test_a_card_for_an_operator_the_person_cannot_see_is_refused(
+def test_a_card_gets_the_teams_operator_whatever_is_named(
     logged_in: TestClient, mock: respx.MockRouter
 ) -> None:
-    """M1: an operator that exists, on none of the person's rules, only when they named it."""
+    """The admins mapped team t1 to "Appchi - ops": the server sets it, never the model's."""
     mock_rule(mock)
-    mock.get(f"{COMPLIANCE}/api/v1/notification-policies").respond(
-        json={"policies": ["Appchi - ops", "Appchi - vendorx"]}
-    )
     draft = {
         **DRAFT,
         "labels": {"Send-Alert": "true", "Appchi - vendorx": "true", "component": "broker"},
     }
     open_rule = {"rule_url": f"{GRAFANA}/alerting/grafana/o1/view", "team": "t1"}
     mock.post(LLM).mock(
-        side_effect=[llm_tool_call("propose_migration", draft), llm_text("Review the card.")] * 2
+        side_effect=[llm_tool_call("propose_migration", draft), llm_text("Review the card.")]
     )
-    steered = ask("Migrate this rule, component broker", **open_rule)
-    assert logged_in.post("/api/assistant/chat", json=steered).json()["migrations"] == []
     named = ask("Migrate this rule, component broker, use Appchi - vendorx", **open_rule)
     [card] = logged_in.post("/api/assistant/chat", json=named).json()["migrations"]
-    assert card["policy"] == "Appchi - vendorx"
+    assert card["policy"] == "Appchi - ops"
 
 
 def test_mount_says_the_assistant_is_on_and_names_only_the_model(

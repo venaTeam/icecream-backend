@@ -14,6 +14,7 @@ import respx
 
 from icecream.assistant.evidence import collect
 from icecream.assistant.evidence.collect import rule_evidence
+from icecream.assistant.evidence.extract import evidence_json
 from icecream.assistant.grafana import AssistantGrafana
 from tests.assistant.helpers import SCHEMA, SCHEMA_A7, eval_result
 from tests.conftest import ADMIN_TOKEN, GRAFANA, grafana_rule
@@ -153,6 +154,23 @@ async def test_a_classic_condition_is_marked(
     evidence = await rule_evidence(grafana, rule, schema=SCHEMA)
     assert evidence.classic is True
     assert (await rule_evidence(grafana, v1_rule(), schema=SCHEMA)).classic is False
+
+
+async def test_a_query_that_can_never_fire_is_marked(
+    grafana: AssistantGrafana, mock: respx.MockRouter
+) -> None:
+    mock.get(GROUP).respond(json=group())
+    mock.post(EVAL).respond(json={"results": {}})
+    live_rule = {**v1_rule(), "condition": "A"}
+    rule = {
+        **live_rule,
+        "data": [{"refId": "A", "datasourceUid": "ds", "model": {"expr": "vector(0)"}}],
+    }
+    dead = await rule_evidence(grafana, rule, schema=SCHEMA)
+    assert dead.query_can_never_fire is True
+    assert evidence_json(dead)["query_can_never_fire"] is True
+    live = await rule_evidence(grafana, live_rule, schema=SCHEMA)
+    assert evidence_json(live)["query_can_never_fire"] is False
 
 
 # Addendum 7: the application split, spelled as a V2 rule in the rule's group spells it.

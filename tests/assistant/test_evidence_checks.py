@@ -158,7 +158,10 @@ def test_plain_value_from_a_single_valued_label() -> None:
 
 def test_plain_value_rejected_when_series_carry_several() -> None:
     _, reason = check("site", "tlv", {"source": "query", "label": "dc"}, turn(SITES))
-    assert reason == "the series carry several values; use the template or ask"
+    assert reason == (
+        "the series carry several values; use the template, or put the best-fit value on the "
+        "card as a draft and say which of the alert's values it comes from"
+    )
 
 
 def test_prefix_maps_prod_to_production() -> None:
@@ -359,7 +362,10 @@ def test_severity_v1_label_mapped() -> None:
 def test_generic_application_cannot_be_cited() -> None:
     e = a7_evidence(blocked="Unknown")
     _, reason = check7("application", "Unknown", {"source": "v1_label", "label": "application"}, e)
-    assert reason == "the V1 application is generic; ask the user"
+    assert reason == (
+        "the V1 application is generic; put the best-fit product on the card as a draft and say "
+        "which of the alert's values it comes from"
+    )
 
 
 def test_runbook_needs_http_and_the_quote() -> None:
@@ -541,13 +547,18 @@ def test_sibling_checked() -> None:
     assert chk("site", "hfa", {"source": "sibling"}, e)[1]
 
 
-def test_draft_only_for_impact() -> None:
+def test_any_field_may_be_a_draft() -> None:
+    """The assistant's best guess goes on the card as a draft for the user to confirm."""
     e = ev8()
-    assert chk("impact", "Checkout is down for all buyers", {"source": "draft"}, e) == (
-        {"source": "draft"},
-        None,
-    )
-    assert chk("site", "tlv", {"source": "draft"}, e)[1]
+    draft = ({"source": "draft"}, None)
+    assert chk("impact", "Checkout is down for all buyers", {"source": "draft"}, e) == draft
+    assert chk("site", "tlv", {"source": "draft"}, e) == draft
+    assert chk("application", "kafka", {"source": "draft"}, e) == draft
+    assert chk("message", "Broker down on broker-3", {"source": "draft"}, e) == draft
+    assert chk("message", "Broker down", None, e) == (None, None)
+    # A draft is still held to what no source may give.
+    assert chk("site", "{{ $labels.dc }}", {"source": "draft"}, e)[1]
+    assert chk("Runbook_url", "see the wiki", {"source": "draft"}, e)[1]
 
 
 def test_draft_refused_when_rule_states_impact() -> None:

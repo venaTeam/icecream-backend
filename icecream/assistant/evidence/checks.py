@@ -50,7 +50,14 @@ def allowed_match(value: str, allowed: list[str]) -> str | None:
 RULE_BOUND = frozenset({"v1_label", "query", "message", "query_filter", "sibling"})
 SOURCES = RULE_BOUND | {"user", "known_values", "guide", "draft"}
 STATES_IMPACT = "the rule states its impact; quote it"
-SEVERAL_VALUES = "the series carry several values; use the template or ask"
+GENERIC_APPLICATION = (
+    "the V1 application is generic; put the best-fit product on the card as a draft and say "
+    "which of the alert's values it comes from"
+)
+SEVERAL_VALUES = (
+    "the series carry several values; use the template, or put the best-fit value on the card "
+    "as a draft and say which of the alert's values it comes from"
+)
 GATHER_FIRST = "gather_evidence for this rule first"
 
 
@@ -82,12 +89,12 @@ def check_evidence(
 ) -> Result:
     """(resolved evidence for the card, None) when accepted; (None, reason) when not.
 
-    Fields outside EVIDENCE_FIELDS need no evidence: (None, None). LABELLED_FIELDS need none
-    either, but evidence given for them is checked.
+    Fields outside EVIDENCE_FIELDS need no evidence: (None, None), or a draft when cited as
+    one. LABELLED_FIELDS need none either, but evidence given for them is checked. Any field may
+    be the assistant's draft, which the card marks for the user to confirm.
     """
-    if field_name == "impact" and (
-        evidence is None or (isinstance(evidence, dict) and evidence.get("source") == "draft")
-    ):
+    drafted = isinstance(evidence, dict) and evidence.get("source") == "draft"
+    if field_name == "impact" and (evidence is None or drafted):
         # An impact with no source is the assistant's own draft, and says so (Addendum 8).
         found = turn.by_rule.get(rule_uid or "")
         if found is not None and (found.impact_line or "impact" in found.texts):
@@ -96,7 +103,7 @@ def check_evidence(
     if field_name in LABELLED_FIELDS and evidence is None:
         return None, None
     if field_name not in EVIDENCE_FIELDS and field_name not in LABELLED_FIELDS:
-        return None, None
+        return ({"source": "draft"} if drafted else None), None
     if not isinstance(evidence, dict) or evidence.get("source") not in SOURCES:
         return None, (
             f"evidence is required for {field_name}; call gather_evidence and cite it as "
@@ -106,8 +113,6 @@ def check_evidence(
     value = proposed.strip()
     source = evidence["source"]
     allowed = allowed_values(schema, field_name)
-    if source == "draft":
-        return None, "a draft can back an impact only"
     if source == "guide":
         # The assistant's own judgement, per the guide: severity only (Addendum 7).
         if field_name != "severity":
@@ -116,9 +121,11 @@ def check_evidence(
     if field_name == "Runbook_url" and not is_http_url(value):
         return None, "a runbook must be an http(s) URL"
     if field_name == "application" and source != "user" and is_blocked_application(value):
-        return None, "the V1 application is generic; ask the user"
+        return None, GENERIC_APPLICATION
     if "{{" in value and source not in ("query", "sibling"):
         return None, "a template can only come from the query's series labels"
+    if source == "draft":
+        return {"source": "draft"}, None
     if source in RULE_BOUND:
         found = turn.by_rule.get(rule_uid or "")
         if found is None:
@@ -126,7 +133,7 @@ def check_evidence(
         if source == "v1_label" and evidence.get("split"):
             return _split(field_name, value, found)
         if source == "v1_label" and field_name == "application" and found.blocked_application:
-            return None, "the V1 application is generic; ask the user"
+            return None, GENERIC_APPLICATION
         if source == "v1_label":
             resolved, reason = _v1_label(field_name, value, evidence, found, allowed)
             if resolved is not None and field_name == "Runbook_url":
@@ -234,7 +241,9 @@ def _query(
             if found.query_unavailable == "no_series" and key in found.label_refs:
                 return {"source": "message_ref", "label": key}, None
             return None, (
-                f"the query's series couldn't be read ({found.query_unavailable}); ask the user"
+                f"the query's series couldn't be read ({found.query_unavailable}); put the "
+                "best-fit value on the card as a draft and say which of the alert's values it "
+                "comes from"
             )
         stats = query.labels.get(key)
         if stats is None or stats.present_on != query.series_count:

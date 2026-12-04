@@ -7,13 +7,14 @@ running it.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, date, datetime, timedelta
 
 from icecream.contract.models import Plan, PlanRow
 from icecream.grafana.access import FolderViews
 from icecream.overview import build_overview
 from icecream.plan import build_plan
-from icecream.rules import TeamRules, team_uids
+from icecream.rules import TeamRules, rule_page, rules_page, team_uids
 from icecream.states import LANES, Bit
 from icecream.weekly import RuleGroup, Week
 from tests.fixtures.mock_checkout import RULES
@@ -365,3 +366,49 @@ def test_an_alert_with_no_rule_is_in_the_total_and_on_no_card() -> None:
 
     assert result.alerts == 17
     assert [c.total for c in result.lanes] == [1, 2, 2, 1]
+
+
+def test_a_rule_that_cant_fire_is_in_the_delete_lane_on_every_screen() -> None:
+    """A quiet rule whose query can never fire: Delete lane in the plan, the rules list, the
+    counts and the rule page, with the Can't fire problem first."""
+    dead = dataclasses.replace(live_rule("dead", "Dead rule", "ckt-api"), cant_fire=True)
+    rules = build(snapshot(dead))
+    assert rules.state("dead") == "delete_first"
+    result = plan(rules)
+    column = next(c for c in result.lanes if c.lane == "delete_first")
+    card = next(row for row in column.rules if row.rule.uid == "dead")
+    assert (card.todo, card.rule.problems, card.rule.alerts) == ("delete_rule", ["cant_fire"], 0)
+    assert column.total == 2  # `disk` and the dead rule
+    page = rules_page(team(*TEAM_FOLDERS), rules, groups(), snapshot(dead), MAY)
+    assert page.counts["delete_first"] == 2
+    row = next(r for s in page.sections for r in s.rules if r.uid == "dead")
+    assert (row.state, row.problems) == ("delete_first", ["cant_fire"])
+    found = rule_page(rules, "dead", groups(), [], snapshot(dead), MAY)
+    assert found.what_to_fix == ["cant_fire"]
+
+
+def _dead(application: str) -> TeamRules:
+    rule = live_rule("dead", "Dead rule", "ckt-api")
+    return build(
+        snapshot(dataclasses.replace(rule, labels={"application": application}, cant_fire=True))
+    )
+
+
+def _delete_lane(result: Plan) -> tuple[int, list[str]]:
+    column = next(c for c in result.lanes if c.lane == "delete_first")
+    return column.total, [row.rule.uid for row in column.rules]
+
+
+def test_the_application_filter_applies_to_a_rule_that_cant_fire() -> None:
+    """AP-5: a filtered plan's Delete lane holds only that application's dead rules."""
+    rules = _dead("coupons")
+    assert "dead" in _delete_lane(plan(rules, app="coupons"))[1]
+    total, uids = _delete_lane(plan(rules, week_groups=[], app="payments"))
+    assert "dead" not in uids and total == 0
+    assert "dead" in _delete_lane(plan(rules))[1]  # no filter
+
+
+def test_with_no_week_the_lane_totals_and_cards_agree() -> None:
+    """The empty form (a team with no week): no card, so no rule counted either."""
+    result = plan(_dead("coupons"), week=None, week_groups=[], may_view={})
+    assert all((column.total, column.rules) == (0, []) for column in result.lanes)

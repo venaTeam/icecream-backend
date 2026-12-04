@@ -1,6 +1,6 @@
 # Assistant answer-quality eval
 
-28 chat cases (`cases.json`) sent to a running Icecream backend's `POST /api/assistant/chat`,
+30 chat cases (`cases.json`) sent to a running Icecream backend's `POST /api/assistant/chat`,
 graded from each answer's reply, cards and steps. It never calls the card's create
 (`/api/assistant/migrations/{uid}`), so nothing is migrated.
 
