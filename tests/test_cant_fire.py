@@ -22,21 +22,44 @@ def rule(*data: dict[str, Any], condition: str = "C") -> dict[str, Any]:
     return {"condition": condition, "data": list(data)}
 
 
-def reduce_threshold(query: dict[str, Any]) -> dict[str, Any]:
-    """The usual shape: A is the query, B reduces it, C compares."""
+def reduce_threshold(query: dict[str, Any], above: float = 1) -> dict[str, Any]:
+    """The usual shape: A is the query, B reduces it, C compares it with `above`."""
+    evaluator = {"evaluator": {"type": "gt", "params": [above]}}
     return rule(
         query,
         expr("B", type="reduce", expression="A", reducer="last"),
-        expr("C", type="threshold", expression="B", conditions=[]),
+        expr("C", type="threshold", expression="B", conditions=[evaluator]),
     )
 
 
 @pytest.mark.parametrize(
     "text",
-    ["vector(0)", "vector(1) == 2", " vector( 1 ) > bool 2 ", "scalar(vector(3)) * 1e3 + .5"],
+    ["vector(0)", "vector(0) == 1", "vector(1) == 2", " vector( 1 ) > bool 2 ", "-vector(3) * 1e3"],
 )
-def test_a_constant_promql_query_can_never_fire(text: str) -> None:
+def test_a_constant_promql_query_that_is_false_can_never_fire(text: str) -> None:
     assert query_can_never_fire(reduce_threshold(prom("A", text)))
+
+
+@pytest.mark.parametrize("text", ["vector(0) == 1", "vector(1) == 2", "vector(0)"])
+def test_a_constant_condition_that_is_false_or_empty_can_never_fire(text: str) -> None:
+    assert query_can_never_fire(rule(prom("A", text), condition="A"))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        rule(prom("A", "vector(1)"), condition="A"),  # the watchdog
+        rule(prom("A", "vector(1) > 0"), condition="A"),
+        rule(prom("A", "vector(2) * 3 == 6"), condition="A"),
+        reduce_threshold(prom("A", "vector(5)")),  # 5 > 1
+        reduce_threshold(prom("A", "scalar(vector(3)) * 1e3 + .5")),
+        rule(expr("A", type="math", expression="1 > 0"), condition="A"),
+        rule(prom("A", "vector(1)"), expr("C", type="math", expression="$A + 1 > 1")),
+    ],
+)
+def test_an_always_true_constant_is_never_flagged(case: dict[str, Any]) -> None:
+    """A watchdog fires by design: it can meet its condition."""
+    assert not query_can_never_fire(case)
 
 
 def test_math_over_constant_queries_can_never_fire() -> None:
@@ -54,9 +77,9 @@ def test_math_with_no_data_source_query_can_never_fire() -> None:
     assert query_can_never_fire(build_skeleton_rule("f", "t", {}, {}))
 
 
-def test_classic_conditions_over_a_constant_can_never_fire() -> None:
+def test_classic_conditions_are_not_evaluated() -> None:
     classic = expr("C", type="classic_conditions", conditions=[{"query": {"params": ["A"]}}])
-    assert query_can_never_fire(rule(prom("A", "vector(0)"), classic))
+    assert not query_can_never_fire(rule(prom("A", "vector(0)"), classic))
 
 
 @pytest.mark.parametrize(
@@ -103,6 +126,14 @@ def test_only_the_queries_the_condition_reads_count() -> None:
         rule(prom("A", None), expr("C", type="threshold", expression="A")),
         rule(expr("C", type="classic_conditions", conditions=[{"query": {}}])),
         rule(expr("C", type="reduce", expression="")),
+        rule(expr("C", type="math", expression="")),
+        rule(  # a cycle
+            expr("A", type="math", expression="$B"),
+            expr("B", type="math", expression="$A"),
+            condition="A",
+        ),
+        rule(prom("A", "vector(0)"), expr("C", type="reduce", expression="A", reducer="count")),
+        rule(prom("A", "1 == 2"), condition="A"),  # PromQL needs bool here
     ],
 )
 def test_an_unparsable_rule_is_never_flagged(broken: dict[str, Any]) -> None:
