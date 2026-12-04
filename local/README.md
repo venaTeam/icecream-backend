@@ -95,11 +95,13 @@ poetry run python local/seed_grafana.py
 
 The seed uses Grafana's HTTP API rather than file provisioning, because rules loaded from files
 cannot be edited through the API, and Icecream edits and deletes rules. The data is the Icecream
-mock's invented sample in `local/sample/mock_teams.json` (six teams, 71 rules). It creates:
+mock's invented sample in `local/sample/mock_teams.json` (six teams, 71 rules), and the five cloud
+teams of `local/sample/cloud_teams.json` (44 rules, below). It creates:
 
 - the data source `local-prom` (the Prometheus above);
-- the sample's 10 folders, titled as the sample has them (`ckt-api` is "Checkout / API");
-- a contact point and a policy route for each of the sample's 8 `Appchi - <operator>` policies,
+- the sample's 10 folders and the cloud teams' 9, titled as the sample has them (`ckt-api` is "Checkout / API");
+- a contact point and a policy route for each of the sample's 8 `Appchi - <operator>` policies
+  and the cloud teams' 5,
   which the policy picker lists;
 - every rule of every team, with the mock's UID, title, folder, labels and annotations, in the
   group `local`. A v1 rule has no `Send-Alert` (its shape is a placeholder, see below). A v2 rule
@@ -123,6 +125,34 @@ The seed never deletes. Folders and rules from an older seed (`checkout`, `data`
 until you reset (below).
 Delete the old `checkout` and `data` folders in Grafana (that deletes their rules), or reset
 (below), and Grafana holds exactly the sample's rules.
+
+## The five cloud teams
+
+`local/sample/cloud_teams.json` is written for Icecream, not exported from the mock: Streaming
+Platform, Compute, OpenShift Platform, Object Storage (S3) and LLM Platform (LLM API), each with its
+v1 operators mapped onto one `Appchi - <operator>`, 44 rules in 9 folders (6 migrated, with their
+`-v2` copies), panels, and a week of alerts. The Grafana seed above holds their rules. Two of them,
+`cmp-swap` and `llm-provider-timeouts`, query a constant and show as Can't fire.
+
+Their SQL rows and weeks come from admin. In its checkout, on `icecream_local`:
+
+```bash
+export SQL_DATABASE=icecream_local ADMIN_REGISTRY_PATH=
+CLOUD=../icecream-backend/local/sample/cloud_teams.json
+poetry run python scripts/load_icecream_sample.py --sample $CLOUD --teams-only \
+  --grafana-url http://127.0.0.1:3400
+poetry run python scripts/load_icecream_mock_alerts.py --sample $CLOUD --id-prefix icecream-cloud- \
+  --weeks 4 --grafana-url http://127.0.0.1:3400
+# for each team and each --run-at 2026-11-23T00:00:00Z and 2026-11-30T00:00:00Z, with the model
+# (LLM_PROVIDER=anthropic, LLM_MODEL=claude-opus-5-5, LLM_API_KEY in the environment):
+poetry run alerts-bi-admin run --team streaming --run-at 2026-11-23T00:00:00Z --database icecream_local
+poetry run alerts-bi-admin publish --run-id <run id> --database icecream_local
+```
+
+The first writes the teams, their operators, folders, panels and migrated rules, and no week. The
+second appends their alerts to ES for the four weeks from Monday 2 November 2026, under ids that start
+with `icecream-cloud-`; running it again deletes only those. `stack.py up` does neither: reloading
+the teams deletes their runs.
 
 ## Run the backend against it
 

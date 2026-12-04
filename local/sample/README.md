@@ -14,3 +14,7 @@ node local/sample/export_mock.mjs <tmp>/app.js
 The JSON is the source, not the script. Do not re-run the export to change the data; edit `mock_teams.json`. `export_mock.mjs` only records how the file was made.
 
 `node:vm` is not a security boundary: run the script only on our own committed mock `app.js`.
+
+`cloud_teams.json` is not from the mock. It holds five cloud teams written for Icecream in the same
+shape (plus each team's `panels`), with generic infrastructure names only. It is the source: edit it
+directly. See `local/README.md`, "The five cloud teams".

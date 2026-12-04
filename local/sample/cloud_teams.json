@@ -1,0 +1,1557 @@
+{
+ "grafana": "https://grafana.example.com",
+ "folders": {
+  "strm-kafka": "Streaming / Kafka",
+  "strm-nifi": "Streaming / NiFi",
+  "cmp-linux": "Compute / Linux VMs",
+  "cmp-windows": "Compute / Windows VMs",
+  "ocp-cluster": "OpenShift / Cluster",
+  "ocp-workloads": "OpenShift / Workloads",
+  "s3-buckets": "Object Storage / Buckets",
+  "llm-api": "LLM Platform / API",
+  "llm-providers": "LLM Platform / Providers"
+ },
+ "policies": [
+  "Appchi - streaming",
+  "Appchi - compute",
+  "Appchi - openshift",
+  "Appchi - storage",
+  "Appchi - llm"
+ ],
+ "teams": [
+  {
+   "id": "streaming",
+   "name": "Streaming Platform",
+   "v1ops": [
+    "STREAMING",
+    "kafka-ops",
+    "nifi_svc"
+   ],
+   "v2ops": [
+    "Appchi - streaming"
+   ],
+   "folders": [
+    "https://grafana.example.com/dashboards/f/strm-kafka/streaming-kafka",
+    "https://grafana.example.com/dashboards/f/strm-nifi/streaming-nifi"
+   ],
+   "rules": {
+    "strm-under-replicated": {
+     "id": "strm-under-replicated",
+     "uid": "strm-under-replicated",
+     "title": "Kafka under-replicated partitions",
+     "folder": "strm-kafka",
+     "schema": "v1",
+     "migrated": true,
+     "obs": {
+      "application": "kafka",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "critical",
+      "message": "Under-replicated partitions on {{ $labels.instance }}",
+      "object": "broker"
+     },
+     "migratedBy": "dana.k",
+     "migratedAt": "12 Nov 2026"
+    },
+    "strm-under-replicated-v2": {
+     "id": "strm-under-replicated-v2",
+     "uid": "strm-under-replicated-v2",
+     "title": "Kafka under-replicated partitions-v2",
+     "folder": "strm-kafka",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "broker",
+      "application": "kafka",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "critical",
+      "message": "Under-replicated partitions on {{ $labels.instance }}",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - streaming"
+     },
+     "copyOf": "strm-under-replicated"
+    },
+    "strm-offline-partitions": {
+     "id": "strm-offline-partitions",
+     "uid": "strm-offline-partitions",
+     "title": "Kafka offline partitions",
+     "folder": "strm-kafka",
+     "schema": "v1",
+     "migrated": true,
+     "obs": {
+      "application": "kafka",
+      "severity": "critical",
+      "message": "Offline partitions on cluster {{ $labels.cluster }}",
+      "object": "controller"
+     },
+     "migratedBy": "dana.k",
+     "migratedAt": "12 Nov 2026"
+    },
+    "strm-offline-partitions-v2": {
+     "id": "strm-offline-partitions-v2",
+     "uid": "strm-offline-partitions-v2",
+     "title": "Kafka offline partitions-v2",
+     "folder": "strm-kafka",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "controller",
+      "application": "kafka",
+      "severity": "critical",
+      "message": "Offline partitions on cluster {{ $labels.cluster }}",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - streaming"
+     },
+     "copyOf": "strm-offline-partitions"
+    },
+    "strm-consumer-lag": {
+     "id": "strm-consumer-lag",
+     "uid": "strm-consumer-lag",
+     "title": "Kafka consumer lag",
+     "folder": "strm-kafka",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.consumergroup }}",
+      "severity": "warning",
+      "message": "Consumer group {{ $labels.consumergroup }} lag above 50k",
+      "object": "consumer"
+     }
+    },
+    "strm-isr-shrink": {
+     "id": "strm-isr-shrink",
+     "uid": "strm-isr-shrink",
+     "title": "Kafka ISR shrink",
+     "folder": "strm-kafka",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "kafka",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "high",
+      "message": "Kafka alert",
+      "object": "broker"
+     }
+    },
+    "strm-broker-disk": {
+     "id": "strm-broker-disk",
+     "uid": "strm-broker-disk",
+     "title": "Kafka broker disk > 85%",
+     "folder": "strm-kafka",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "kafka",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "high",
+      "message": "Broker disk {{ $value }}% full on {{ $labels.instance }}",
+      "object": "disk"
+     }
+    },
+    "strm-produce-latency": {
+     "id": "strm-produce-latency",
+     "uid": "strm-produce-latency",
+     "title": "Kafka produce latency p99",
+     "folder": "strm-kafka",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "broker",
+      "application": "kafka",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "warning",
+      "message": "Produce p99 latency above 500 ms on {{ $labels.instance }}",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - streaming",
+      "impact": "Producers back off and events arrive late",
+      "Runbook_url": "https://runbooks.example.com/kafka/produce-latency"
+     }
+    },
+    "nifi-backpressure": {
+     "id": "nifi-backpressure",
+     "uid": "nifi-backpressure",
+     "title": "NiFi connection backpressure",
+     "folder": "strm-nifi",
+     "schema": "v1",
+     "migrated": true,
+     "obs": {
+      "application": "nifi",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "high",
+      "message": "Backpressure on connection {{ $labels.connection }}",
+      "object": "connection"
+     },
+     "migratedBy": "omer.s",
+     "migratedAt": "18 Nov 2026"
+    },
+    "nifi-backpressure-v2": {
+     "id": "nifi-backpressure-v2",
+     "uid": "nifi-backpressure-v2",
+     "title": "NiFi connection backpressure-v2",
+     "folder": "strm-nifi",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "connection",
+      "application": "nifi",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "high",
+      "message": "Backpressure on connection {{ $labels.connection }}",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - streaming"
+     },
+     "copyOf": "nifi-backpressure"
+    },
+    "nifi-node-disconnected": {
+     "id": "nifi-node-disconnected",
+     "uid": "nifi-node-disconnected",
+     "title": "NiFi node disconnected",
+     "folder": "strm-nifi",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "nifi",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "critical",
+      "message": "NiFi node {{ $labels.instance }} disconnected from the cluster",
+      "object": "node"
+     }
+    },
+    "nifi-content-repo": {
+     "id": "nifi-content-repo",
+     "uid": "nifi-content-repo",
+     "title": "NiFi content repository > 80%",
+     "folder": "strm-nifi",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "nifi",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "high",
+      "message": "Content repository {{ $value }}% full on {{ $labels.instance }}",
+      "object": "content-repository"
+     }
+    },
+    "strm-alive": {
+     "id": "strm-alive",
+     "uid": "strm-alive",
+     "title": "Streaming heartbeat",
+     "folder": "strm-nifi",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "nifi",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "warning",
+      "message": "I am alive",
+      "object": "heartbeat"
+     }
+    }
+   },
+   "alerts": [
+    {
+     "id": "s1",
+     "msg": "Under-replicated partitions on kafka-03",
+     "app": "kafka",
+     "comp": "broker",
+     "schema": "v1",
+     "problems": [],
+     "events": 180,
+     "rule": "strm-under-replicated",
+     "active": "9 h",
+     "pattern": null,
+     "cycles": 6,
+     "node": "kafka-03"
+    },
+    {
+     "id": "s2",
+     "msg": "Under-replicated partitions on kafka-03",
+     "app": "kafka",
+     "comp": "broker",
+     "schema": "v2",
+     "problems": [
+      "Critical, no runbook"
+     ],
+     "events": 120,
+     "rule": "strm-under-replicated-v2",
+     "active": "9 h",
+     "pattern": null,
+     "cycles": 6,
+     "node": "kafka-03"
+    },
+    {
+     "id": "s3",
+     "msg": "Offline partitions on cluster events",
+     "app": "kafka",
+     "comp": "controller",
+     "schema": "v1",
+     "problems": [],
+     "events": 24,
+     "rule": "strm-offline-partitions",
+     "active": "40 min",
+     "pattern": null,
+     "cycles": 2
+    },
+    {
+     "id": "s4",
+     "msg": "Offline partitions on cluster events",
+     "app": "kafka",
+     "comp": "controller",
+     "schema": "v2",
+     "problems": [
+      "Critical, no runbook"
+     ],
+     "events": 20,
+     "rule": "strm-offline-partitions-v2",
+     "active": "40 min",
+     "pattern": null,
+     "cycles": 2
+    },
+    {
+     "id": "s5",
+     "msg": "Consumer group orders-consumer lag above 50k",
+     "app": "orders-consumer",
+     "comp": "consumer",
+     "schema": "v1",
+     "problems": [],
+     "events": 420,
+     "rule": "strm-consumer-lag",
+     "active": "1 d 2 h",
+     "pattern": "Flapping",
+     "cycles": 40
+    },
+    {
+     "id": "s6",
+     "msg": "Consumer group billing-consumer lag above 50k",
+     "app": "billing-consumer",
+     "comp": "consumer",
+     "schema": "v1",
+     "problems": [],
+     "events": 260,
+     "rule": "strm-consumer-lag",
+     "active": "14 h",
+     "pattern": "Flapping",
+     "cycles": 26
+    },
+    {
+     "id": "s7",
+     "msg": "Kafka alert",
+     "app": "kafka",
+     "comp": "broker",
+     "schema": "v1",
+     "problems": [
+      "Generic message"
+     ],
+     "events": 310,
+     "rule": "strm-isr-shrink",
+     "active": "1 d 4 h",
+     "pattern": null,
+     "cycles": 12,
+     "node": "kafka-01"
+    },
+    {
+     "id": "s8",
+     "msg": "Kafka alert",
+     "app": "kafka",
+     "comp": "broker",
+     "schema": "v1",
+     "problems": [
+      "Generic message"
+     ],
+     "events": 190,
+     "rule": "strm-isr-shrink",
+     "active": "16 h",
+     "pattern": null,
+     "cycles": 9,
+     "node": "kafka-02"
+    },
+    {
+     "id": "s9",
+     "msg": "Broker disk 91% full on kafka-canary",
+     "app": "kafka",
+     "comp": "disk",
+     "schema": "v1",
+     "problems": [
+      "Hidden in panel"
+     ],
+     "events": 400,
+     "rule": "strm-broker-disk",
+     "active": "2 d",
+     "pattern": null,
+     "cycles": 3,
+     "node": "kafka-canary"
+    },
+    {
+     "id": "s10",
+     "msg": "Broker disk 87% full on kafka-02",
+     "app": "kafka",
+     "comp": "disk",
+     "schema": "v1",
+     "problems": [],
+     "events": 90,
+     "rule": "strm-broker-disk",
+     "active": "6 h",
+     "pattern": null,
+     "cycles": 3,
+     "node": "kafka-02"
+    },
+    {
+     "id": "s11",
+     "msg": "Produce p99 latency above 500 ms on kafka-01",
+     "app": "kafka",
+     "comp": "broker",
+     "schema": "v2",
+     "problems": [],
+     "events": 60,
+     "rule": "strm-produce-latency",
+     "active": "3 h",
+     "pattern": null,
+     "cycles": 5,
+     "node": "kafka-01"
+    },
+    {
+     "id": "s12",
+     "msg": "Backpressure on connection ingest-to-enrich",
+     "app": "nifi",
+     "comp": "connection",
+     "schema": "v1",
+     "problems": [],
+     "events": 150,
+     "rule": "nifi-backpressure",
+     "active": "11 h",
+     "pattern": null,
+     "cycles": 8,
+     "node": "nifi-02"
+    },
+    {
+     "id": "s13",
+     "msg": "Backpressure on connection ingest-to-enrich",
+     "app": "nifi",
+     "comp": "connection",
+     "schema": "v2",
+     "problems": [],
+     "events": 110,
+     "rule": "nifi-backpressure-v2",
+     "active": "11 h",
+     "pattern": null,
+     "cycles": 8,
+     "node": "nifi-02"
+    },
+    {
+     "id": "s14",
+     "msg": "NiFi node nifi-03 disconnected from the cluster",
+     "app": "nifi",
+     "comp": "node",
+     "schema": "v1",
+     "problems": [],
+     "events": 36,
+     "rule": "nifi-node-disconnected",
+     "active": "1 h",
+     "pattern": null,
+     "cycles": 3,
+     "node": "nifi-03"
+    },
+    {
+     "id": "s15",
+     "msg": "I am alive",
+     "app": "nifi",
+     "comp": "heartbeat",
+     "schema": "v1",
+     "problems": [
+      "Heartbeat"
+     ],
+     "events": 1000,
+     "rule": "strm-alive",
+     "active": "1 d 20 h",
+     "pattern": null,
+     "cycles": 12,
+     "node": "nifi-01"
+    }
+   ],
+   "panels": [
+    {
+     "panel_id": "streaming-v1-main",
+     "schema": "v1",
+     "sql": "SELECT * FROM appchi_v1_hot WHERE operator IN ('STREAMING','kafka-ops','nifi_svc') AND node_name != 'kafka-canary'"
+    }
+   ]
+  },
+  {
+   "id": "compute",
+   "name": "Compute",
+   "v1ops": [
+    "COMPUTE",
+    "vm-ops"
+   ],
+   "v2ops": [
+    "Appchi - compute"
+   ],
+   "folders": [
+    "https://grafana.example.com/dashboards/f/cmp-linux/compute-linux-vms",
+    "https://grafana.example.com/dashboards/f/cmp-windows/compute-windows-vms"
+   ],
+   "rules": {
+    "cmp-linux-cpu": {
+     "id": "cmp-linux-cpu",
+     "uid": "cmp-linux-cpu",
+     "title": "Linux VM CPU > 90%",
+     "folder": "cmp-linux",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.app }}",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "high",
+      "message": "Alert triggered",
+      "object": "cpu"
+     }
+    },
+    "cmp-linux-mem": {
+     "id": "cmp-linux-mem",
+     "uid": "cmp-linux-mem",
+     "title": "Linux VM memory > 90%",
+     "folder": "cmp-linux",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.app }}",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "high",
+      "message": "Issue detected",
+      "object": "memory"
+     }
+    },
+    "cmp-fs-90": {
+     "id": "cmp-fs-90",
+     "uid": "cmp-fs-90",
+     "title": "Filesystem usage > 90%",
+     "folder": "cmp-linux",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.app }}",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "critical",
+      "message": "Disk full on {{ $labels.instance }} ({{ $labels.mountpoint }})",
+      "object": "filesystem"
+     }
+    },
+    "cmp-node-down": {
+     "id": "cmp-node-down",
+     "uid": "cmp-node-down",
+     "title": "VM node down",
+     "folder": "cmp-linux",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.app }}",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "critical",
+      "message": "Node {{ $labels.instance }} is down",
+      "object": "node"
+     }
+    },
+    "cmp-clock-drift": {
+     "id": "cmp-clock-drift",
+     "uid": "cmp-clock-drift",
+     "title": "Clock drift > 500 ms",
+     "folder": "cmp-linux",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.app }}",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "warning",
+      "message": "Clock on {{ $labels.instance }} drifted {{ $value }}s",
+      "object": "ntp"
+     }
+    },
+    "cmp-swap": {
+     "id": "cmp-swap",
+     "uid": "cmp-swap",
+     "title": "Swap usage > 80%",
+     "folder": "cmp-linux",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.app }}",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "warning",
+      "message": "Swap usage high on {{ $labels.instance }}",
+      "object": "memory"
+     }
+    },
+    "cmp-win-service": {
+     "id": "cmp-win-service",
+     "uid": "cmp-win-service",
+     "title": "Windows service stopped",
+     "folder": "cmp-windows",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.app }}",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "critical",
+      "message": "Service {{ $labels.name }} stopped on {{ $labels.instance }}",
+      "object": "service"
+     }
+    },
+    "cmp-win-disk": {
+     "id": "cmp-win-disk",
+     "uid": "cmp-win-disk",
+     "title": "Windows disk C: > 90%",
+     "folder": "cmp-windows",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.app }}",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "high",
+      "message": "Disk C: on {{ $labels.instance }} above 90%",
+      "object": "disk"
+     }
+    },
+    "cmp-win-cpu": {
+     "id": "cmp-win-cpu",
+     "uid": "cmp-win-cpu",
+     "title": "Windows VM CPU > 90%",
+     "folder": "cmp-windows",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "cpu",
+      "application": "{{ $labels.app }}",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "high",
+      "message": "CPU above 90% on {{ $labels.instance }} for 10 minutes",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - compute",
+      "impact": "Apps on the VM respond slowly",
+      "Runbook_url": "https://runbooks.example.com/compute/windows-cpu"
+     }
+    }
+   },
+   "alerts": [
+    {
+     "id": "c1",
+     "msg": "Alert triggered",
+     "app": "billing-api",
+     "comp": "cpu",
+     "schema": "v1",
+     "problems": [
+      "Generic message"
+     ],
+     "events": 240,
+     "rule": "cmp-linux-cpu",
+     "active": "10 h",
+     "pattern": null,
+     "cycles": 12,
+     "node": "vm-lnx-11"
+    },
+    {
+     "id": "c2",
+     "msg": "Alert triggered",
+     "app": "search-api",
+     "comp": "cpu",
+     "schema": "v1",
+     "problems": [
+      "Generic message"
+     ],
+     "events": 180,
+     "rule": "cmp-linux-cpu",
+     "active": "7 h",
+     "pattern": null,
+     "cycles": 10,
+     "node": "vm-lnx-14"
+    },
+    {
+     "id": "c3",
+     "msg": "Issue detected",
+     "app": "reports",
+     "comp": "memory",
+     "schema": "v1",
+     "problems": [
+      "Generic message"
+     ],
+     "events": 150,
+     "rule": "cmp-linux-mem",
+     "active": "6 h",
+     "pattern": null,
+     "cycles": 8,
+     "node": "vm-lnx-07"
+    },
+    {
+     "id": "c4",
+     "msg": "Disk full on vm-lnx-03 (/var)",
+     "app": "file-store",
+     "comp": "filesystem",
+     "schema": "v1",
+     "problems": [],
+     "events": 1200,
+     "rule": "cmp-fs-90",
+     "active": "6 d 22 h",
+     "pattern": "Stuck",
+     "cycles": 1,
+     "node": "vm-lnx-03"
+    },
+    {
+     "id": "c5",
+     "msg": "Node canary-vm-01 is down",
+     "app": "inventory",
+     "comp": "node",
+     "schema": "v1",
+     "problems": [
+      "Hidden in panel"
+     ],
+     "events": 600,
+     "rule": "cmp-node-down",
+     "active": "3 d",
+     "pattern": null,
+     "cycles": 4,
+     "node": "canary-vm-01"
+    },
+    {
+     "id": "c6",
+     "msg": "Node vm-lnx-20 is down",
+     "app": "inventory",
+     "comp": "node",
+     "schema": "v1",
+     "problems": [],
+     "events": 20,
+     "rule": "cmp-node-down",
+     "active": "25 min",
+     "pattern": null,
+     "cycles": 1,
+     "node": "vm-lnx-20"
+    },
+    {
+     "id": "c7",
+     "msg": "Clock on vm-lnx-09 drifted 0.8s",
+     "app": "ldap-proxy",
+     "comp": "ntp",
+     "schema": "v1",
+     "problems": [],
+     "events": 90,
+     "rule": "cmp-clock-drift",
+     "active": "4 h",
+     "pattern": null,
+     "cycles": 6,
+     "node": "vm-lnx-09"
+    },
+    {
+     "id": "c8",
+     "msg": "Service FileSyncSvc stopped on vm-win-04",
+     "app": "file-sync",
+     "comp": "service",
+     "schema": "v1",
+     "problems": [],
+     "events": 70,
+     "rule": "cmp-win-service",
+     "active": "3 h",
+     "pattern": null,
+     "cycles": 5,
+     "node": "vm-win-04"
+    },
+    {
+     "id": "c9",
+     "msg": "CPU above 90% on vm-win-02 for 10 minutes",
+     "app": "erp",
+     "comp": "cpu",
+     "schema": "v2",
+     "problems": [],
+     "events": 110,
+     "rule": "cmp-win-cpu",
+     "active": "5 h",
+     "pattern": null,
+     "cycles": 9,
+     "node": "vm-win-02"
+    },
+    {
+     "id": "c10",
+     "msg": "Disk C: on vm-win-02 above 90%",
+     "app": "erp",
+     "comp": "disk",
+     "schema": "v1",
+     "problems": [],
+     "events": 300,
+     "rule": "cmp-win-disk",
+     "active": "1 d",
+     "pattern": null,
+     "cycles": 6,
+     "node": "vm-win-02"
+    }
+   ],
+   "panels": [
+    {
+     "panel_id": "compute-v1-main",
+     "schema": "v1",
+     "sql": "SELECT * FROM appchi_v1_hot WHERE operator IN ('COMPUTE','vm-ops') AND node_name NOT LIKE 'canary-%'"
+    }
+   ]
+  },
+  {
+   "id": "openshift",
+   "name": "OpenShift Platform",
+   "v1ops": [
+    "OCP_PLATFORM",
+    "ocp-ops"
+   ],
+   "v2ops": [
+    "Appchi - openshift"
+   ],
+   "folders": [
+    "https://grafana.example.com/dashboards/f/ocp-cluster/openshift-cluster",
+    "https://grafana.example.com/dashboards/f/ocp-workloads/openshift-workloads"
+   ],
+   "rules": {
+    "ocp-node-notready": {
+     "id": "ocp-node-notready",
+     "uid": "ocp-node-notready",
+     "title": "Node NotReady",
+     "folder": "ocp-cluster",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "node",
+      "application": "openshift",
+      "node_name": "{{ $labels.node }}",
+      "severity": "critical",
+      "message": "Node {{ $labels.node }} is NotReady",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - openshift",
+      "impact": "Pods on the node are evicted",
+      "Runbook_url": "https://runbooks.example.com/openshift/node-notready"
+     }
+    },
+    "ocp-etcd-leader": {
+     "id": "ocp-etcd-leader",
+     "uid": "ocp-etcd-leader",
+     "title": "etcd leader changes",
+     "folder": "ocp-cluster",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "etcd",
+      "application": "openshift",
+      "severity": "warning",
+      "message": "etcd changed leader {{ $value }} times in 15 minutes",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - openshift"
+     }
+    },
+    "ocp-apiserver-latency": {
+     "id": "ocp-apiserver-latency",
+     "uid": "ocp-apiserver-latency",
+     "title": "API server latency p99",
+     "folder": "ocp-cluster",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "apiserver",
+      "application": "openshift",
+      "severity": "critical",
+      "message": "API server p99 latency above 1s for {{ $labels.verb }}",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - openshift"
+     }
+    },
+    "ocp-operator-degraded": {
+     "id": "ocp-operator-degraded",
+     "uid": "ocp-operator-degraded",
+     "title": "Cluster operator degraded",
+     "folder": "ocp-cluster",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "operator",
+      "application": "openshift",
+      "severity": "high",
+      "message": "Cluster operator {{ $labels.name }} is degraded",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - openshift",
+      "Runbook_url": "https://runbooks.example.com/openshift/operator-degraded"
+     }
+    },
+    "ocp-cert-expiry": {
+     "id": "ocp-cert-expiry",
+     "uid": "ocp-cert-expiry",
+     "title": "Certificates expiring",
+     "folder": "ocp-cluster",
+     "schema": "v1",
+     "migrated": true,
+     "obs": {
+      "application": "openshift",
+      "severity": "high",
+      "message": "Certificate {{ $labels.name }} expires in less than 14 days",
+      "object": "certificate"
+     },
+     "migratedBy": "noa.b",
+     "migratedAt": "9 Nov 2026"
+    },
+    "ocp-cert-expiry-v2": {
+     "id": "ocp-cert-expiry-v2",
+     "uid": "ocp-cert-expiry-v2",
+     "title": "Certificates expiring-v2",
+     "folder": "ocp-cluster",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "certificate",
+      "application": "openshift",
+      "severity": "high",
+      "message": "Certificate {{ $labels.name }} expires in less than 14 days",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - openshift"
+     },
+     "copyOf": "ocp-cert-expiry"
+    },
+    "ocp-crashloop": {
+     "id": "ocp-crashloop",
+     "uid": "ocp-crashloop",
+     "title": "Pod CrashLoopBackOff",
+     "folder": "ocp-workloads",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "pod",
+      "application": "{{ $labels.namespace }}",
+      "severity": "warning",
+      "message": "Pod {{ $labels.pod }} in {{ $labels.namespace }} is in CrashLoopBackOff",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - openshift"
+     }
+    },
+    "ocp-pvc-full": {
+     "id": "ocp-pvc-full",
+     "uid": "ocp-pvc-full",
+     "title": "PVC almost full",
+     "folder": "ocp-workloads",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "storage",
+      "application": "{{ $labels.namespace }}",
+      "severity": "high",
+      "message": "PVC {{ $labels.persistentvolumeclaim }} is {{ $value }}% full",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - openshift",
+      "Runbook_url": "https://runbooks.example.com/openshift/pvc-full"
+     }
+    },
+    "ocp-ingress-5xx": {
+     "id": "ocp-ingress-5xx",
+     "uid": "ocp-ingress-5xx",
+     "title": "Ingress 5xx ratio",
+     "folder": "ocp-workloads",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "ingress",
+      "application": "{{ $labels.route }}",
+      "severity": "critical",
+      "message": "Route {{ $labels.route }} returns 5xx for over 5% of requests",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - openshift",
+      "impact": "Users of the route see errors",
+      "Runbook_url": "https://runbooks.example.com/openshift/ingress-5xx"
+     }
+    }
+   },
+   "alerts": [
+    {
+     "id": "o1",
+     "msg": "Node worker-07 is NotReady",
+     "app": "openshift",
+     "comp": "node",
+     "schema": "v2",
+     "problems": [],
+     "events": 40,
+     "rule": "ocp-node-notready",
+     "active": "1 h",
+     "pattern": null,
+     "cycles": 2,
+     "node": "worker-07"
+    },
+    {
+     "id": "o2",
+     "msg": "Pod orders-api-7d9f in orders is in CrashLoopBackOff",
+     "app": "orders",
+     "comp": "pod",
+     "schema": "v2",
+     "problems": [],
+     "events": 600,
+     "rule": "ocp-crashloop",
+     "active": "1 d",
+     "pattern": "Flapping",
+     "cycles": 45
+    },
+    {
+     "id": "o3",
+     "msg": "Pod search-indexer-5c2b in search is in CrashLoopBackOff",
+     "app": "search",
+     "comp": "pod",
+     "schema": "v2",
+     "problems": [],
+     "events": 320,
+     "rule": "ocp-crashloop",
+     "active": "12 h",
+     "pattern": "Flapping",
+     "cycles": 30
+    },
+    {
+     "id": "o4",
+     "msg": "PVC es-data-2 is 88% full",
+     "app": "logging",
+     "comp": "storage",
+     "schema": "v2",
+     "problems": [],
+     "events": 700,
+     "rule": "ocp-pvc-full",
+     "active": "2 d",
+     "pattern": null,
+     "cycles": 3
+    },
+    {
+     "id": "o5",
+     "msg": "etcd changed leader 4 times in 15 minutes",
+     "app": "openshift",
+     "comp": "etcd",
+     "schema": "v2",
+     "problems": [],
+     "events": 30,
+     "rule": "ocp-etcd-leader",
+     "active": "45 min",
+     "pattern": null,
+     "cycles": 3
+    },
+    {
+     "id": "o6",
+     "msg": "API server p99 latency above 1s for LIST",
+     "app": "openshift",
+     "comp": "apiserver",
+     "schema": "v2",
+     "problems": [
+      "Critical, no runbook"
+     ],
+     "events": 260,
+     "rule": "ocp-apiserver-latency",
+     "active": "9 h",
+     "pattern": null,
+     "cycles": 12
+    },
+    {
+     "id": "o7",
+     "msg": "Certificate router-default expires in less than 14 days",
+     "app": "openshift",
+     "comp": "certificate",
+     "schema": "v1",
+     "problems": [],
+     "events": 670,
+     "rule": "ocp-cert-expiry",
+     "active": "6 d 23 h",
+     "pattern": "Stuck",
+     "cycles": 1
+    },
+    {
+     "id": "o8",
+     "msg": "Certificate router-default expires in less than 14 days",
+     "app": "openshift",
+     "comp": "certificate",
+     "schema": "v2",
+     "problems": [],
+     "events": 670,
+     "rule": "ocp-cert-expiry-v2",
+     "active": "6 d 23 h",
+     "pattern": "Stuck",
+     "cycles": 1
+    },
+    {
+     "id": "o9",
+     "msg": "Route web-portal returns 5xx for over 5% of requests",
+     "app": "web-portal",
+     "comp": "ingress",
+     "schema": "v2",
+     "problems": [],
+     "events": 150,
+     "rule": "ocp-ingress-5xx",
+     "active": "6 h",
+     "pattern": null,
+     "cycles": 10
+    },
+    {
+     "id": "o10",
+     "msg": "Cluster operator monitoring is degraded",
+     "app": "openshift",
+     "comp": "operator",
+     "schema": "v2",
+     "problems": [],
+     "events": 90,
+     "rule": "ocp-operator-degraded",
+     "active": "5 h",
+     "pattern": null,
+     "cycles": 4
+    }
+   ]
+  },
+  {
+   "id": "object-storage",
+   "name": "Object Storage (S3)",
+   "v1ops": [
+    "S3_OPS",
+    "objstore"
+   ],
+   "v2ops": [
+    "Appchi - storage"
+   ],
+   "folders": [
+    "https://grafana.example.com/dashboards/f/s3-buckets/object-storage-buckets"
+   ],
+   "rules": {
+    "s3-5xx": {
+     "id": "s3-5xx",
+     "uid": "s3-5xx",
+     "title": "Bucket 5xx errors",
+     "folder": "s3-buckets",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "bucket",
+      "application": "{{ $labels.bucket }}",
+      "severity": "critical",
+      "message": "Bucket {{ $labels.bucket }} returns 5xx for {{ $value }}% of requests",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - storage"
+     }
+    },
+    "s3-4xx": {
+     "id": "s3-4xx",
+     "uid": "s3-4xx",
+     "title": "Bucket 4xx errors",
+     "folder": "s3-buckets",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.bucket }}",
+      "severity": "warning",
+      "message": "Error occurred",
+      "object": "bucket"
+     }
+    },
+    "s3-throttling": {
+     "id": "s3-throttling",
+     "uid": "s3-throttling",
+     "title": "Bucket requests throttled",
+     "folder": "s3-buckets",
+     "schema": "v1",
+     "migrated": true,
+     "obs": {
+      "application": "{{ $labels.bucket }}",
+      "severity": "high",
+      "message": "Requests to {{ $labels.bucket }} throttled (503 SlowDown)",
+      "object": "bucket"
+     },
+     "migratedBy": "lior.m",
+     "migratedAt": "19 Nov 2026"
+    },
+    "s3-throttling-v2": {
+     "id": "s3-throttling-v2",
+     "uid": "s3-throttling-v2",
+     "title": "Bucket requests throttled-v2",
+     "folder": "s3-buckets",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "bucket",
+      "application": "{{ $labels.bucket }}",
+      "severity": "high",
+      "message": "Requests to {{ $labels.bucket }} throttled (503 SlowDown)",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - storage"
+     },
+     "copyOf": "s3-throttling"
+    },
+    "s3-latency": {
+     "id": "s3-latency",
+     "uid": "s3-latency",
+     "title": "S3 request latency p99",
+     "folder": "s3-buckets",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "s3-gateway",
+      "node_name": "{{ $labels.instance }}",
+      "severity": "warning",
+      "message": "GET p99 latency on {{ $labels.bucket }} above 300 ms",
+      "object": "gateway"
+     }
+    },
+    "s3-replication-lag": {
+     "id": "s3-replication-lag",
+     "uid": "s3-replication-lag",
+     "title": "Replication lag",
+     "folder": "s3-buckets",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.bucket }}",
+      "severity": "high",
+      "message": "Replication to {{ $labels.target }} is {{ $value }} minutes behind",
+      "object": "replication"
+     }
+    },
+    "s3-quota": {
+     "id": "s3-quota",
+     "uid": "s3-quota",
+     "title": "Bucket quota near full",
+     "folder": "s3-buckets",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "quota",
+      "application": "{{ $labels.bucket }}",
+      "severity": "warning",
+      "message": "Bucket {{ $labels.bucket }} at {{ $value }}% of its quota",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - storage",
+      "impact": "Writes fail when the quota is reached",
+      "Runbook_url": "https://runbooks.example.com/storage/quota"
+     }
+    }
+   },
+   "alerts": [
+    {
+     "id": "b1",
+     "msg": "Bucket media-assets returns 5xx for 2.1% of requests",
+     "app": "media-assets",
+     "comp": "bucket",
+     "schema": "v2",
+     "problems": [
+      "Critical, no runbook"
+     ],
+     "events": 210,
+     "rule": "s3-5xx",
+     "active": "7 h",
+     "pattern": null,
+     "cycles": 11
+    },
+    {
+     "id": "b2",
+     "msg": "Error occurred",
+     "app": "backups",
+     "comp": "bucket",
+     "schema": "v1",
+     "problems": [
+      "Generic message"
+     ],
+     "events": 520,
+     "rule": "s3-4xx",
+     "active": "1 d 6 h",
+     "pattern": null,
+     "cycles": 12
+    },
+    {
+     "id": "b3",
+     "msg": "Error occurred",
+     "app": "logs-archive",
+     "comp": "bucket",
+     "schema": "v1",
+     "problems": [
+      "Generic message"
+     ],
+     "events": 330,
+     "rule": "s3-4xx",
+     "active": "20 h",
+     "pattern": null,
+     "cycles": 12
+    },
+    {
+     "id": "b4",
+     "msg": "Requests to media-assets throttled (503 SlowDown)",
+     "app": "media-assets",
+     "comp": "bucket",
+     "schema": "v1",
+     "problems": [],
+     "events": 160,
+     "rule": "s3-throttling",
+     "active": "5 h",
+     "pattern": "Flapping",
+     "cycles": 14
+    },
+    {
+     "id": "b5",
+     "msg": "Requests to media-assets throttled (503 SlowDown)",
+     "app": "media-assets",
+     "comp": "bucket",
+     "schema": "v2",
+     "problems": [],
+     "events": 140,
+     "rule": "s3-throttling-v2",
+     "active": "5 h",
+     "pattern": "Flapping",
+     "cycles": 14
+    },
+    {
+     "id": "b6",
+     "msg": "GET p99 latency on media-assets above 300 ms",
+     "app": "s3-gateway",
+     "comp": "gateway",
+     "schema": "v1",
+     "problems": [],
+     "events": 120,
+     "rule": "s3-latency",
+     "active": "4 h",
+     "pattern": null,
+     "cycles": 8,
+     "node": "s3gw-02"
+    },
+    {
+     "id": "b7",
+     "msg": "Replication to dr-site is 45 minutes behind",
+     "app": "logs-archive",
+     "comp": "replication",
+     "schema": "v1",
+     "problems": [],
+     "events": 1100,
+     "rule": "s3-replication-lag",
+     "active": "6 d 22 h",
+     "pattern": "Stuck",
+     "cycles": 1
+    },
+    {
+     "id": "b8",
+     "msg": "Bucket backups at 92% of its quota",
+     "app": "backups",
+     "comp": "quota",
+     "schema": "v2",
+     "problems": [],
+     "events": 400,
+     "rule": "s3-quota",
+     "active": "3 d",
+     "pattern": null,
+     "cycles": 2
+    }
+   ]
+  },
+  {
+   "id": "llm-platform",
+   "name": "LLM Platform (LLM API)",
+   "v1ops": [
+    "LLM_API",
+    "llm-ops"
+   ],
+   "v2ops": [
+    "Appchi - llm"
+   ],
+   "folders": [
+    "https://grafana.example.com/dashboards/f/llm-api/llm-platform-api",
+    "https://grafana.example.com/dashboards/f/llm-providers/llm-platform-providers"
+   ],
+   "rules": {
+    "llm-error-rate": {
+     "id": "llm-error-rate",
+     "uid": "llm-error-rate",
+     "title": "LLM API error rate",
+     "folder": "llm-api",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "api",
+      "application": "llm-gateway",
+      "severity": "critical",
+      "message": "LLM API error rate above 5% for model {{ $labels.model }}",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - llm",
+      "impact": "Chat and summary features fail",
+      "Runbook_url": "https://runbooks.example.com/llm/error-rate"
+     }
+    },
+    "llm-latency": {
+     "id": "llm-latency",
+     "uid": "llm-latency",
+     "title": "LLM API latency p95",
+     "folder": "llm-api",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "api",
+      "application": "llm-gateway",
+      "severity": "high",
+      "message": "p95 latency above 20s for model {{ $labels.model }}",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - llm",
+      "Runbook_url": "https://runbooks.example.com/llm/latency"
+     }
+    },
+    "llm-rate-limit": {
+     "id": "llm-rate-limit",
+     "uid": "llm-rate-limit",
+     "title": "Rate limits hit",
+     "folder": "llm-api",
+     "schema": "v1",
+     "migrated": true,
+     "obs": {
+      "application": "llm-gateway",
+      "severity": "warning",
+      "message": "Requests rate limited (429) for tenant {{ $labels.tenant }}",
+      "object": "api"
+     },
+     "migratedBy": "dana.k",
+     "migratedAt": "20 Nov 2026"
+    },
+    "llm-rate-limit-v2": {
+     "id": "llm-rate-limit-v2",
+     "uid": "llm-rate-limit-v2",
+     "title": "Rate limits hit-v2",
+     "folder": "llm-api",
+     "schema": "v2",
+     "migrated": false,
+     "obs": {
+      "component": "api",
+      "application": "llm-gateway",
+      "severity": "warning",
+      "message": "Requests rate limited (429) for tenant {{ $labels.tenant }}",
+      "site": "dc-1",
+      "environment": "production",
+      "operator": "Appchi - llm"
+     },
+     "copyOf": "llm-rate-limit"
+    },
+    "llm-token-usage": {
+     "id": "llm-token-usage",
+     "uid": "llm-token-usage",
+     "title": "Token usage above budget",
+     "folder": "llm-api",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "{{ $labels.app }}",
+      "severity": "warning",
+      "message": "Token usage at {{ $value }}% of the daily budget",
+      "object": "tokens"
+     }
+    },
+    "llm-provider-timeouts": {
+     "id": "llm-provider-timeouts",
+     "uid": "llm-provider-timeouts",
+     "title": "Provider timeouts",
+     "folder": "llm-providers",
+     "schema": "v1",
+     "migrated": false,
+     "obs": {
+      "application": "llm-gateway",
+      "severity": "high",
+      "message": "Timeouts calling provider {{ $labels.provider }}",
+      "object": "provider"
+     }
+    }
+   },
+   "alerts": [
+    {
+     "id": "l1",
+     "msg": "LLM API error rate above 5% for model chat-large",
+     "app": "llm-gateway",
+     "comp": "api",
+     "schema": "v2",
+     "problems": [],
+     "events": 180,
+     "rule": "llm-error-rate",
+     "active": "5 h",
+     "pattern": null,
+     "cycles": 9
+    },
+    {
+     "id": "l2",
+     "msg": "p95 latency above 20s for model chat-large",
+     "app": "llm-gateway",
+     "comp": "api",
+     "schema": "v2",
+     "problems": [],
+     "events": 1200,
+     "rule": "llm-latency",
+     "active": "18 h",
+     "pattern": null,
+     "cycles": 12
+    },
+    {
+     "id": "l3",
+     "msg": "Requests rate limited (429) for tenant analytics",
+     "app": "llm-gateway",
+     "comp": "api",
+     "schema": "v1",
+     "problems": [],
+     "events": 380,
+     "rule": "llm-rate-limit",
+     "active": "10 h",
+     "pattern": "Flapping",
+     "cycles": 36
+    },
+    {
+     "id": "l4",
+     "msg": "Requests rate limited (429) for tenant analytics",
+     "app": "llm-gateway",
+     "comp": "api",
+     "schema": "v2",
+     "problems": [],
+     "events": 300,
+     "rule": "llm-rate-limit-v2",
+     "active": "10 h",
+     "pattern": "Flapping",
+     "cycles": 30
+    },
+    {
+     "id": "l5",
+     "msg": "Token usage at 97% of the daily budget",
+     "app": "llm-gateway-test",
+     "comp": "tokens",
+     "schema": "v1",
+     "problems": [
+      "Hidden in panel"
+     ],
+     "events": 300,
+     "rule": "llm-token-usage",
+     "active": "4 d",
+     "pattern": null,
+     "cycles": 3,
+     "node": "llm-canary"
+    },
+    {
+     "id": "l6",
+     "msg": "Token usage at 85% of the daily budget",
+     "app": "llm-gateway",
+     "comp": "tokens",
+     "schema": "v1",
+     "problems": [],
+     "events": 140,
+     "rule": "llm-token-usage",
+     "active": "8 h",
+     "pattern": null,
+     "cycles": 6
+    }
+   ],
+   "panels": [
+    {
+     "panel_id": "llm-platform-v1-main",
+     "schema": "v1",
+     "sql": "SELECT * FROM appchi_v1_hot WHERE operator IN ('LLM_API','llm-ops') AND node_name != 'llm-canary'"
+    }
+   ]
+  }
+ ]
+}
