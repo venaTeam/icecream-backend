@@ -65,6 +65,7 @@ UPDATED = "2026-03-04T05:06:07Z"
 SECRET_LABEL = "s3cr3t-label-value"
 SECRET_VALUE = "s3cr3t-form-value"
 POLICY = "Appchi - checkout"
+SECOND_POLICY = "Appchi - cart"  # mapped second: never the copy's operator
 # A v2 form: the required fields and one with allowed values. Never `Send-Alert` or the operator.
 VALUES = {
     "site": "dc1",
@@ -141,7 +142,22 @@ def team_id(pool: WebDatabasePool) -> str:
         TeamIn(
             name=f"Icecream Mig {RUN}",
             v1_operators=[],
-            v2_operators=[POLICY],
+            v2_operators=[POLICY, SECOND_POLICY],
+            folders=[f"{GRAFANA}/dashboards/f/{SRC}/x"],
+        ),
+        "alice",
+    )
+    return record.team_id
+
+
+@pytest.fixture
+def bare_team_id(pool: WebDatabasePool) -> str:
+    """A team the admins mapped no v2 operator to (G-2: TX-3, nothing is made)."""
+    record = TeamStore(pool, GRAFANA).create(
+        TeamIn(
+            name=f"Icecream Mig {RUN} Bare",
+            v1_operators=[],
+            v2_operators=[],
             folders=[f"{GRAFANA}/dashboards/f/{SRC}/x"],
         ),
         "alice",
@@ -223,7 +239,7 @@ def grafana(mock: respx.MockRouter) -> Grafana:
 
 
 def body(team_id: str, **extra: Any) -> dict[str, Any]:
-    return {"team": team_id, "values": VALUES, "policy": POLICY, "updated": UPDATED, **extra}
+    return {"team": team_id, "values": VALUES, "updated": UPDATED, **extra}
 
 
 def migrate(http: TestClient, team_id: str, **extra: Any) -> httpx.Response:
@@ -358,7 +374,6 @@ def migrate_as(
     form = MigrateIn(
         team=team_id,
         values=VALUES,
-        policy=POLICY,
         folder_url=f"{GRAFANA}/dashboards/f/{DST}/x",
         delete_original=delete_original,
         updated=UPDATED,
@@ -414,9 +429,6 @@ def test_the_route_ignores_a_created_via_in_the_body(
     [
         ({"values": {**VALUES, "severity": "bogus"}}, (400, "invalid_values")),
         ({"values": {**VALUES, "site": " "}}, (400, "missing_fields")),
-        # Without a policy the "v2" copy would not send to Appchi V2.
-        ({"policy": "  "}, (400, "policy")),
-        ({"policy": "ops"}, (400, "policy")),
         ({"folder_url": "https://evil.test/dashboards/f/x/y"}, (400, "folder_url")),
         ({"team": "icecream-mig-nobody"}, (404, "not_found")),
     ],
@@ -444,6 +456,27 @@ def test_wrong_value_names_the_field(client: TestClient, grafana: Grafana, team_
         "folder_url",
         "Paste the folder's URL from Grafana; it contains /dashboards/f/.",
     )
+
+
+def test_body_policy_is_ignored_and_the_first_mapped_operator_written(
+    client: TestClient, grafana: Grafana, team_id: str
+) -> None:
+    """G-2: the body has no policy, and one that is sent is ignored (two are mapped)."""
+    response = migrate(client, team_id, policy="Appchi - other")
+
+    assert response.status_code == 200, response.text
+    [sent] = grafana.posted
+    assert {k for k in sent["labels"] if k.startswith("Appchi - ")} == {POLICY}
+
+
+def test_team_without_operator_is_400_no_operator_and_nothing_written(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, bare_team_id: str
+) -> None:
+    response = migrate(client, bare_team_id)
+
+    assert error(response) == (400, "no_operator", "No v2 operator mapped")
+    assert grafana.writes() == []
+    assert records(pool) == []
 
 
 def test_v2_original_refused(

@@ -447,12 +447,7 @@ def test_a_team_with_no_folders_and_no_rules_has_no_section() -> None:
     snap = Snapshot({}, {}, AS_OF, False)
     rules = TeamRules.build(team(), snap, live_of(snap), [], [], grafana_url=GRAFANA)
     result = rules_page(team(), rules, [], snap, {})
-    assert (result.sections, result.counts, result.rule_count, result.omitted_folders) == (
-        [],
-        {},
-        0,
-        0,
-    )
+    assert (result.sections, result.counts, result.rule_count) == ([], {}, 0)
 
 
 def test_rows_by_state_then_title() -> None:
@@ -502,35 +497,12 @@ def test_a_folder_that_cannot_be_viewed() -> None:
     full = next(s for s in everything.sections if s.folder and s.folder.uid == "ckt-db")
     assert (db.v1_left, db.migrated, db.v2) == (full.v1_left, full.migrated, full.v2)
     assert result.sections[0].folder is None and result.sections[0].rules == []  # nodemem
-    assert result.omitted_folders == 2
     assert result.counts == everything.counts and result.rule_count == everything.rule_count
 
     dump = result.model_dump_json()
     for secret in ("Checkout / Databases", "Shared / Infrastructure", "Postgres disk usage"):
         assert secret not in dump
     assert "Checkout / API" in dump  # the viewable ones keep their titles
-
-
-def test_a_hidden_team_folder_with_no_rules_is_counted_as_omitted() -> None:
-    """Its section shows a UID: the access note has to say why."""
-    snap, empty = snapshot(), team("empty", "ckt-api")
-    rules = TeamRules.build(empty, snap, live_of(snap), [], [], grafana_url=GRAFANA)
-    seen = MAY | {"empty": True}
-
-    allowed = rules_page(empty, rules, [], snap, seen)
-    refused = rules_page(empty, rules, [], snap, seen | {"empty": False})
-    unasked = rules_page(empty, rules, [], snap, MAY)
-
-    assert allowed.omitted_folders == 0
-    assert (refused.omitted_folders, unasked.omitted_folders) == (1, 1)
-    section = next(s for s in refused.sections if s.folder and s.folder.uid == "empty")
-    assert section.rules == [] and section.folder is not None
-
-
-def test_a_hidden_folder_outside_the_team_with_no_listed_rule_is_not_counted() -> None:
-    snap = snapshot(without=(RULES["nodemem"].uid,))
-    result = page({"shared-infra": False}, snap=snap, rules=build(snap))
-    assert result.omitted_folders == 0
 
 
 def test_a_stale_snapshot_says_so() -> None:
@@ -569,8 +541,7 @@ def test_a_plain_clone_leaks_nothing_of_an_original_from_a_hidden_folder() -> No
     assert f"{gone} (registry)" not in result.model_dump_json()  # and its title nowhere
     copy = next(r for r in api.rules if r.uid == RULES["err-v2"].uid)
     assert copy.copy_of is None  # the copy does not name it either
-    # It is counted, and the page says some rows are left out.
-    assert result.counts["migrated"] == 4 and result.omitted_folders == 1
+    assert result.counts["migrated"] == 4  # it is counted
 
 
 def test_a_rule_with_no_known_folder_is_left_out_whoever_asks() -> None:
@@ -587,7 +558,7 @@ def test_a_rule_with_no_known_folder_is_left_out_whoever_asks() -> None:
     ]
     result = page(snap=snap, rules=build(snap, rows=[*old_tool, *CHECKOUT_ROWS[1:]]))
     assert gone not in {r.uid for s in result.sections for r in s.rules}
-    assert result.counts["migrated"] == 4 and result.omitted_folders == 1
+    assert result.counts["migrated"] == 4
     # It has no folder, so it is outside; that section lists nothing here but is not hidden.
     assert result.sections[0].folder is None
     assert [r.uid for r in result.sections[0].rules] == [RULES["nodemem"].uid]
@@ -609,7 +580,6 @@ def test_a_folder_with_no_answer_is_as_hidden_as_one_refused() -> None:
     assert unasked == refused
     db = next(s for s in unasked.sections if s.folder and s.folder.uid == "ckt-db")
     assert db.rules == [] and db.folder is not None and db.folder.title == "ckt-db"
-    assert unasked.omitted_folders == 1
 
 
 def test_a_gone_v2_rule_whose_copy_lives_is_not_listed() -> None:
@@ -649,14 +619,13 @@ def test_an_org_admin_may_view_an_unknown_folder_and_nobody_else_may() -> None:
 
     def listed(may_view: dict[str, bool]) -> dict[str, Any]:
         result = rules_page(team(*TEAM_FOLDERS), rules, groups(), snap, may_view)
-        return {r.uid: r for s in result.sections for r in s.rules} | {"omitted": result}
+        return {r.uid: r for s in result.sections for r in s.rules}
 
     for may in (answers, FolderViews(answers, admin=False)):
         assert gone not in listed(may)
     admin = listed(FolderViews(answers, admin=True))
     assert admin[gone].title == f"{gone} (registry)" and admin[gone].folder is None
     assert admin[RULES["err-v2"].uid].copy_of is not None
-    assert admin["omitted"].omitted_folders == 0
 
 
 # The rule page, pure.
@@ -884,7 +853,7 @@ def test_the_route_answers_the_page(
     page = response.json()
     assert [r["uid"] for s in page["sections"] for r in s["rules"]] == [RULES["disk"].uid]
     # The registry is empty here: nothing is migrated, so no rule is a copy.
-    assert page["rule_count"] == len(RULES) and page["omitted_folders"] == 0
+    assert page["rule_count"] == len(RULES)
     assert route[0].asked == [("checkout", date(2026, 11, 30))]
 
 
@@ -909,7 +878,6 @@ def test_the_route_leaves_out_what_the_caller_cannot_view(
     response = logged_in.get("/api/teams/checkout/rules")
     assert response.status_code == 200
     page = response.json()
-    assert page["omitted_folders"] == 1
     assert RULES["disk"].uid not in {r["uid"] for s in page["sections"] for r in s["rules"]}
     assert "Checkout / Databases" not in response.text
 

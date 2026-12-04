@@ -35,9 +35,8 @@ from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.rule_cache import LiveRule
 from icecream.lane_sql import facts_json
-from icecream.rules import FOLDER_ACCESS, TeamRules, named_uids, omitted_folders, visible_uids
+from icecream.rules import FOLDER_ACCESS, TeamRules, named_uids, visible_uids
 from icecream.states import PROBLEM_OF, PROBLEM_ORDER, PROBLEM_TAG, group_letters, shown_rule
-from icecream.teams import TeamRecord
 from icecream.weekly import AlertFilters, AlertRecord, FiredRule, RuleGroup, Week, WeeklyReader
 
 if TYPE_CHECKING:
@@ -97,7 +96,6 @@ def _row(
 
 def alerts_page(
     weekly: WeeklyReader,
-    team: TeamRecord,
     rules: TeamRules,
     week: Week,
     filters: AlertFilters,
@@ -143,7 +141,6 @@ def alerts_page(
         page=filters.page,
         visible=shown,
         found=found,
-        omitted_folders=omitted_folders(team, rules, may_view),
         rules=choices,
         week_alerts=week_alerts,
     )

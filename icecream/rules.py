@@ -362,18 +362,6 @@ def visible_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> list[str]:
     )
 
 
-def omitted_folders(team: TeamRecord, rules: TeamRules, may_view: Mapping[str, bool]) -> int:
-    """The folders the caller may not View among the team's and its listed rules' (the unknown
-    one once): a page's access note says details were left out when this is not 0."""
-    return len(
-        {
-            folder_uid
-            for folder_uid in (*team.folder_uids, *(view.folder_uid for view in listed(rules)))
-            if not viewable(may_view, folder_uid)
-        }
-    )
-
-
 def rules_page(
     team: TeamRecord,
     rules: TeamRules,
@@ -389,9 +377,7 @@ def rules_page(
     The counts, the tab number and the section numbers cover every listed rule, the ones behind a
     folder the caller can't View too (GR-2); only the rows leave out that folder and the `state`
     filter. Copies are listed but not counted in the tab number or the section numbers. A rule
-    whose folder is unknown (None) or has no answer is as good as hidden. `omitted_folders` counts
-    each such folder (the unknown one once), and every hidden folder of the team even with no
-    rule, so the page's access note explains a section that shows a UID."""
+    whose folder is unknown (None) or has no answer is as good as hidden."""
     shown = listed(rules)
 
     by_rule: defaultdict[str, list[RuleGroup]] = defaultdict(list)  # one pass, not one a row
@@ -430,7 +416,6 @@ def rules_page(
         as_of=snapshot.as_of,
         stale=snapshot.stale,
         counts=state_counts(rules),
-        omitted_folders=omitted_folders(team, rules, may_view),
         sections=sections,
         rule_count=rule_count(rules),
     )

@@ -47,6 +47,7 @@ pool = base.pool
 sign_in = base.sign_in
 sql_settings = base.sql_settings
 team_id = base.team_id
+bare_team_id = base.bare_team_id
 
 POLICY = base.POLICY
 TITLE = "Disk almost full"
@@ -73,7 +74,6 @@ def body(team_id: str, **extra: Any) -> dict[str, Any]:
         "folder_url": IN_SRC,
         "title": TITLE,
         "values": VALUES,
-        "policy": POLICY,
         **extra,
     }
 
@@ -197,21 +197,15 @@ def test_new_rule_listed_outside_team_folders(
     ("change", "expected"),
     [
         # The folder first, whatever else is missing.
-        ({"folder_url": None, "title": "", "policy": None}, ("folder_url", PASTE_FOLDER)),
-        ({"folder_url": "", "title": " ", "policy": ""}, ("folder_url", PASTE_FOLDER)),
+        ({"folder_url": None, "title": ""}, ("folder_url", PASTE_FOLDER)),
+        ({"folder_url": "", "title": " "}, ("folder_url", PASTE_FOLDER)),
         ({"folder_url": "nope", "title": None}, ("folder_url", PASTE_FOLDER)),
         ({"folder_url": "https://evil.test/dashboards/f/x/y"}, ("folder_url", PASTE_FOLDER)),
         ({"folder_url": SRC}, ("folder_url", PASTE_FOLDER)),  # a bare uid is no URL
         # Then the title.
-        ({"title": None, "policy": None}, ("title", "Give the rule a title.")),
+        ({"title": None}, ("title", "Give the rule a title.")),
         ({"title": ""}, ("title", "Give the rule a title.")),
         ({"title": " \t "}, ("title", "Give the rule a title.")),
-        # Then the policy, also before the values.
-        ({"policy": None, "values": {}}, ("policy", "Choose a notification policy.")),
-        ({"policy": ""}, ("policy", "Choose a notification policy.")),
-        ({"policy": "  "}, ("policy", "Choose a notification policy.")),
-        ({"policy": "ops"}, ("policy", "Choose a notification policy.")),
-        ({"policy": f" {POLICY}"}, ("policy", "Choose a notification policy.")),
     ],
 )
 def test_each_missing_part_in_order(
@@ -243,7 +237,29 @@ def test_unknown_team_is_not_found_first(
     assert grafana.writes() == []
 
 
-def test_values_are_checked_after_the_policy(
+def test_body_policy_is_ignored_and_the_first_mapped_operator_written(
+    client: TestClient, grafana: Grafana, team_id: str
+) -> None:
+    """G-2: the body has no policy, and one that is sent is ignored (two are mapped)."""
+    response = create(client, team_id, policy="Appchi - other")
+
+    assert response.status_code == 200, response.text
+    [sent] = grafana.posted
+    assert {k for k in sent["labels"] if k.startswith("Appchi - ")} == {POLICY}
+
+
+def test_team_without_operator_is_400_no_operator_and_nothing_written(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, bare_team_id: str
+) -> None:
+    # After the folder and the title, before the values: these are empty and are not reported.
+    response = create(client, bare_team_id, values={})
+
+    assert error(response) == (400, "no_operator", "No v2 operator mapped")
+    assert grafana.writes() == []
+    assert records(pool) == []
+
+
+def test_values_are_checked_after_the_operator(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
     missing = create(client, team_id, values={})

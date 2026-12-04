@@ -163,6 +163,12 @@ class RuleRow(BaseModel):
         description="False when the model did not check an alert of the rule that week "
         "(the mark Not checked by the model)."
     )
+    application: str | None = Field(
+        default=None, description="The rule's application, from the week's alerts; None if unknown."
+    )
+    component: str | None = Field(
+        default=None, description="The rule's component, from the week's alerts; None if unknown."
+    )
 
 
 class FolderSection(BaseModel):
@@ -177,7 +183,6 @@ class RulesPage(BaseModel):
     as_of: Instant
     stale: bool
     counts: dict[State, int]
-    omitted_folders: int
     sections: list[FolderSection]
     rule_count: int = Field(description="The Rules tab number; copies are not counted.")
 
@@ -204,6 +209,25 @@ class MigrationInfo(BaseModel):
     new: bool
 
 
+class RuleSettings(BaseModel):
+    # `for` is a Python keyword; it is the name on the wire, as in Grafana.
+    model_config = ConfigDict(populate_by_name=True)
+
+    for_: str | None = Field(default=None, alias="for")
+    no_data_state: Literal["NoData", "Alerting", "OK", "KeepLast"] | None = None
+    exec_err_state: Literal["Error", "Alerting", "OK", "KeepLast"] | None = None
+
+
+class Fix(BaseModel):
+    problem: Problem
+    settings: RuleSettings
+    share: int | None = None
+    updated: str = Field(
+        description="The rule's `updated` the fix was read from: send it as Edit's `updated`, so a "
+        "rule changed since is refused (409 `changed`)."
+    )
+
+
 class RulePage(BaseModel):
     rule: RuleRow
     labels: list[NameValue]
@@ -212,6 +236,7 @@ class RulePage(BaseModel):
     migration: MigrationInfo
     as_of: Instant
     stale: bool
+    fixes: list[Fix] = []
 
 
 class FolderRules(BaseModel):
@@ -304,6 +329,8 @@ class Side(BaseModel):
     v1_operators: list[str]
     v2_operators: list[str]
     loudest: Loudest | None
+    migrated_this_week: int = 0
+    done_by: date | None = None
 
 
 class Overview(BaseModel):
@@ -391,7 +418,6 @@ class AlertsPage(BaseModel):
     page: int
     visible: int
     found: Totals
-    omitted_folders: int
     rules: list[RuleChoice]
     week_alerts: int = Field(
         description="The week's alerts the caller may see with only the application filter, "
@@ -439,15 +465,14 @@ class RuleForm(BaseModel):
     updated: str = Field(description="The rule's `updated` in Grafana: sent back with the action.")
     alerts: list[AlertRef] = Field(description="The rule's alerts of the week.")
     policy: str | None = Field(
-        description="A v2 rule's own policy; for a v1 rule the team's first, preselected for "
-        "Migrate."
+        description="The operator the server will use: a v2 rule's own, else the team's first "
+        "mapped. Read-only."
     )
 
 
 class MigrateIn(BaseModel):
     team: str
     values: dict[str, str]
-    policy: str
     folder_url: str | None = Field(
         default=None, description="The copy's folder. None is the original's folder."
     )
@@ -474,7 +499,6 @@ class CreateIn(BaseModel):
     folder_url: str | None = None
     title: str | None = None
     values: dict[str, str]
-    policy: str | None = None
 
 
 class Created(BaseModel):
@@ -486,8 +510,8 @@ class Created(BaseModel):
 class EditIn(BaseModel):
     team: str
     values: dict[str, str]
-    policy: str | None = Field(default=None, description="v2 only; ignored for a v1 rule.")
     updated: str = Field(description="The `updated` of the form the values came from.")
+    settings: RuleSettings | None = None
 
 
 class Saved(BaseModel):

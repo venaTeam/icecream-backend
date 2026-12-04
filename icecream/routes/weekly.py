@@ -142,7 +142,6 @@ async def alerts(
             page=page,
             visible=0,
             found=Totals(alerts=0, cycles=0, events=0),
-            omitted_folders=0,
             rules=[],
             week_alerts=0,
         )
@@ -155,7 +154,7 @@ async def alerts(
         access.can_view_all(rules.folders),
     )
     answer = await run_in_threadpool(
-        alerts_page, services.weekly, team, rules, chosen, filters, viewable, applications
+        alerts_page, services.weekly, rules, chosen, filters, viewable, applications
     )
     log.info("[alerts] team %s, week %s: %d shown", team_id, chosen.key, answer.visible)
     return answer

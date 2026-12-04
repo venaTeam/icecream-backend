@@ -511,7 +511,6 @@ def test_unviewable_folder_rows_omitted_counts_kept(
         "url": f"{GRAFANA}/dashboards/f/{DB}/",
     }
     assert sections[API]["folder"]["title"] == "Checkout API"
-    assert page["omitted_folders"] == 2
     # Nothing is subtracted from the numbers.
     assert page["counts"] == full["counts"] and page["rule_count"] == full["rule_count"]
     assert [(s["v1_left"], s["migrated"], s["v2"]) for s in page["sections"]] == [
@@ -531,8 +530,6 @@ def test_a_viewer_who_cannot_be_checked_sees_no_rows(
     response = read(sign_in("Viewer"), checkout)
     assert response.status_code == 200
     assert rules_of(response) == {}
-    # db, api and shared hold rules; the empty folder shows a UID too, and the note explains it.
-    assert response.json()["omitted_folders"] == 4
     for title in (*FOLDER_TITLES.values(), "Postgres disk", "Node memory"):
         assert title not in response.text
 
@@ -694,9 +691,7 @@ def test_a_plain_clone_of_a_rule_from_a_hidden_folder_tells_a_viewer_nothing_of_
     assert set(rows) == {"copy-v2"}  # `secret` is in no section, API's included
     assert rows["copy-v2"]["copy_of"] is None
     assert "Secret payroll alert" not in response.text
-    # Its numbers stay and the page says a row was left out.
-    assert response.json()["counts"] == {"migrated": 1, "v2": 1}
-    assert response.json()["omitted_folders"] == 1
+    assert response.json()["counts"] == {"migrated": 1, "v2": 1}  # its numbers stay
 
 
 def test_an_org_admin_sees_a_gone_plain_clone_original(
@@ -716,7 +711,6 @@ def test_an_org_admin_sees_a_gone_plain_clone_original(
     assert rows["secret"]["folder"] is None  # still unknown; the row is outside the folders
     assert rows["copy-v2"]["copy_of"] == {"uid": f"{PREFIX}secret", "title": "Secret payroll alert"}
     assert response.json()["counts"] == {"migrated": 1, "v2": 1}
-    assert response.json()["omitted_folders"] == 0
 
 
 def old_tool_team(pool: WebDatabasePool, grafana: Grafana) -> str:
@@ -756,7 +750,6 @@ def test_a_gone_rule_with_no_known_folder_is_left_out_and_counted_for_an_editor_
     assert rows["kept-v2"]["copy_of"] is None
     assert "Kept rule" not in response.text
     assert response.json()["counts"] == {"migrated": 1, "v2": 1}
-    assert response.json()["omitted_folders"] == 1
 
 
 def test_a_gone_rule_with_no_known_folder_is_listed_for_an_org_admin(
@@ -769,4 +762,3 @@ def test_a_gone_rule_with_no_known_folder_is_listed_for_an_org_admin(
     assert (rows["kept"]["title"], rows["kept"]["folder"]) == ("Kept rule", None)
     assert rows["kept-v2"]["copy_of"] == {"uid": f"{PREFIX}kept", "title": "Kept rule"}
     assert response.json()["counts"] == {"migrated": 1, "v2": 1}
-    assert response.json()["omitted_folders"] == 0

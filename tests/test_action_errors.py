@@ -134,12 +134,11 @@ def test_error_body() -> None:
 
 
 def test_a_v1_edit_that_would_send_to_v2_is_refused() -> None:
-    """Defensive: the six fields can't make a v1 rule v2, but the result is what is checked, not
-    the policy the form sent (which a v1 edit ignores)."""
-    body = EditIn(team="t", values={}, policy="ops", updated="u")
+    """Defensive: the six fields can't make a v1 rule v2, but the result is what is checked."""
+    body = EditIn(team="t", values={}, updated="u")
     old = ({}, {"message": "m"})
 
-    # Nothing about the rule or the policy sent: a v1 edit with a policy, and a plain v1 rule.
+    # Nothing sent: a plain v1 rule.
     assert _edit_v1(REAL_SCHEMA, body, old, {}, {"message": "m"}) == {}
     with pytest.raises(ApiError) as caught:
         _edit_v1(REAL_SCHEMA, body, old, {"Appchi - ops": "true"}, {"message": "m"})

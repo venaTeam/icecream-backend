@@ -46,7 +46,7 @@ FOLDER, ORIGINAL, COPY = f"{PREFIX}f", f"{PREFIX}broker", f"{PREFIX}broker-copy"
 UPDATED = "2026-03-04T05:06:07Z"
 POLICY = "Appchi - kafka"
 SECRET_VALUE = "sk-ANNOTATION-canary"
-# A card as /chat shows it: `Send-Alert` is among its values (Task 6).
+# A card as the panel sends it, with no policy (G-2): `Send-Alert` is among its values (Task 6).
 CARD: dict[str, Any] = {
     "values": {
         "Send-Alert": "true",
@@ -55,7 +55,6 @@ CARD: dict[str, Any] = {
         "component": "broker",
         "message": SECRET_VALUE,
     },
-    "policy": POLICY,
     "updated": UPDATED,
 }
 
@@ -230,6 +229,18 @@ def test_the_card_migrates_as_the_person_and_keeps_the_original(
     logged = "\n".join(r.getMessage() + str(r.__dict__) for r in caplog.records)
     assert SECRET_VALUE not in logged
     assert not [v for v in editor.cookies.values() if v in logged]
+
+
+@pytest.mark.parametrize("sent", [{}, {"policy": "Appchi - x"}], ids=["no_policy", "old_card"])
+def test_the_copy_has_the_teams_operator_whatever_the_card_says(
+    editor: TestClient, grafana: Grafana, team_id: str, sent: dict[str, Any]
+) -> None:
+    """An older saved card still has a policy: accepted, and never read (G-2)."""
+    response = create(editor, team_id, **sent)
+
+    assert response.status_code == 200, response.text
+    labels = json.loads(grafana.post.calls.last.request.content)["labels"]
+    assert {k for k in labels if k.startswith("Appchi - ")} == {POLICY}
 
 
 def test_card_on_a_changed_rule_is_409_changed(

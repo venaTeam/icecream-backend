@@ -46,8 +46,8 @@ _DB = "`database_unavailable`, `schema_missing`"
 _GRAFANA = "`grafana_unavailable`, `grafana_admin_error`, `compliance_error`"
 _TEAM = "`not_found` (an unknown team)"
 MIGRATE_CODES = {
-    400: "`missing_fields`, `invalid_values`, `policy`, `folder_url`; all but the first come with "
-    "`fields`.",
+    400: "`missing_fields`, `no_operator` (the team has no v2 operator mapped), `invalid_values`, "
+    "`folder_url`; the last two come with `fields`.",
     403: "`folder_access`: no View on the rule's folder (Edit when the original is deleted), or no "
     "Edit on the destination.",
     404: f"{_TEAM}, or a destination folder Grafana no longer has.",
@@ -60,7 +60,8 @@ MIGRATE_CODES = {
     "exists in Grafana, unrecorded).",
 }
 CREATE_CODES = {
-    400: "`folder_url`, `title`, `policy`, `invalid_values` (each with `fields`), `missing_fields`.",
+    400: "`folder_url`, `title`, `invalid_values` (each with `fields`), `missing_fields`, "
+    "`no_operator` (the team has no v2 operator mapped).",
     403: "`folder_access`: no Edit on the folder.",
     404: f"{_TEAM}, or a folder Grafana no longer has.",
     409: "`title_exists`: the folder has a rule of that title.",
@@ -70,7 +71,7 @@ CREATE_CODES = {
     "exists in Grafana, unrecorded).",
 }
 EDIT_CODES = {
-    400: "`unknown_field`, `message`, `policy`, `invalid_values` (each with `fields`), "
+    400: "`unknown_field`, `message`, `invalid_values` (each with `fields`), "
     "`missing_fields`, `would_be_v2`.",
     403: "`folder_access`: no Edit on the rule's folder.",
     404: f"{_TEAM}, `rule_deleted`.",

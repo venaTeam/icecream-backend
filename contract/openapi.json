@@ -1820,7 +1820,7 @@
             }
           },
           "400": {
-            "description": "`unknown_field`, `message`, `policy`, `invalid_values` (each with `fields`), `missing_fields`, `would_be_v2`.",
+            "description": "`unknown_field`, `message`, `invalid_values` (each with `fields`), `missing_fields`, `would_be_v2`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2354,7 +2354,7 @@
             }
           },
           "400": {
-            "description": "`missing_fields`, `invalid_values`, `policy`, `folder_url`; all but the first come with `fields`.",
+            "description": "`missing_fields`, `no_operator` (the team has no v2 operator mapped), `invalid_values`, `folder_url`; the last two come with `fields`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2463,7 +2463,7 @@
             }
           },
           "400": {
-            "description": "`folder_url`, `title`, `policy`, `invalid_values` (each with `fields`), `missing_fields`.",
+            "description": "`folder_url`, `title`, `invalid_values` (each with `fields`), `missing_fields`, `no_operator` (the team has no v2 operator mapped).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3178,10 +3178,6 @@
           "found": {
             "$ref": "#/components/schemas/Totals"
           },
-          "omitted_folders": {
-            "type": "integer",
-            "title": "Omitted Folders"
-          },
           "rules": {
             "items": {
               "$ref": "#/components/schemas/RuleChoice"
@@ -3203,7 +3199,6 @@
           "page",
           "visible",
           "found",
-          "omitted_folders",
           "rules",
           "week_alerts"
         ],
@@ -3282,17 +3277,6 @@
             },
             "type": "object",
             "title": "Values"
-          },
-          "policy": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Policy"
           }
         },
         "type": "object",
@@ -3370,22 +3354,20 @@
             "type": "object",
             "title": "Values"
           },
-          "policy": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Policy",
-            "description": "v2 only; ignored for a v1 rule."
-          },
           "updated": {
             "type": "string",
             "title": "Updated",
             "description": "The `updated` of the form the values came from."
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleSettings"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -3453,6 +3435,39 @@
           "value"
         ],
         "title": "FieldValue"
+      },
+      "Fix": {
+        "properties": {
+          "problem": {
+            "$ref": "#/components/schemas/Problem"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/RuleSettings"
+          },
+          "share": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share"
+          },
+          "updated": {
+            "type": "string",
+            "title": "Updated",
+            "description": "The rule's `updated` the fix was read from: send it as Edit's `updated`, so a rule changed since is refused (409 `changed`)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "problem",
+          "settings",
+          "updated"
+        ],
+        "title": "Fix"
       },
       "FolderRef": {
         "properties": {
@@ -3724,10 +3739,6 @@
             "type": "object",
             "title": "Values"
           },
-          "policy": {
-            "type": "string",
-            "title": "Policy"
-          },
           "folder_url": {
             "anyOf": [
               {
@@ -3755,7 +3766,6 @@
         "required": [
           "team",
           "values",
-          "policy",
           "updated"
         ],
         "title": "MigrateIn"
@@ -4355,7 +4365,7 @@
               }
             ],
             "title": "Policy",
-            "description": "A v2 rule's own policy; for a v1 rule the team's first, preselected for Migrate."
+            "description": "The operator the server will use: a v2 rule's own, else the team's first mapped. Read-only."
           }
         },
         "type": "object",
@@ -4407,6 +4417,14 @@
           "stale": {
             "type": "boolean",
             "title": "Stale"
+          },
+          "fixes": {
+            "items": {
+              "$ref": "#/components/schemas/Fix"
+            },
+            "type": "array",
+            "title": "Fixes",
+            "default": []
           }
         },
         "type": "object",
@@ -4519,6 +4537,30 @@
             "type": "boolean",
             "title": "Checked",
             "description": "False when the model did not check an alert of the rule that week (the mark Not checked by the model)."
+          },
+          "application": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application",
+            "description": "The rule's application, from the week's alerts; None if unknown."
+          },
+          "component": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Component",
+            "description": "The rule's component, from the week's alerts; None if unknown."
           }
         },
         "type": "object",
@@ -4538,6 +4580,57 @@
           "checked"
         ],
         "title": "RuleRow"
+      },
+      "RuleSettings": {
+        "properties": {
+          "for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "For"
+          },
+          "no_data_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "NoData",
+                  "Alerting",
+                  "OK",
+                  "KeepLast"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Data State"
+          },
+          "exec_err_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "Error",
+                  "Alerting",
+                  "OK",
+                  "KeepLast"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exec Err State"
+          }
+        },
+        "type": "object",
+        "title": "RuleSettings"
       },
       "RulesPage": {
         "properties": {
@@ -4560,10 +4653,6 @@
             "type": "object",
             "title": "Counts"
           },
-          "omitted_folders": {
-            "type": "integer",
-            "title": "Omitted Folders"
-          },
           "sections": {
             "items": {
               "$ref": "#/components/schemas/FolderSection"
@@ -4582,7 +4671,6 @@
           "as_of",
           "stale",
           "counts",
-          "omitted_folders",
           "sections",
           "rule_count"
         ],
@@ -4664,6 +4752,23 @@
                 "type": "null"
               }
             ]
+          },
+          "migrated_this_week": {
+            "type": "integer",
+            "title": "Migrated This Week",
+            "default": 0
+          },
+          "done_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Done By"
           }
         },
         "type": "object",

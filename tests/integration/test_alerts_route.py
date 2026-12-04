@@ -304,7 +304,7 @@ def test_the_rows_say_what_their_rule_is(client: TestClient, world: World) -> No
     # AL-1: most cycles first (none last), then most events.
     order = [(r["cycles"] if r["cycles"] is not None else -1, r["events"]) for r in body["rows"]]
     assert order == sorted(order, reverse=True)
-    assert body["applications"] == ["cart", "shop"] and body["omitted_folders"] == 0
+    assert body["applications"] == ["cart", "shop"]
     assert body["week"]["key"] == str(WEEK_2.date()) and body["week"]["latest"] is True
     # The Rule filter: the week's rules by title, not the deleted one, each with its schema (the
     # mock's `<title> (v1)`).
@@ -739,7 +739,6 @@ def test_hidden_folder_rows_left_out_totals_kept(
         (None, True, None)
     ] * 2
     assert body["rules"] == [{"uid": uid("lat"), "title": "Latency", "schema": "v1"}]
-    assert body["omitted_folders"] == 1  # DB (`gone` is Deleted: no listed rule, no folder)
     # The letters are over the rules the viewer may View: `lat` is A, whatever is louder.
     assert {row["letter"] for row in body["rows"]} == {"A", None}
     text = str(body)
@@ -792,8 +791,8 @@ def test_opens_on_to_fix() -> None:
     _stack()
     local = local_pool()
     try:
-        record, weekly, rules, _, week = stack_rules(local, "checkout", mock_snapshot())
-        page = alerts_page(weekly, record, rules, week, AlertFilters(), FolderViews({}, admin=True))
+        _, weekly, rules, _, week = stack_rules(local, "checkout", mock_snapshot())
+        page = alerts_page(weekly, rules, week, AlertFilters(), FolderViews({}, admin=True))
     finally:
         local.dispose()
 

@@ -345,8 +345,6 @@ def test_counts_agree_across_screens(world: World, age: str, which: int) -> None
         }
         if role == "Admin":
             agree["nothing hidden"] = (everything["visible"], everything["found"]["alerts"])
-        if role == "Viewer" and world.hides:  # the Viewer really is one, not the Admin of a cache
-            agree["viewer is restricted"] = (everything["omitted_folders"] > 0, True)
         if role == "Viewer" and world.name == "checkout":  # `disk`, in DB, fired in cart only
             hidden = 0 if app == "shop" else (3 if age == "latest" else 1)
             agree["viewer hides disk"] = (

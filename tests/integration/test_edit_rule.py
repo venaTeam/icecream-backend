@@ -29,6 +29,7 @@ from tests.integration.test_migrate import (
     ORIGINAL,
     POLICY,
     PREFIX,
+    SECOND_POLICY,
     SECRET_LABEL,
     SECRET_VALUE,
     SRC,
@@ -146,7 +147,7 @@ V2_FORM = {
 
 
 def body(team_id: str, **extra: Any) -> dict[str, Any]:
-    return {"team": team_id, "values": V1_FORM, "policy": None, "updated": UPDATED, **extra}
+    return {"team": team_id, "values": V1_FORM, "updated": UPDATED, **extra}
 
 
 def edit(http: TestClient, team_id: str, **extra: Any) -> httpx.Response:
@@ -157,8 +158,8 @@ def edit_v1(http: TestClient, team_id: str, **values: str) -> httpx.Response:
     return edit(http, team_id, values={**V1_FORM, **values})
 
 
-def edit_v2(http: TestClient, team_id: str, policy: str = POLICY, **values: str) -> httpx.Response:
-    return edit(http, team_id, values={**V2_FORM, **values}, policy=policy)
+def edit_v2(http: TestClient, team_id: str, **values: str) -> httpx.Response:
+    return edit(http, team_id, values={**V2_FORM, **values})
 
 
 # What is saved.
@@ -342,14 +343,14 @@ def test_template_and_quotes_kept(
     assert json.loads(puts.route.calls.last.request.content)["annotations"]["message"] == TEMPLATE
 
 
-def test_v1_edit_ignores_the_forms_policy(
+def test_v1_edit_ignores_a_policy_in_the_body(
     client: TestClient,
     grafana: Grafana,
     puts: Puts,
     team_id: str,
     audited: Callable[[], list[dict[str, Any]]],
 ) -> None:
-    """The form shows a v1 rule the team's first policy (for Migrate), and sends it back."""
+    """A body has no policy (G-2); one that is sent changes nothing."""
     serve(grafana, v1_rule())
 
     response = edit(client, team_id, values={**V1_FORM, "severity": "critical"}, policy=POLICY)
@@ -369,10 +370,9 @@ def test_v1_edit_cannot_switch_to_v2(
 ) -> None:
     serve(grafana, v1_rule())
 
-    # Not through a value of its own, whatever the policy sent.
-    for policy in (None, POLICY):
-        response = edit(client, team_id, values={**V1_FORM, POLICY: "true"}, policy=policy)
-        assert error(response)[:2] == (400, "unknown_field")
+    # Not through a value of its own.
+    response = edit(client, team_id, values={**V1_FORM, POLICY: "true"})
+    assert error(response)[:2] == (400, "unknown_field")
     assert puts.sent == []
     assert audited() == []
 
@@ -405,7 +405,7 @@ def test_nothing_changed_saves_nothing(
         assert response.json()["previous"] == response.json()["state"]
 
     serve(grafana, v2_rule())
-    assert edit_v2(client, team_id, policy=POLICY).status_code == 200
+    assert edit_v2(client, team_id).status_code == 200
 
     assert grafana.writes() == []
     assert audited() == []
@@ -414,7 +414,28 @@ def test_nothing_changed_saves_nothing(
 # v2.
 
 
-def test_v2_policy_change_replaces_label(
+def test_edit_keeps_the_rules_own_operator(
+    client: TestClient,
+    grafana: Grafana,
+    puts: Puts,
+    team_id: str,
+    audited: Callable[[], list[dict[str, Any]]],
+) -> None:
+    """G-2: the team's first operator is POLICY; this rule's is another, mapped second."""
+    own = v2_rule()
+    own["labels"] = {k: v for k, v in own["labels"].items() if k != POLICY}
+    own["labels"][SECOND_POLICY] = "TRUE"
+    serve(grafana, own)
+
+    response = edit_v2(client, team_id, severity="warning")
+
+    assert response.status_code == 200, response.text
+    [sent] = puts.sent
+    assert sent["labels"] == {**own["labels"], "severity": "warning"}
+    assert [json.loads(row["fields"]) for row in audited()] == [["severity"]]
+
+
+def test_v2_edit_ignores_a_policy_in_the_body(
     client: TestClient,
     grafana: Grafana,
     puts: Puts,
@@ -423,18 +444,12 @@ def test_v2_policy_change_replaces_label(
 ) -> None:
     serve(grafana, v2_rule())
 
-    response = edit_v2(client, team_id, policy="Appchi - payments")
+    response = edit(client, team_id, values={**V2_FORM, "severity": "warning"}, policy="Appchi - x")
 
     assert response.status_code == 200, response.text
     [sent] = puts.sent
-    assert sent["labels"] == {
-        **{k: v for k, v in v2_rule()["labels"].items() if k != POLICY},
-        "Appchi - payments": "true",
-    }
-    assert sent["title"] == "Checkout latency-v2"  # the title never changes
-    assert response.json()["rule"]["schema"] == "v2"
-    [change] = audited()
-    assert (change["action"], json.loads(change["fields"])) == ("edit_v2", ["policy"])
+    assert sent["labels"] == {**v2_rule()["labels"], "severity": "warning"}  # no Appchi - x
+    assert [json.loads(row["fields"]) for row in audited()] == [["severity"]]
 
 
 def test_v2_edit_keeps_the_rest(
@@ -471,19 +486,6 @@ def test_v2_values_are_checked_as_a_whole(
     assert error(wrong)[:2] == (400, "invalid_values")
     assert wrong.json()["fields"] == {"severity": "“bogus” is not an allowed value"}
 
-    assert puts.sent == []
-
-
-@pytest.mark.parametrize("policy", [None, "", "  ", "ops", f" {POLICY}"])
-def test_v2_policy_must_be_an_appchi_one(
-    client: TestClient, grafana: Grafana, puts: Puts, team_id: str, policy: str | None
-) -> None:
-    serve(grafana, v2_rule())
-
-    response = edit(client, team_id, values=V2_FORM, policy=policy)
-
-    assert error(response) == (400, "policy", "Choose a notification policy.")
-    assert response.json()["fields"] == {"policy": "Choose a notification policy."}
     assert puts.sent == []
 
 

@@ -27,10 +27,10 @@ from icecream.actions.reads import (
 )
 from icecream.actions.write import (
     CHANGED,
-    CHOOSE_POLICY,
     PASTE_FOLDER,
     allowed,
     destination,
+    forced_operator,
     new_uid,
     post_rule,
     record,
@@ -130,15 +130,13 @@ async def migrate(
     "clone-and-delete". A named surface never deletes: its row's `folder_uid` is the destination."""
     if created_via is not None and (created_via not in _NAMED_VIA or body.delete_original):
         raise ValueError("created_via is not a surface that makes a plain clone")  # no value (NF-5)
-    await get_team(services, body.team)  # an unknown team is a 404 before any check (A4)
+    team = await get_team(services, body.team)  # an unknown team is a 404 before any check (A4)
+    operator = forced_operator(team)
 
     # 1. The values and the destination.
     schema = await get_standard(services)
     check_values(schema, body.values, v2=True)
-    labels, annotations = build_labels(schema, body.values, body.policy)
-    if not sends_to_v2(labels):
-        # Without a policy the "v2" copy would not send to Appchi V2.
-        raise ApiError(400, "policy", CHOOSE_POLICY, {"policy": CHOOSE_POLICY})
+    labels, annotations = build_labels(schema, body.values, operator)
     chosen = None
     if body.folder_url is not None:
         chosen = parse_folder_url(body.folder_url, services.settings.grafana_url)

@@ -26,7 +26,6 @@ from icecream.actions.payloads import SEND_ALERT, check_values
 from icecream.actions.reads import get_standard, get_team
 from icecream.actions.write import (
     CHANGED,
-    CHOOSE_POLICY,
     cache_answer,
     edit_folder,
     fresh_rule,
@@ -43,7 +42,6 @@ from icecream.standard import (
     js_trim,
     resolve_field_value,
     sends_to_v2,
-    v2_operator,
 )
 
 if TYPE_CHECKING:
@@ -107,7 +105,7 @@ def _edit_v1(
 ) -> dict[str, str]:
     """ED-3: the six fields only; every other label and annotation stays, `object` and
     `component` too. A v1 rule is held to the standard's length limits, not its lists (A19).
-    `body.policy` is ignored: the form shows a v1 rule the team's first policy for Migrate."""
+    A body has no policy (G-2)."""
     if unknown := [name for name in body.values if name not in V1_FIELDS]:
         raise ApiError(400, "unknown_field", NOT_A_V1_FIELD, dict.fromkeys(unknown, NOT_A_V1_FIELD))
     fields = [(name, "annotation" if name in _V1_ANNOTATIONS else "label") for name in V1_FIELDS]
@@ -127,11 +125,8 @@ def _edit_v2(
     labels: dict[str, str],
     annotations: dict[str, str],
 ) -> dict[str, str]:
-    """ED-2: the standard's fields and the policy, checked as a v2 form, on the merged result."""
-    policy = body.policy or ""
-    if not sends_to_v2({policy: "true"}):  # blank, or not an `Appchi - ` label
-        raise refuse("policy", CHOOSE_POLICY)
-    # The policy is not a field of the form, and `Send-Alert` stays as it is.
+    """ED-2: the standard's fields, checked as a v2 form, on the merged result. The rule keeps its
+    own operator (G-2: a v2 rule always has one, `sends_to_v2`), and `Send-Alert` stays as it is."""
     fields = [
         (field["name"], field["location"])
         for field in schema["fields"]
@@ -143,10 +138,6 @@ def _edit_v2(
         for name, location in fields
     }
     check_values(schema, merged, v2=True)
-    if (current := v2_operator(old[0])) != policy:
-        labels.pop(current or "", None)  # the new policy replaces the old one
-        labels[policy] = "true"
-        changed["policy"] = policy
     return changed
 
 

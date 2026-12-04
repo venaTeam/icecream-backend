@@ -130,6 +130,11 @@ async def get_team(services: Services, team_id: str) -> TeamRecord:
     return record
 
 
+def team_operator(team: TeamRecord) -> str | None:
+    """G-2: the operator a v2 rule of the team gets: the first the admins mapped (by position)."""
+    return next(iter(team.v2_operators), None)
+
+
 def _by_title(row: RuleRow) -> tuple[str, str, str]:
     return row.title.casefold(), row.title, row.uid
 
@@ -244,7 +249,8 @@ def _values(rule: LiveRule, schema: StandardSchema) -> dict[str, str | None]:
 
 async def rule_form(services: Services, caller: Caller, team_id: str, uid: str) -> RuleForm:
     """What the form of one rule starts from: its live values (read fresh, so `updated` is
-    Grafana's now), the week's alerts of the rule (MG-4) and the policy to start with (MG-5)."""
+    Grafana's now), the week's alerts of the rule (MG-4) and the operator the server will use
+    (MG-5)."""
     team = await get_team(services, team_id)
     rule = await _live_rule(services, uid, fresh=True)
     access = FolderAccess(services.admin, caller, services.view_cache)
@@ -260,10 +266,8 @@ async def rule_form(services: Services, caller: Caller, team_id: str, uid: str) 
         else await run_in_threadpool(services.weekly.rule_alerts, week.run_id, uid)
     )
     values = _values(rule, schema)
-    # A v2 rule has its policy; a v1 rule starts with the team's first.
-    policy = (v2_operator(rule.labels) if rule.schema == "v2" else None) or next(
-        iter(team.v2_operators), None
-    )
+    # A v2 rule has its own operator; a v1 rule gets the team's first.
+    policy = (v2_operator(rule.labels) if rule.schema == "v2" else None) or team_operator(team)
     return RuleForm(
         rule=rules.row(uid, groups, may_view=may_view),
         folder=rules.folder_ref(rule.folder_uid, may_view),

@@ -125,9 +125,15 @@ class CardIn(StrictBody):
 
     team: str
     values: dict[str, str]
-    policy: str
     # None or "" when Grafana gave the rule no `updated`: answered as changed, never migrated.
     updated: str | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_policy(cls, data: Any) -> Any:
+        # An older saved card still has a policy: dropped, never read (G-2). Any other unknown key
+        # is still refused.
+        return {k: v for k, v in data.items() if k != "policy"} if isinstance(data, dict) else data
 
     @model_validator(mode="before")
     @classmethod
@@ -362,10 +368,8 @@ async def create_from_card(
     card = await parse_body(request, CardIn, CARD_MESSAGE)
     if not card.updated:
         raise ApiError(409, "changed", CHANGED)
-    # The operator is the team's first mapped v2 operator, never the card's: a saved card or a
-    # hand-made request can't choose it. With none mapped, migrate refuses the empty policy.
-    record = await run_in_threadpool(services.teams.get, card.team)
-    policy = record.v2_operators[0] if record and record.v2_operators else ""
+    # Migrate sets the operator, never the card's: a saved card or a hand-made request can't
+    # choose it.
     migrated = await migrate(
         services,
         caller,
@@ -373,7 +377,6 @@ async def create_from_card(
         MigrateIn(
             team=card.team,
             values=card.values,
-            policy=policy,
             folder_url=None,
             delete_original=False,
             updated=card.updated,

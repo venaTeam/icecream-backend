@@ -10,6 +10,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from icecream.contract.models import Fix, RulePage, RuleRow, RuleSettings
+
 CONTRACT = Path(__file__).resolve().parent.parent / "contract" / "openapi.json"
 NOT_BUILT = {"error": "not_implemented", "message": "Not built yet."}
 COMMON_ERRORS = {"401", "403", "422", "502", "503"}
@@ -140,9 +142,11 @@ STAGE2_PROPERTIES = {
         "new",
         "elsewhere",
         "checked",
+        "application",
+        "component",
     },
     "FolderSection": {"folder", "v1_left", "migrated", "v2", "rules"},
-    "RulesPage": {"as_of", "stale", "counts", "omitted_folders", "sections", "rule_count"},
+    "RulesPage": {"as_of", "stale", "counts", "sections", "rule_count"},
     "RuleAlert": {
         "alert_id",
         "message",
@@ -155,7 +159,26 @@ STAGE2_PROPERTIES = {
     },
     "NameValue": {"name", "value"},
     "MigrationInfo": {"migrated", "original", "new"},
-    "RulePage": {"rule", "labels", "alerts", "what_to_fix", "migration", "as_of", "stale"},
+    "RulePage": {
+        "rule",
+        "labels",
+        "alerts",
+        "what_to_fix",
+        "migration",
+        "as_of",
+        "stale",
+        "fixes",
+    },
+}
+# Fields with a default: an answer that lacks them stays valid, so they are properties but not
+# required.
+DEFAULTED = {
+    "RuleRow": {"application", "component"},
+    "RulePage": {"fixes"},
+    "Side": {"migrated_this_week", "done_by"},
+    "EditIn": {"settings"},
+    "Fix": {"share"},
+    "RuleSettings": {"for", "no_data_state", "exec_err_state"},
 }
 
 
@@ -163,8 +186,8 @@ def test_stage2_models(schema: dict[str, Any]) -> None:
     schemas = schema["components"]["schemas"]
     for name, properties in STAGE2_PROPERTIES.items():
         assert set(schemas[name]["properties"]) == properties, name
-        # Every field is required; a nullable one is `T | null`, never optional.
-        assert set(schemas[name]["required"]) == properties, name
+        # Every field is required but the defaulted ones; a nullable one is `T | null`.
+        assert set(schemas[name]["required"]) == properties - DEFAULTED.get(name, set()), name
     assert schemas["Category"]["enum"] == [
         "meets_standard",
         "better_message",
@@ -199,6 +222,8 @@ STAGE3_PROPERTIES = {
         "v1_operators",
         "v2_operators",
         "loudest",
+        "migrated_this_week",
+        "done_by",
     },
     "Overview": {"week", "applications", "alerts", "panels", "problems", "side", "has_rules"},
     "PlanRow": {"rule", "todo", "cycles", "events"},
@@ -243,7 +268,6 @@ STAGE3_PROPERTIES = {
         "page",
         "visible",
         "found",
-        "omitted_folders",
         "rules",
         "week_alerts",
     },
@@ -283,7 +307,7 @@ def test_stage3_models(schema: dict[str, Any]) -> None:
     schemas = schema["components"]["schemas"]
     for name, properties in STAGE3_PROPERTIES.items():
         assert set(schemas[name]["properties"]) == properties, name
-        assert set(schemas[name]["required"]) == properties, name
+        assert set(schemas[name]["required"]) == properties - DEFAULTED.get(name, set()), name
     assert schemas["Phase"]["enum"] == ["no_data", "phase_0", "phase_1", "phase_2", "done"]
     assert schemas["Box"]["properties"]["key"] == {"$ref": "#/components/schemas/State"}
     # W12, W14: None is the empty form; the deleted box has no rules now.
@@ -320,18 +344,18 @@ def test_weekly_route_parameters(schema: dict[str, Any]) -> None:
 # Stage 4: what the rule actions take and answer. An input's optional fields have a default.
 STAGE4_PROPERTIES = {
     "RuleForm": {"rule", "folder", "values", "carried", "updated", "alerts", "policy"},
-    "MigrateIn": {"team", "values", "policy", "folder_url", "delete_original", "updated"},
+    "MigrateIn": {"team", "values", "folder_url", "delete_original", "updated"},
     "Migrated": {"copy", "copy_url", "folder", "original_deleted", "warning"},
-    "CreateIn": {"team", "folder_url", "title", "values", "policy"},
+    "CreateIn": {"team", "folder_url", "title", "values"},
     "Created": {"rule", "url", "folder"},
-    "EditIn": {"team", "values", "policy", "updated"},
+    "EditIn": {"team", "values", "updated", "settings"},
     "Saved": {"rule", "state", "previous", "updated"},
     "Deleted": {"deleted", "folder", "alerts", "reopened_original"},
 }
 STAGE4_OPTIONAL = {
     "MigrateIn": {"folder_url", "delete_original"},
-    "CreateIn": {"folder_url", "title", "policy"},
-    "EditIn": {"policy"},
+    "CreateIn": {"folder_url", "title"},
+    "EditIn": {"settings"},
 }
 # Each action's route: the body it takes, and the schema it answers.
 STAGE4_ROUTES = {
@@ -366,18 +390,18 @@ def test_stage4_models(schema: dict[str, Any]) -> None:
 STAGE4_CODES = {
     ("post", "/api/rules/{uid}/migrate"): {
         "409": ["changed", "already_migrated", "unavailable", "title_exists", "migration_running"],
-        "400": ["missing_fields", "invalid_values", "policy", "folder_url"],
+        "400": ["missing_fields", "no_operator", "invalid_values", "folder_url"],
         "502": ["create_failed", "create_and_undo_failed"],
         "503": ["record_failed", "record_and_undo_failed"],
     },
     ("post", "/api/rules"): {
         "409": ["title_exists"],
-        "400": ["folder_url", "title", "policy", "invalid_values"],
+        "400": ["folder_url", "title", "no_operator", "invalid_values"],
         "503": ["record_failed", "record_and_undo_failed"],
     },
     ("put", "/api/rules/{uid}"): {
         "409": ["changed"],
-        "400": ["unknown_field", "would_be_v2", "message", "policy"],
+        "400": ["unknown_field", "would_be_v2", "message"],
         "404": ["rule_deleted"],
         "502": ["save_failed"],
         "503": ["saved_not_shown"],
@@ -399,6 +423,42 @@ def test_stage4_routes_list_their_error_codes(
         description = schema["paths"][path][method]["responses"][status]["description"]
         for name in names:
             assert f"`{name}`" in description, (route, status, name)
+
+
+# The thin MVP: the operator is the server's (G-2), the lists have no access note, the rule page
+# carries the fixes a rule's settings need.
+def test_no_body_carries_an_operator(schema: dict[str, Any]) -> None:
+    for name in ("MigrateIn", "CreateIn", "EditIn"):
+        assert "policy" not in schema["components"]["schemas"][name]["properties"]
+
+
+def test_lists_have_no_omitted_folders(schema: dict[str, Any]) -> None:
+    for name in ("RulesPage", "AlertsPage"):
+        assert "omitted_folders" not in schema["components"]["schemas"][name]["properties"]
+
+
+def test_no_route_documents_a_policy_error(schema: dict[str, Any]) -> None:
+    """G-2: the server sets the operator, so no answer can say a policy was wrong."""
+    for path, methods in schema["paths"].items():
+        for method, operation in methods.items():
+            for status, response in operation["responses"].items():
+                assert "`policy`" not in response.get("description", ""), (method, path, status)
+
+
+def test_fix_and_rule_settings_models(schema: dict[str, Any]) -> None:
+    schemas = schema["components"]["schemas"]
+    assert set(schemas["Fix"]["properties"]) == {"problem", "settings", "share", "updated"}
+    assert set(schemas["Fix"]["required"]) == {"problem", "settings", "updated"}
+    assert set(schemas["RuleSettings"]["properties"]) == {"for", "no_data_state", "exec_err_state"}
+    assert "required" not in schemas["RuleSettings"]  # all three are optional
+
+
+def test_new_fields_default_and_fix_requires_updated() -> None:
+    assert RuleRow.model_fields["application"].default is None
+    assert RuleRow.model_fields["component"].default is None
+    assert RulePage.model_fields["fixes"].default == []
+    assert Fix.model_fields["updated"].is_required()
+    assert RuleSettings.model_validate({"for": "5m"}).for_ == "5m"
 
 
 @pytest.mark.parametrize(("route", "models"), STAGE4_ROUTES.items(), ids=str)
