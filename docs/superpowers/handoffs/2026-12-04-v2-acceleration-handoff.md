@@ -107,6 +107,10 @@ Reports from this session are copied to `icecream-backend/.superpowers/handoff-2
 
    - The current :3000 process was started by the previous session (PID 23500 when this was written). Stop it only by that PID, and only if it is still that process.
    - The frontend :5180 is a Vite dev server, started with `ASSISTANT_ENABLED=true npm exec vite -- --port 5180 --strictPort --host 127.0.0.1`. It picks up merges by itself.
+   - If the demo is down (it ran from the previous session), start all three:
+     - frontend, from `icecream-frontend`: `ASSISTANT_ENABLED=true npm exec vite -- --port 5180 --strictPort --host 127.0.0.1`;
+     - backend: the command above;
+     - admin on :8200, from `worktrees/alerts-bi-admin-icecream`: `SQL_DATABASE=icecream_local ADMIN_REGISTRY_PATH= ADMIN_SECRET="$(openssl rand -hex 32)" ~/.venvs/poetry231/bin/poetry run alerts-bi-admin serve --database icecream_local`.
 
 **Open question for Yarin:** checkout maps two v2 operators (`Appchi - checkout`, `Appchi - cart`). The ruling is to use the first by position, and it is recorded in the ledger. Confirm it if he raises it.
 
