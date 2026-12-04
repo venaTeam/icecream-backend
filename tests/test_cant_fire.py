@@ -56,6 +56,10 @@ def test_a_constant_condition_that_is_false_or_empty_can_never_fire(text: str) -
         reduce_threshold(prom("A", "scalar(vector(3)) * 1e3 + .5")),
         rule(expr("A", type="math", expression="1 > 0"), condition="A"),
         rule(prom("A", "vector(1)"), expr("C", type="math", expression="$A + 1 > 1")),
+        # re-review M2: these fire, or are NaN, in Prometheus and Grafana
+        rule(prom("A", "round(vector(0.5))"), condition="A"),  # PromQL rounds .5 up to 1
+        rule(prom("A", "vector(-1^2 - 1)"), condition="A"),  # -(1^2) - 1 = -2, not 0
+        rule(expr("A", type="math", expression="abs((-1)^0.5) - 1"), condition="A"),  # NaN
     ],
 )
 def test_an_always_true_constant_is_never_flagged(case: dict[str, Any]) -> None:
@@ -193,3 +197,14 @@ def test_a_ref_read_many_times_is_evaluated_once() -> None:
     assert time.perf_counter() - started < 0.05
     assert query_can_never_fire(_chain(2, "vector(0) == 1"))  # no series all the way up
     assert not query_can_never_fire(_chain(2, "vector(2)"))  # 18
+
+
+def test_many_comparisons_stay_linear() -> None:
+    """Re-review I1: each comparison no longer rescans every token."""
+    chain = " == ".join(["1"] * 900) + " == vector(1)"
+    refs = [prom(r, chain) for r in "ABCD"]
+    start = time.perf_counter()
+    query_can_never_fire(
+        rule(*refs, expr("E", type="math", expression="$A+$B+$C+$D"), condition="E")
+    )
+    assert time.perf_counter() - start < 0.05

@@ -641,13 +641,14 @@ def test_the_card_calls_migrate_as_the_person_keeping_the_original(
         )
 
     monkeypatch.setattr(routes, "migrate", fake)
-    response = logged_in.post("/api/assistant/migrations/o1", json=CARD)
+    response = logged_in.post("/api/assistant/migrations/o1", json={**CARD, "policy": "Appchi - x"})
     assert response.status_code == 200
     assert response.json()["copy"] == {"uid": "c1", "title": "Broker down-v2"}
     [(login, uid, body, kwargs)] = seen
     assert (login, uid, kwargs) == ("alice", "o1", {"created_via": "assistant"})
     assert (body.folder_url, body.delete_original, body.updated) == (None, False, CARD["updated"])
-    assert (body.team, body.values, body.policy) == (CARD["team"], CARD["values"], CARD["policy"])
+    # the server's operator for t1, not the card's "Appchi - x"
+    assert (body.team, body.values, body.policy) == (CARD["team"], CARD["values"], "Appchi - ops")
 
 
 # EA-4: what injected text can steer, and what one person can spend

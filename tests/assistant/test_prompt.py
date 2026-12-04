@@ -292,8 +292,8 @@ def test_the_approved_migration_texts_are_verbatim() -> None:
 
 def test_no_model_facing_text_says_guess() -> None:
     """Yarin, 2026-12-04: a best-fit value, never a guess. The prompt, the tool descriptions and
-    the server's problem texts all live in icecream/assistant (the guides are copies, pinned)."""
-    sources = Path(assistant.__file__).parent.rglob("*.py")
+    the server's problem texts, standard.py's validation messages included (re-review M3)."""
+    sources = Path(assistant.__file__).parent.parent.rglob("*.py")  # the whole icecream package
     found = [str(p) for p in sources if "guess" in p.read_text(encoding="utf-8").lower()]
     assert found == []
     assert "guess" not in build_system_prompt(SCHEMA).lower()

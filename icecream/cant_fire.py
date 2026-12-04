@@ -40,11 +40,11 @@ _COMPARE: dict[str, Callable[[float, float], bool]] = {
 }  # fmt: skip
 _ARITHMETIC: dict[str, Callable[[float, float], float]] = {
     "+": operator.add, "-": operator.sub, "*": operator.mul,
-    "/": operator.truediv, "%": math.fmod, "^": operator.pow,
+    "/": operator.truediv, "%": math.fmod,
 }  # fmt: skip
 # Functions that give a constant from a constant. `time()` and the like are not.
 _FUNCTIONS: dict[str, Callable[[float], float]] = {
-    "abs": abs, "ceil": math.ceil, "floor": math.floor, "round": round, "sqrt": math.sqrt,
+    "abs": abs, "ceil": math.ceil, "floor": math.floor, "sqrt": math.sqrt,  # not round: PromQL rounds .5 up
     "exp": math.exp, "ln": math.log, "sgn": lambda x: float((x > 0) - (x < 0)),
 }  # fmt: skip
 # Reducers whose result over a constant series is that constant (not count or sum).
@@ -151,6 +151,7 @@ class _Parser:
             spend(1)
             pos = found.end()
         self.promql, self.refs, self.at, self.depth = promql, refs, 0, 0
+        self.has_vector = ("word", "vector") in self.tokens  # once, not per comparison
 
     def parse(self) -> Value:
         value = self._compare()
@@ -181,7 +182,7 @@ class _Parser:
             if self._peek() == "bool":
                 self._take()
             right = self._binary(0)
-            if not as_bool and ("word", "vector") not in self.tokens:
+            if not as_bool and not self.has_vector:
                 raise _UnsureError  # scalar == scalar is a PromQL error without bool
             if left is EMPTY or right is EMPTY:
                 left = EMPTY
@@ -196,7 +197,7 @@ class _Parser:
 
     def _binary(self, level: int) -> Value:
         if level == len(self._LEVELS):
-            return self._power()
+            return self._unary()
         left = self._binary(level + 1)
         while self._peek() in self._LEVELS[level]:
             apply = _ARITHMETIC[self._take()[1]]
@@ -205,13 +206,14 @@ class _Parser:
         return left
 
     def _power(self) -> Value:
-        base = self._unary()
+        base = self._atom()
         if self._peek() == "^":
             self._take()
             self._nest()
-            exponent = self._power()
+            exponent = self._unary()  # right-associative, and 2^-1 is allowed
             self.depth -= 1
-            return EMPTY if base is EMPTY or exponent is EMPTY else base**exponent
+            # math.pow raises on a negative base with a fractional exponent (NaN in Grafana): unsure
+            return EMPTY if base is EMPTY or exponent is EMPTY else math.pow(base, exponent)
         return base
 
     def _unary(self) -> Value:
@@ -221,7 +223,7 @@ class _Parser:
             value = self._unary()
             self.depth -= 1
             return EMPTY if value is EMPTY else (-value if negative else value)
-        return self._atom()
+        return self._power()  # unary minus binds looser than ^: -1^2 is -1
 
     def _atom(self) -> Value:
         kind, text = self._take()

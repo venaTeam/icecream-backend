@@ -362,6 +362,10 @@ async def create_from_card(
     card = await parse_body(request, CardIn, CARD_MESSAGE)
     if not card.updated:
         raise ApiError(409, "changed", CHANGED)
+    # The operator is the team's first mapped v2 operator, never the card's: a saved card or a
+    # hand-made request can't choose it. With none mapped, migrate refuses the empty policy.
+    record = await run_in_threadpool(services.teams.get, card.team)
+    policy = record.v2_operators[0] if record and record.v2_operators else ""
     migrated = await migrate(
         services,
         caller,
@@ -369,7 +373,7 @@ async def create_from_card(
         MigrateIn(
             team=card.team,
             values=card.values,
-            policy=card.policy,
+            policy=policy,
             folder_url=None,
             delete_original=False,
             updated=card.updated,
