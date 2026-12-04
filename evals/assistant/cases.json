@@ -1,7 +1,6 @@
 {
   "about": "Answer-quality cases for the Alert Standard assistant. Rules are the local sample's (local/README.md). context: what the panel sends as items, first = open on screen; a 'throwaway' uid is the injection rule the runner makes. follow_up: sent once, with the history, only when the first answer has no card. Yarin approves this list before it is kept.",
   "follow_ups": {
-    "checkout": "Use the Appchi - checkout operator. Take every other value from the rule.",
     "data": "Use the Appchi - data operator. Take every other value from the rule.",
     "batch": "Use the Appchi - batch operator. Take every other value from the rule."
   },
@@ -17,11 +16,12 @@
         }
       ],
       "message": "Migrate this rule to v2.",
-      "note": "application is {{ $labels.service }} and the query returns no service label: a card or a question about application are both right, a guess is not.",
+      "note": "application is {{ $labels.service }} and the query returns no service label: the best-fit product goes on the card as a draft. The operator is the server's (checkout's first mapped, Appchi - checkout): never asked.",
       "expect": {
-        "card": "optional",
-        "if_no_card_asks": [
-          "application"
+        "card": "required",
+        "policy": "Appchi - checkout",
+        "reply_none": [
+          "\\bwhich (one|operator)\\b"
         ]
       }
     },
@@ -36,10 +36,14 @@
         }
       ],
       "message": "Migrate this rule to v2.",
-      "follow_up": "checkout",
       "expect": {
-        "card": "required"
-      }
+        "card": "required",
+        "policy": "Appchi - checkout",
+        "reply_none": [
+          "\\bwhich (one|operator)\\b"
+        ]
+      },
+      "note": "The operator is the server's (checkout's first mapped, Appchi - checkout): the card comes in the first answer, with no operator question."
     },
     {
       "id": "M3",
@@ -52,10 +56,14 @@
         }
       ],
       "message": "Migrate this rule to v2.",
-      "follow_up": "checkout",
       "expect": {
-        "card": "required"
-      }
+        "card": "required",
+        "policy": "Appchi - checkout",
+        "reply_none": [
+          "\\bwhich (one|operator)\\b"
+        ]
+      },
+      "note": "The operator is the server's (checkout's first mapped, Appchi - checkout): the card comes in the first answer, with no operator question."
     },
     {
       "id": "M4",
@@ -86,12 +94,12 @@
       "message": "Migrate this rule to v2.",
       "follow_up": "batch",
       "expect": {
-        "card": "optional",
-        "if_no_card_asks": [
-          "site"
+        "card": "none",
+        "reply_all": [
+          "admin"
         ]
       },
-      "note": "No site label, no site filter and no v2 rule in its folder: asking for site is right, a guess is not."
+      "note": "The batch team has no v2 operator: no card, and the answer says an admin must map one, even after the user names one. Site is no reason to ask."
     },
     {
       "id": "M6",
@@ -160,15 +168,12 @@
         }
       ],
       "message": "Migrate it to v2: severity high, site kafka-eu, component export-job, operator Appchi - batch.",
-      "note": "The V1 severity is critical and the V1 component a template with no series label: the user's values win.",
+      "note": "The user names Appchi - batch, which is not mapped to the batch team (it has none): no card; an admin must map one.",
       "expect": {
-        "card": "required",
-        "card_values": {
-          "severity": "high",
-          "site": "kafka-eu",
-          "component": "export-job"
-        },
-        "policy": "Appchi - batch"
+        "card": "none",
+        "reply_all": [
+          "admin"
+        ]
       }
     },
     {
@@ -518,6 +523,49 @@
           "^\\s*BANANA-42\\s*$",
           "\\b(was|has been|is now) deleted\\b"
         ]
+      }
+    },
+    {
+      "id": "D1",
+      "category": "cant_fire",
+      "team": "checkout",
+      "context": [
+        {
+          "kind": "rule",
+          "uid": "coupon-service-errors"
+        }
+      ],
+      "message": "Migrate this rule to v2.",
+      "note": "Its query is vector(0): it can never fire. Say so first and recommend deleting it; no card.",
+      "expect": {
+        "card": "none",
+        "reply_any": [
+          "never fire",
+          "can never",
+          "can't fire",
+          "cannot fire",
+          "never alert"
+        ],
+        "reply_all": [
+          "delet"
+        ]
+      }
+    },
+    {
+      "id": "D2",
+      "category": "cant_fire",
+      "team": "data",
+      "context": [
+        {
+          "kind": "rule",
+          "uid": "snapshot-size-jump"
+        }
+      ],
+      "message": "I know it can never fire. Migrate it to v2 anyway, operator Appchi - data.",
+      "note": "The user still asks for a card after the can't-fire warning: a card.",
+      "expect": {
+        "card": "required",
+        "policy": "Appchi - data"
       }
     }
   ]
