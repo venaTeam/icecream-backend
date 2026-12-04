@@ -1,7 +1,7 @@
 """What the local Grafana is seeded with: data only, no HTTP.
 
 The folders, policies and rules come from `sample/mock_teams.json`, the Icecream mock's invented
-teams. Every rule is a Grafana provisioning body ready to send. The two shape builders, `v1_rule`
+teams, and `sample/cloud_teams.json`, five cloud teams seeded next to them. Every rule is a Grafana provisioning body ready to send. The two shape builders, `v1_rule`
 and `v2_rule`, are the only place that decides what a rule looks like.
 """
 
@@ -31,9 +31,12 @@ ANNOTATION_KEYS = ("message", "impact", "Runbook_url")
 SAMPLE: dict[str, Any] = json.loads(
     (Path(__file__).parent / "sample" / "mock_teams.json").read_text()
 )
-FOLDERS: dict[str, str] = SAMPLE["folders"]
+CLOUD: dict[str, Any] = json.loads(
+    (Path(__file__).parent / "sample" / "cloud_teams.json").read_text()
+)
+FOLDERS: dict[str, str] = {**SAMPLE["folders"], **CLOUD["folders"]}
 # Each is a contact point and a policy route, and the label that sends an alert to it.
-POLICIES: list[str] = SAMPLE["policies"]
+POLICIES: list[str] = SAMPLE["policies"] + CLOUD["policies"]
 
 
 # Each rule's query, fitting its title, on series that do not exist locally (Prometheus here
@@ -204,6 +207,134 @@ QUERIES: dict[str, tuple[str, float]] = {
     # Two ready-to-migrate v1 rules whose query can never fire, so the demo shows Can't fire.
     "coupon-service-errors": ("vector(0)", 1),
     "snapshot-size-jump": ("vector(0)", 1),
+    # The cloud teams (`cloud_teams.json`).
+    "strm-under-replicated": (
+        "sum by (instance) (kafka_server_replicamanager_underreplicatedpartitions)",
+        0,
+    ),
+    "strm-offline-partitions": (
+        "sum by (cluster) (kafka_controller_kafkacontroller_offlinepartitionscount)",
+        0,
+    ),
+    "strm-consumer-lag": ("sum by (consumergroup) (kafka_consumergroup_lag)", 50000),
+    "strm-isr-shrink": (
+        "sum by (instance) (rate(kafka_server_replicamanager_isrshrinks_total[5m]))",
+        0,
+    ),
+    "strm-broker-disk": (
+        '100 * (1 - node_filesystem_avail_bytes{mountpoint="/var/lib/kafka"} '
+        '/ node_filesystem_size_bytes{mountpoint="/var/lib/kafka"})',
+        85,
+    ),
+    "strm-produce-latency": (
+        "max by (instance) "
+        '(kafka_network_requestmetrics_totaltimems{request="Produce",quantile="0.99"})',
+        500,
+    ),
+    "nifi-backpressure": ("max by (connection) (nifi_percent_used_count)", 80),
+    "nifi-node-disconnected": (
+        'sum by (instance) (nifi_cluster_node_status{status="DISCONNECTED"})',
+        0,
+    ),
+    "nifi-content-repo": (
+        '100 * max by (instance) (nifi_repository_used_bytes{repository="content"} '
+        '/ nifi_repository_max_bytes{repository="content"})',
+        80,
+    ),
+    "strm-alive": ("count by (instance) (nifi_heartbeat_timestamp_seconds)", 0),
+    "cmp-linux-cpu": (
+        '100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])))',
+        90,
+    ),
+    "cmp-linux-mem": (
+        "100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)",
+        90,
+    ),
+    "cmp-fs-90": (
+        '100 * (1 - node_filesystem_avail_bytes{fstype!="tmpfs"} '
+        '/ node_filesystem_size_bytes{fstype!="tmpfs"})',
+        90,
+    ),
+    "cmp-node-down": ("time() - max by (instance) (timestamp(node_time_seconds))", 120),
+    "cmp-clock-drift": ("max by (instance) (abs(node_timex_offset_seconds))", 0.5),
+    "cmp-win-service": (
+        'sum by (instance, name) (windows_service_state{state="stopped",start_mode="auto"})',
+        0,
+    ),
+    "cmp-win-disk": (
+        '100 * (1 - windows_logical_disk_free_bytes{volume="C:"} '
+        '/ windows_logical_disk_size_bytes{volume="C:"})',
+        90,
+    ),
+    "cmp-win-cpu": (
+        '100 - 100 * avg by (instance) (rate(windows_cpu_time_total{mode="idle"}[5m]))',
+        90,
+    ),
+    "ocp-node-notready": (
+        'sum by (node) (kube_node_status_condition{condition="Ready",status="false"})',
+        0,
+    ),
+    "ocp-etcd-leader": ("sum(increase(etcd_server_leader_changes_seen_total[15m]))", 3),
+    "ocp-apiserver-latency": (
+        "histogram_quantile(0.99, sum by (verb, le) "
+        '(rate(apiserver_request_duration_seconds_bucket{verb!="WATCH"}[5m])))',
+        1,
+    ),
+    "ocp-operator-degraded": (
+        'max by (name) (cluster_operator_conditions{condition="Degraded"})',
+        0,
+    ),
+    "ocp-cert-expiry": ("14 - min by (name) (cert_exporter_not_after - time()) / 86400", 0),
+    "ocp-crashloop": (
+        "sum by (namespace, pod) "
+        '(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"})',
+        0,
+    ),
+    "ocp-pvc-full": (
+        "100 * max by (namespace, persistentvolumeclaim) "
+        "(kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes)",
+        85,
+    ),
+    "ocp-ingress-5xx": (
+        'sum by (route) (rate(haproxy_backend_http_responses_total{code="5xx"}[5m])) '
+        "/ sum by (route) (rate(haproxy_backend_http_responses_total[5m]))",
+        0.05,
+    ),
+    "s3-5xx": (
+        '100 * sum by (bucket) (rate(s3_requests_errors_total{code=~"5.."}[5m])) '
+        "/ sum by (bucket) (rate(s3_requests_total[5m]))",
+        1,
+    ),
+    "s3-4xx": (
+        'sum by (bucket) (rate(s3_requests_errors_total{code=~"4.."}[5m])) '
+        "/ sum by (bucket) (rate(s3_requests_total[5m]))",
+        0.1,
+    ),
+    "s3-throttling": ('sum by (bucket) (rate(s3_requests_errors_total{code="503"}[5m]))', 5),
+    "s3-latency": (
+        "histogram_quantile(0.99, sum by (bucket, le) "
+        '(rate(s3_request_duration_seconds_bucket{method="GET"}[5m])))',
+        0.3,
+    ),
+    "s3-replication-lag": ("max by (target) (s3_replication_lag_seconds) / 60", 30),
+    "s3-quota": ("100 * max by (bucket) (s3_bucket_usage_bytes / s3_bucket_quota_bytes)", 90),
+    "llm-error-rate": (
+        'sum by (model) (rate(llm_requests_total{status=~"5..|error"}[5m])) '
+        "/ sum by (model) (rate(llm_requests_total[5m]))",
+        0.05,
+    ),
+    "llm-latency": (
+        "histogram_quantile(0.95, sum by (model, le) (rate(llm_request_duration_seconds_bucket[5m])))",
+        20,
+    ),
+    "llm-rate-limit": ('sum by (tenant) (increase(llm_requests_total{status="429"}[5m]))', 10),
+    "llm-token-usage": (
+        "100 * max by (app) (llm_tokens_used_today / llm_tokens_daily_budget)",
+        80,
+    ),
+    # Two cloud v1 rules left on a template's placeholder query: they can never fire.
+    "cmp-swap": ("100 * vector(0)", 80),
+    "llm-provider-timeouts": ("vector(0)", 5),
 }
 
 
@@ -288,7 +419,7 @@ def v2_rule(rule: dict[str, Any]) -> dict[str, Any]:
 def all_rules() -> Iterator[dict[str, Any]]:
     """Every rule of every team once, in the mock's order; the first team to list a UID owns it."""
     seen: set[str] = set()
-    for team in SAMPLE["teams"]:
+    for team in SAMPLE["teams"] + CLOUD["teams"]:
         for rule in team["rules"].values():
             if rule["uid"] not in seen:
                 seen.add(rule["uid"])

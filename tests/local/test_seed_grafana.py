@@ -23,8 +23,10 @@ TOKEN = "glsa_local_token_0123"
 RULES = "/api/v1/provisioning/alert-rules"
 CONTACT_POINTS = "/api/v1/provisioning/contact-points"
 SAMPLE = json.loads((Path(seed_data.__file__).parent / "sample" / "mock_teams.json").read_text())
-RULE_UIDS = {rule["uid"] for team in SAMPLE["teams"] for rule in team["rules"].values()}
-POLICIES = SAMPLE["policies"]
+TEAMS = SAMPLE["teams"] + seed_data.CLOUD["teams"]
+# The mock's 71 rules and the cloud teams' 44.
+RULE_UIDS = {rule["uid"] for team in TEAMS for rule in team["rules"].values()}
+POLICIES = seed_data.POLICIES
 CHECKOUT_OPERATOR = "Appchi - checkout"
 # The series the local Prometheus has (it scrapes only itself), and absent(), which fires on none.
 LOCAL_SERIES = re.compile(r"\b(up|absent\w*|(go|process|prometheus|promhttp|scrape|net)_\w+)\b")
@@ -141,21 +143,21 @@ def test_seed_creates_everything(grafana: respx.MockRouter, tmp_path: Path) -> N
         "http://prometheus:9090",
     )
     folders = {body(r)["uid"]: body(r)["title"] for r in sent(grafana, "POST", "/api/folders")}
-    assert folders == SAMPLE["folders"]
-    assert len(folders) == 10
+    assert folders == seed_data.FOLDERS
+    assert len(folders) == 19
     assert folders["ckt-api"] == "Checkout / API"
     contact_points = {body(r)["name"] for r in sent(grafana, "POST", CONTACT_POINTS)}
     assert contact_points == set(POLICIES)
 
     [policy_tree] = [body(r) for r in sent(grafana, "PUT", "/api/v1/provisioning/policies")]
-    assert len(policy_tree["routes"]) == 8
+    assert len(policy_tree["routes"]) == 13
     assert {
         (route["receiver"], tuple(route["object_matchers"][0])) for route in policy_tree["routes"]
     } == {(name, (name, "=", "true")) for name in POLICIES}
 
     created = sent(grafana, "POST", RULES)
     assert {body(r)["uid"] for r in created} == RULE_UIDS
-    assert len(created) == 71
+    assert len(created) == 115
     assert all(r.headers["X-Disable-Provenance"] == "true" for r in created)
     assert not sent_below(grafana, "PUT", RULES)
 
@@ -172,13 +174,13 @@ def test_seed_is_idempotent(grafana: respx.MockRouter, tmp_path: Path) -> None:
     assert not sent(grafana, "POST", RULES)
     updated = sent_below(grafana, "PUT", RULES)
     assert {r.url.path.rsplit("/", 1)[1] for r in updated} == RULE_UIDS
-    assert len(updated) == 71
+    assert len(updated) == 115
     assert all(r.headers["X-Disable-Provenance"] == "true" for r in updated)
 
     assert not sent(grafana, "POST", "/api/datasources")
     assert not sent(grafana, "POST", "/api/folders")
     assert not sent(grafana, "POST", CONTACT_POINTS)
-    assert len(sent_below(grafana, "PUT", CONTACT_POINTS)) == 8
+    assert len(sent_below(grafana, "PUT", CONTACT_POINTS)) == 13
     # The service account is found by its exact name, and its old token is replaced.
     assert not sent(grafana, "POST", "/api/serviceaccounts")
     assert [r.url.path for r in sent_below(grafana, "DELETE", "/api/serviceaccounts")] == [
@@ -193,19 +195,27 @@ def test_rule_shapes() -> None:
     assert set(rules) == RULE_UIDS
     for rule in rules.values():
         assert rule["ruleGroup"] == "local"
-        assert rule["folderUID"] in SAMPLE["folders"]
+        assert rule["folderUID"] in seed_data.FOLDERS
         # Nothing fires locally: a query on a series this Prometheus doesn't have, no data is OK.
         [query, *_] = rule["data"]
         assert query["datasourceUid"] == seed_data.DATA_SOURCE_UID
         assert rule["noDataState"] == "OK"
         assert not LOCAL_SERIES.search(query["model"]["expr"]), rule["uid"]
-    # Exactly two ready-to-migrate v1 rules, of two teams, can never fire (Can't fire).
+    # Two ready-to-migrate v1 rules of the mock, and two of the cloud teams, can never fire.
     dead = {uid for uid, rule in rules.items() if query_can_never_fire(rule)}
-    assert dead == {"coupon-service-errors", "snapshot-size-jump"}
-    assert all(rules[uid]["data"] == seed_data.prometheus_query("vector(0)", 1) for uid in dead)
+    assert dead == {
+        "coupon-service-errors",
+        "snapshot-size-jump",
+        "cmp-swap",
+        "llm-provider-timeouts",
+    }
+    mock_dead = ("coupon-service-errors", "snapshot-size-jump")
+    assert all(
+        rules[uid]["data"] == seed_data.prometheus_query("vector(0)", 1) for uid in mock_dead
+    )
     # A migrated copy queries what its original does.
     copies = [uid for uid in rules if uid.endswith("-v2")]
-    assert len(copies) == 9
+    assert len(copies) == 9 + 6
     assert all(rules[uid]["data"] == rules[uid.removesuffix("-v2")]["data"] for uid in copies)
 
     for rule in rules.values():
@@ -224,13 +234,10 @@ def test_rule_shapes() -> None:
             assert verdict == [], rule["uid"]
     # The mock's schema and the labels agree on which rules are V2.
     mock_v2 = {
-        rule["uid"]
-        for team in SAMPLE["teams"]
-        for rule in team["rules"].values()
-        if rule["schema"] == "v2"
+        rule["uid"] for team in TEAMS for rule in team["rules"].values() if rule["schema"] == "v2"
     }
     assert mock_v2 == {uid for uid, rule in rules.items() if "Send-Alert" in rule["labels"]}
-    assert len(mock_v2) == 24
+    assert len(mock_v2) == 24 + 19
 
 
 def test_a_v1_and_a_v2_rule_body() -> None:
@@ -269,11 +276,12 @@ def test_a_v1_and_a_v2_rule_body() -> None:
 
 def test_no_duplicate_uid(monkeypatch: pytest.MonkeyPatch) -> None:
     uids = [rule["uid"] for rule in seed_data.all_rules()]
-    assert len(uids) == len(set(uids)) == 71
+    assert len(uids) == len(set(uids)) == 115
 
     # A rule listed by two teams is sent once, owned by the first.
     team = SAMPLE["teams"][0]
     monkeypatch.setitem(seed_data.SAMPLE, "teams", [team, team])
+    monkeypatch.setitem(seed_data.CLOUD, "teams", [])
     assert [rule["uid"] for rule in seed_data.all_rules()] == [
         rule["uid"] for rule in team["rules"].values()
     ]
