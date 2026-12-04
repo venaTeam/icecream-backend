@@ -31,7 +31,11 @@
   - string compares use `COLLATE Latin1_General_BIN2`;
   - every new statement has a `plan_check` test proving a seek on `run_id` (or on `ix_rule_changes_rule`);
   - measured with `scripts/benchmark_reads.py` against NF-1: 500 ms for Overview and Plan, 750 ms for Alerts and Rules.
-- **Texts:** approved texts verbatim, by TX id. The only new text is the frontend's "No alerts fired for this team this week.". No "guess" in model- or user-facing text.
+- **Texts:** approved texts verbatim, by TX id. No new text: "No alerts fired for this team this week." is not used. No "guess" in model- or user-facing text.
+- **Confirmed by Yarin on 2026-12-05:**
+  - screen lists show the team's rule titles without the per-person folder View check; opened rules, the folder page and actions keep it;
+  - "No alerts fired for this team this week." is not used;
+  - a rule that fired from outside the team's folders is never marked Deleted unless Icecream deleted it.
 - **Secrets never logged:** logs carry `failure(exc)` (the class only). Never a token, rule text, label value or alert message.
 - **Test environment:**
   - Grafana is respx mocks in tests; `tests/conftest.py`'s `mock` fixture fails any unmocked call.
