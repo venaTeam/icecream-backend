@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -138,3 +139,37 @@ def test_only_the_queries_the_condition_reads_count() -> None:
 )
 def test_an_unparsable_rule_is_never_flagged(broken: dict[str, Any]) -> None:
     assert not query_can_never_fire(broken)
+
+
+def _threshold(conditions: Any) -> dict[str, Any]:
+    return rule(
+        prom("A", "vector(0)"), expr("C", type="threshold", expression="A", conditions=conditions)
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        _threshold([{"evaluator": {"type": "no_such_type", "params": [1]}}]),
+        _threshold([{"evaluator": {"type": "gt"}}]),  # no params
+        _threshold([{}]),  # no evaluator
+        _threshold([]),
+        _threshold(None),  # no conditions
+        rule(expr("C", type="threshold", expression="A")),  # no conditions key
+        rule({"refId": ["unhashable"], "model": {}}, condition="A"),
+        rule(prom("A", "(" * 10_000 + "vector(0)" + ")" * 10_000), condition="A"),
+        rule(prom("A", "- " * 10_000 + "vector(0)"), condition="A"),
+        rule(prom("A", "2 ^ " * 500 + "2"), condition="A"),
+        rule(prom("A", "vector(0) + " * 100_000 + "vector(0)"), condition="A"),  # about 1 MB
+        rule(prom("A", "vector(0)" + " " * 1_000_000), condition="A"),
+        rule(
+            *[expr(f"R{i}", type="math", expression=f"$R{i + 1}") for i in range(5_000)],
+            condition="R0",
+        ),
+    ],
+)
+def test_a_crafted_rule_is_unsure_quickly_and_never_raises(case: dict[str, Any]) -> None:
+    """Rule queries are untrusted (anyone with Grafana Edit): no exception, no slow walk."""
+    started = time.perf_counter()
+    assert not query_can_never_fire(case)
+    assert time.perf_counter() - started < 0.05

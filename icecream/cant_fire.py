@@ -16,6 +16,11 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 EXPRESSION_DATASOURCE = "__expr__"
+# Rules are written by anyone with Grafana Edit: untrusted. Past these limits the answer is False.
+_MAX_QUERIES = 100
+_MAX_TEXT = 10_000
+_MAX_TOKENS = 2_000
+_MAX_DEPTH = 50
 EMPTY = None  # no series at all: nothing to alert on
 Value = float | None
 
@@ -55,10 +60,12 @@ def query_can_never_fire(rule: Mapping[str, Any]) -> bool:
     data, condition = rule.get("data"), rule.get("condition")
     if not isinstance(data, list) or not isinstance(condition, str) or not condition:
         return False
-    queries = {q.get("refId"): q for q in data if isinstance(q, dict)}
+    if len(data) > _MAX_QUERIES:
+        return False
     try:
+        queries = {q.get("refId"): q for q in data if isinstance(q, dict)}
         result = _node(queries, condition, frozenset())
-    except (_UnsureError, ArithmeticError, ValueError, IndexError, TypeError):
+    except Exception:  # any failure means unsure → False
         return False
     # Grafana alerts on a non-zero condition; no series or 0 never fires.
     return result is EMPTY or result == 0
@@ -87,11 +94,16 @@ def _node(queries: Mapping[Any, Any], ref: str, seen: frozenset[str]) -> Value:
             raise _UnsureError
         return value
     if kind == "threshold":
-        evaluator = model["conditions"][0]["evaluator"]
-        test = _THRESHOLDS[evaluator["type"]]
-        return (
-            EMPTY if value is EMPTY else float(test(value, [float(p) for p in evaluator["params"]]))
-        )
+        conditions = model.get("conditions")
+        first = conditions[0] if isinstance(conditions, list) and conditions else None
+        evaluator = first.get("evaluator") if isinstance(first, dict) else None
+        if not isinstance(evaluator, dict) or not isinstance(evaluator.get("params"), list):
+            raise _UnsureError
+        test = _THRESHOLDS.get(evaluator.get("type"))  # type: ignore[arg-type]
+        if test is None:
+            raise _UnsureError
+        params = [float(p) for p in evaluator["params"]]
+        return EMPTY if value is EMPTY else float(test(value, params))
     raise _UnsureError  # classic_conditions, sql and anything newer
 
 
@@ -104,18 +116,18 @@ class _Parser:
     def __init__(
         self, text: Any, promql: bool = False, refs: Callable[[str], Value] | None = None
     ) -> None:
-        if not isinstance(text, str):
+        if not isinstance(text, str) or len(text) > _MAX_TEXT:
             raise _UnsureError
         self.tokens: list[tuple[str, str]] = []
-        pos = 0
-        while text[pos:].strip():
+        pos, end = 0, len(text.rstrip())
+        while pos < end:
             found = _TOKEN.match(text, pos)
-            if found is None:
+            if found is None or len(self.tokens) >= _MAX_TOKENS:
                 raise _UnsureError
             assert found.lastgroup is not None
             self.tokens.append((found.lastgroup, found.group(found.lastgroup)))
             pos = found.end()
-        self.promql, self.refs, self.at = promql, refs, 0
+        self.promql, self.refs, self.at, self.depth = promql, refs, 0, 0
 
     def parse(self) -> Value:
         value = self._compare()
@@ -132,7 +144,13 @@ class _Parser:
         self.at += 1
         return self.tokens[self.at - 1]
 
+    def _nest(self) -> None:
+        self.depth += 1
+        if self.depth > _MAX_DEPTH:
+            raise _UnsureError
+
     def _compare(self) -> Value:
+        self._nest()
         left = self._binary(0)
         while self._peek() in _COMPARE:
             test = _COMPARE[self._take()[1]]
@@ -148,6 +166,7 @@ class _Parser:
                 left = float(test(left, right))
             else:
                 left = left if test(left, right) else EMPTY
+        self.depth -= 1
         return left
 
     _LEVELS = (("+", "-"), ("*", "/", "%"))
@@ -166,14 +185,18 @@ class _Parser:
         base = self._unary()
         if self._peek() == "^":
             self._take()
+            self._nest()
             exponent = self._power()
+            self.depth -= 1
             return EMPTY if base is EMPTY or exponent is EMPTY else base**exponent
         return base
 
     def _unary(self) -> Value:
         if self._peek() in ("-", "+"):
             negative = self._take()[1] == "-"
+            self._nest()
             value = self._unary()
+            self.depth -= 1
             return EMPTY if value is EMPTY else (-value if negative else value)
         return self._atom()
 
