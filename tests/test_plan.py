@@ -385,3 +385,30 @@ def test_a_rule_that_cant_fire_is_in_the_delete_lane_on_every_screen() -> None:
     assert (row.state, row.problems) == ("delete_first", ["cant_fire"])
     found = rule_page(rules, "dead", groups(), [], snapshot(dead), MAY)
     assert found.what_to_fix == ["cant_fire"]
+
+
+def _dead(application: str) -> TeamRules:
+    rule = live_rule("dead", "Dead rule", "ckt-api")
+    return build(
+        snapshot(dataclasses.replace(rule, labels={"application": application}, cant_fire=True))
+    )
+
+
+def _delete_lane(result: Plan) -> tuple[int, list[str]]:
+    column = next(c for c in result.lanes if c.lane == "delete_first")
+    return column.total, [row.rule.uid for row in column.rules]
+
+
+def test_the_application_filter_applies_to_a_rule_that_cant_fire() -> None:
+    """AP-5: a filtered plan's Delete lane holds only that application's dead rules."""
+    rules = _dead("coupons")
+    assert "dead" in _delete_lane(plan(rules, app="coupons"))[1]
+    total, uids = _delete_lane(plan(rules, week_groups=[], app="payments"))
+    assert "dead" not in uids and total == 0
+    assert "dead" in _delete_lane(plan(rules))[1]  # no filter
+
+
+def test_with_no_week_the_lane_totals_and_cards_agree() -> None:
+    """The empty form (a team with no week): no card, so no rule counted either."""
+    result = plan(_dead("coupons"), week=None, week_groups=[], may_view={})
+    assert all((column.total, column.rules) == (0, []) for column in result.lanes)

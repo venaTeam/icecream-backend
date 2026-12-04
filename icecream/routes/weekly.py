@@ -107,7 +107,7 @@ async def plan(
         run_in_threadpool(services.weekly.applications, chosen.run_id),
         access.can_view_all(rules.folders),
     )
-    answer = build_plan(rules, chosen, groups, chosen.latest, viewable, applications)
+    answer = build_plan(rules, chosen, groups, chosen.latest, viewable, applications, app)
     log.info("[plan] team %s, week %s: %d alert(s)", team_id, chosen.key, answer.alerts)
     return answer
 

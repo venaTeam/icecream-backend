@@ -43,9 +43,11 @@ def build_plan(
     latest: bool,
     may_view: Mapping[str, bool],
     applications: Sequence[str] = (),
+    app: str | None = None,
 ) -> Plan:
-    """`groups` are the chosen week's (already filtered by application), `week` None the empty
-    form for a team with no week, `may_view` has an answer for each of `rules.folders`."""
+    """`groups` are the chosen week's (already filtered by `app`, the application), `week` None
+    the empty form for a team with no week, `may_view` has an answer for each of
+    `rules.folders`."""
     alerts = v2_alerts = v2_meeting = 0
     fired: defaultdict[str, list[RuleGroup]] = defaultdict(list)  # one pass, not one a rule
     for group in groups:
@@ -59,9 +61,11 @@ def build_plan(
             if v2_category(group.mask & ~fixed, group.checked) == "meets_standard":
                 v2_meeting += group.alerts
 
-    # A rule whose query can never fire never fires, yet it is in the Delete lane today.
-    for dead in listed(rules):
-        if dead.facts.cant_fire:
+    # A rule whose query can never fire never fires, yet it is in the Delete lane today: under the
+    # same application filter as the alerts, and not in the empty form (no week, no cards).
+    for dead in listed(rules) if week is not None else []:
+        application = dead.rule.labels.get("application") if dead.rule else None
+        if dead.facts.cant_fire and (app is None or application == app):
             fired.setdefault(dead.uid, [])
 
     visible = set(viewable_uids(rules, may_view))
