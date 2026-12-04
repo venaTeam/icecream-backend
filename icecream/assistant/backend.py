@@ -33,7 +33,6 @@ from icecream.permissions import grants_allow
 from icecream.registry.live import live_migrations
 from icecream.rules import viewable
 from icecream.standard import (
-    OPERATOR_LABEL_PREFIX,
     classify_rule_against_schema,
     sends_to_v2,
 )
@@ -42,7 +41,6 @@ from icecream.urls import (
     parse_folder_uid,
     parse_folder_url,
     parse_rule_uid,
-    quote_component,
     rule_view_url,
 )
 
@@ -118,10 +116,6 @@ class AssistantBackend(Protocol):
     async def rule_definition(self, rule_url: str) -> dict[str, Any]: ...
 
     async def folder_scan(self, folder_url: str) -> dict[str, Any]: ...
-
-    async def operators(self) -> list[str]: ...
-
-    async def visible_operators(self) -> list[str]: ...
 
     async def team_operators(self, team_id: str) -> list[str]: ...
 
@@ -349,17 +343,6 @@ class IcecreamBackend:
             "note": FOLDER_NOTE,
         }
 
-    async def operators(self) -> list[str]:
-        path = f"/notification-policies?prefix={quote_component(OPERATOR_LABEL_PREFIX)}"
-        try:
-            response = await self._services.compliance.request("GET", path)
-            data = response.json()
-        except Exception as exc:
-            raise _tool_error(exc) from exc
-        if not response.is_success or not isinstance(data, dict):
-            raise ToolError("Could not list the notification policies.", "COMPLIANCE_ERROR")
-        return [str(policy) for policy in data.get("policies") or []]
-
     async def viewable_rules(self) -> list[LiveRule]:
         """The snapshot's rules in folders the caller may View (once per backend, one backend
         per turn). A folder whose check can't be made is left out (fail closed), and so is a
@@ -373,15 +356,6 @@ class IcecreamBackend:
             may_view = await self._access.can_view_all(rule.folder_uid for rule in rules)
             self._viewable = [rule for rule in rules if viewable(may_view, rule.folder_uid)]
         return self._viewable
-
-    async def visible_operators(self) -> list[str]:
-        """Operator labels on rules the caller can view: never the org-wide policy list."""
-        found: set[str] = set()
-        for rule in await self.viewable_rules():
-            for key in rule.labels:
-                if isinstance(key, str) and key.startswith(OPERATOR_LABEL_PREFIX):
-                    found.add(key)
-        return sorted(found)
 
     async def team_operators(self, team_id: str) -> list[str]:
         """The team's v2 operators as the admins mapped them (`team_operators`), in order."""

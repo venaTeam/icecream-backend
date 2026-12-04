@@ -45,7 +45,7 @@ _EVIDENCE_REF = {
     "description": (
         "Where the value comes from, checked by the server: v1_label (label: the V1 label), "
         "query_filter (label: a key the rule's queries filter on), sibling (the value the V2 "
-        "rules in the group agree on), draft (any field: your best guess, which the card "
+        "rules in the group agree on), draft (any field: the best-fit value, which the card "
         "marks for the user to confirm), "
         "query (label: the series label; a template must be exactly {{ $labels.<label> }}), "
         "message (quote: exact text from the rule's title or annotations), user (quote: the "
@@ -162,7 +162,7 @@ _PROPOSAL_PARAMETERS = {
         "evidence": {
             "type": "object",
             "description": "For each of site, application, component, network and environment "
-            "in labels, and any value that is your best guess (draft): where its value comes from.",
+            "in labels, and any best-fit value (draft): where its value comes from.",
             "additionalProperties": _EVIDENCE_REF,
         },
     },
@@ -271,8 +271,8 @@ class Toolbox:
                 "list_known_values",
                 "The site, application, component, network and environment values already "
                 "used by alert rules the user can see, most used first. The fallback when "
-                "gather_evidence gives nothing for a field; if no value fits, put your best "
-                "guess on the card as a draft.",
+                "gather_evidence gives nothing for a field; if no value fits exactly, put the "
+                "best-fit value on the card as a draft.",
                 {"type": "object", "properties": {}, "additionalProperties": False},
             ),
             _function(
@@ -405,14 +405,14 @@ class Toolbox:
 
     async def _validate_draft(self, args: dict[str, Any]) -> dict[str, Any]:
         labels, annotations = _draft(args)
+        team_operators = await self._team_operators()
         problems = validate_draft(
-            labels,
-            annotations,
-            self._schema,
-            await self._backend.operators(),
-            shown=await self._backend.visible_operators(),
+            _forced(labels, team_operators), annotations, self._schema, team_operators
         )
         return {"valid": not problems, "problems": problems}
+
+    async def _team_operators(self) -> list[str]:
+        return await self._backend.team_operators(self._team) if self._team else []
 
     async def _known_values(self, _args: dict[str, Any]) -> dict[str, Any]:
         values = await self._backend.known_values()
@@ -488,6 +488,8 @@ class Toolbox:
             )
         if not all(isinstance(value, str) for value in [*labels.values(), *annotations.values()]):
             return _refused("Every label and annotation value must be text.")
+        team_operators = await self._team_operators()
+        labels = _forced(labels, team_operators)
         # Every value for the evidence fields must be backed by the rule's evidence.
         await self._ensure_evidence(target["rule_url"], target["rule_uid"])
         cited_arg = args.get("evidence")
@@ -496,7 +498,8 @@ class Toolbox:
         unbacked: list[dict[str, Any]] = []
         drafted = {**annotations, **labels}
         for name in dict.fromkeys((*EVIDENCE_FIELDS, *LABELLED_FIELDS, *drafted)):
-            if name not in drafted:
+            # The operator is the server's (the team's), never a draft or a cited value.
+            if name not in drafted or name.startswith(OPERATOR_LABEL_PREFIX):
                 continue
             resolved, reason = check_evidence(
                 name, drafted[name], cited.get(name), target["rule_uid"], self.turn, self._schema
@@ -508,19 +511,14 @@ class Toolbox:
                 evidence[name] = resolved
         if unbacked:
             return {"proposed": False, "problems": unbacked}
-        operators = [key for key in labels if key.startswith(OPERATOR_LABEL_PREFIX)]
-        problem = None
-        if len(operators) != 1:
-            problem = operator_problem(labels, [], True, [])
-        # The operator is the team's, mapped by the admins: never the assistant's choice.
-        elif operators[0] not in await self._backend.team_operators(self._team):
-            problem = f"'{operators[0]}' is not one of this team's v2 operators; use list_operators"
+        # The operator is the team's, set by the server: with none mapped there is no card.
+        problem = operator_problem(labels, team_operators, True)
         if problem:
             return {
                 "proposed": False,
                 "problems": [{"field": OPERATOR_FIELD, "location": "label", "problem": problem}],
             }
-        policy = operators[0]
+        policy = team_operators[0]
         # The card in migrate's terms. The V1 rule's annotations the draft leaves out still
         # count (A3): migrate keeps them, so a message the rule already has isn't missing.
         original: dict[str, str] = dict(target.get("original_annotations") or {})
@@ -536,8 +534,7 @@ class Toolbox:
             built_labels,
             written_annotations,
             self._schema,
-            await self._backend.operators(),
-            shown=await self._backend.visible_operators(),
+            team_operators,
         )
         if problems:
             return {"proposed": False, "problems": problems}
@@ -624,6 +621,15 @@ def _folder_url(args: dict[str, Any]) -> str:
     if not isinstance(value, str) or not value.strip():
         raise _BadArgumentsError("Arguments must be a JSON object with a folder_url string.")
     return value.strip()
+
+
+def _forced(labels: dict[str, Any], team_operators: list[str]) -> dict[str, Any]:
+    """The draft with the team's primary v2 operator (first by position): the server sets it,
+    never the model. With none mapped the draft stays as sent, and is refused."""
+    if not team_operators:
+        return labels
+    own = {k: v for k, v in labels.items() if not k.startswith(OPERATOR_LABEL_PREFIX)}
+    return {**own, team_operators[0]: "true"}
 
 
 def _draft(args: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:

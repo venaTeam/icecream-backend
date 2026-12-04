@@ -169,14 +169,6 @@ class FakeBackend:
     async def folder_scan(self, folder_url: str) -> dict[str, Any]:
         return self._answer("folder_scan", folder_url)
 
-    async def operators(self) -> list[str]:
-        self.calls.append(("operators", ""))
-        return ["Appchi - ops", "Appchi - other-team"]
-
-    async def visible_operators(self) -> list[str]:
-        self.calls.append(("visible_operators", ""))
-        return ["Appchi - ops"]
-
     async def team_operators(self, team_id: str) -> list[str]:
         """Team t1 has the admins' mapping to "Appchi - ops"; any other team has none."""
         self.calls.append(("team_operators", team_id))

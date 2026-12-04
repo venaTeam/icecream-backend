@@ -830,14 +830,11 @@ def test_a_turn_stops_when_the_person_leaves(
     assert app.state.assistant.in_flight == set()
 
 
-def test_a_card_for_an_operator_the_team_is_not_mapped_to_is_refused(
+def test_a_card_gets_the_teams_operator_whatever_is_named(
     logged_in: TestClient, mock: respx.MockRouter
 ) -> None:
-    """The admins mapped team t1 to "Appchi - ops" only: naming another one changes nothing."""
+    """The admins mapped team t1 to "Appchi - ops": the server sets it, never the model's."""
     mock_rule(mock)
-    mock.get(f"{COMPLIANCE}/api/v1/notification-policies").respond(
-        json={"policies": ["Appchi - ops", "Appchi - vendorx"]}
-    )
     draft = {
         **DRAFT,
         "labels": {"Send-Alert": "true", "Appchi - vendorx": "true", "component": "broker"},
@@ -847,7 +844,8 @@ def test_a_card_for_an_operator_the_team_is_not_mapped_to_is_refused(
         side_effect=[llm_tool_call("propose_migration", draft), llm_text("Review the card.")]
     )
     named = ask("Migrate this rule, component broker, use Appchi - vendorx", **open_rule)
-    assert logged_in.post("/api/assistant/chat", json=named).json()["migrations"] == []
+    [card] = logged_in.post("/api/assistant/chat", json=named).json()["migrations"]
+    assert card["policy"] == "Appchi - ops"
 
 
 def test_mount_says_the_assistant_is_on_and_names_only_the_model(

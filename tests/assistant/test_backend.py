@@ -413,18 +413,10 @@ async def test_folder_scan_bad_url(backend: IcecreamBackend) -> None:
         assert (await failure_of(backend.folder_scan(text))).message == NOT_A_FOLDER_URL
 
 
-async def test_operators(backend: IcecreamBackend, mock: respx.MockRouter) -> None:
-    route = mock.get(f"{COMPLIANCE}/api/v1/notification-policies").respond(
-        json={"policies": ["Appchi - ops"]}
-    )
-    assert await backend.operators() == ["Appchi - ops"]
-    assert route.calls.last.request.url.params["prefix"] == "Appchi - "
-
-
 # Lists: only the rules in folders the person may View.
 
 
-async def test_operators_and_known_values_come_only_from_viewable_rules(
+async def test_known_values_come_only_from_viewable_rules(
     backend: IcecreamBackend, mock: respx.MockRouter
 ) -> None:
     mock_list(
@@ -442,7 +434,7 @@ async def test_operators_and_known_values_come_only_from_viewable_rules(
     mock_permissions(mock, HIDDEN, folder="secret")
     # A rule with no folder grants nothing, and costs no call (A16).
     stray = mock.get(url__startswith=PERMISSIONS).respond(json=VIEW)
-    assert await backend.visible_operators() == ["Appchi - ops"]
+    assert [rule.uid for rule in await backend.viewable_rules()] == ["a", "b"]
     assert not stray.called
     values = await backend.known_values()
     assert values["site"] == [{"value": "kafka-eu", "count": 2}]
@@ -496,7 +488,7 @@ async def test_many_folders_are_checked_once_each(
     mock.get(url__startswith=PERMISSIONS).mock(side_effect=answer)
     assert (await backend.known_values())["site"] == [{"value": "kafka-eu", "count": 300}]
     # The next turn, inside the View cache's 30 s.
-    assert len(await fresh(app, caller).visible_operators()) == 0
+    assert len(await fresh(app, caller).viewable_rules()) == 300
     assert calls["peak"] <= 8 and calls["total"] == 300
 
 
@@ -507,7 +499,7 @@ async def test_the_viewable_rules_are_read_once_per_backend(
     checks = mock_permissions(mock, VIEW, folder="f1")
     await backend.known_values()
     clock.advance(60)  # past the View cache: the backend still holds its answer
-    await backend.visible_operators()
+    await backend.viewable_rules()
     assert checks.call_count == 1
 
 

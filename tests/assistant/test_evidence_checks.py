@@ -158,7 +158,10 @@ def test_plain_value_from_a_single_valued_label() -> None:
 
 def test_plain_value_rejected_when_series_carry_several() -> None:
     _, reason = check("site", "tlv", {"source": "query", "label": "dc"}, turn(SITES))
-    assert reason == "the series carry several values; use the template or ask"
+    assert reason == (
+        "the series carry several values; use the template, or put the best-fit value on the "
+        "card as a draft and say which of the alert's values it comes from"
+    )
 
 
 def test_prefix_maps_prod_to_production() -> None:
@@ -359,7 +362,10 @@ def test_severity_v1_label_mapped() -> None:
 def test_generic_application_cannot_be_cited() -> None:
     e = a7_evidence(blocked="Unknown")
     _, reason = check7("application", "Unknown", {"source": "v1_label", "label": "application"}, e)
-    assert reason == "the V1 application is generic; ask the user"
+    assert reason == (
+        "the V1 application is generic; put the best-fit product on the card as a draft and say "
+        "which of the alert's values it comes from"
+    )
 
 
 def test_runbook_needs_http_and_the_quote() -> None:

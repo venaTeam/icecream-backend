@@ -20,14 +20,10 @@ def validate_draft(
     annotations: Mapping[str, Any],
     schema: StandardSchema,
     operators: list[str],
-    *,
-    shown: list[str],
 ) -> list[dict[str, str]]:
     """Every problem as {field, location, problem}; an empty list means the draft is valid.
 
-    `operators` is every operator that exists and decides validity; `shown` is the operators
-    the person can see, and the only ones a problem may name. It has no default: a caller that
-    forgot it would otherwise echo every team's and vendor's operator names.
+    `operators` is the team's mapped v2 operators: the only valid ones.
     """
     problems: list[dict[str, str]] = []
 
@@ -40,7 +36,7 @@ def validate_draft(
         required = bool(field.get("required"))
         constraints = field.get("constraints") or {}
         if name == OPERATOR_FIELD:
-            problem = operator_problem(labels, operators, required, shown)
+            problem = operator_problem(labels, operators, required)
             if problem:
                 add(name, location, problem)
             continue
@@ -84,9 +80,7 @@ def _constraint_problem(name: str, value: str, constraints: Mapping[str, Any]) -
     return None
 
 
-def operator_problem(
-    labels: Mapping[str, Any], operators: list[str], required: bool, shown: list[str]
-) -> str | None:
+def operator_problem(labels: Mapping[str, Any], operators: list[str], required: bool) -> str | None:
     keys = [key for key in labels if key.startswith(OPERATOR_LABEL_PREFIX)]
     if not keys:
         return (
@@ -98,16 +92,7 @@ def operator_problem(
         return f"only one '{OPERATOR_LABEL_PREFIX}' label is allowed, found {len(keys)}"
     key = keys[0]
     if key not in operators:
-        # Name only operators the user can already see: the full list holds every
-        # team's and vendor's name.
-        if shown:
-            return (
-                f"'{key}' is not an existing operator; operators on your rules: {', '.join(shown)}"
-            )
-        return (
-            f"'{key}' is not an existing operator; ask the user which operator "
-            "(notification policy) their team uses"
-        )
+        return f"'{key}' is not one of this team's v2 operators; use list_operators"
     if labels[key] != "true":
         return f"the label '{key}' must have the value 'true'"
     return None
