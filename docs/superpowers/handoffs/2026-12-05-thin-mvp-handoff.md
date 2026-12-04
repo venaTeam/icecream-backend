@@ -107,11 +107,7 @@ Nothing is merged yet. Nothing is pushed.
 ## Running right now
 
 - **Yarin's demo:** :5180 (frontend), :3000 (Icecream backend), :8200 (admin), :8000. It is unchanged since the 2026-12-04 walk-through.
-- **The V2 demo**, started at Yarin's request:
-  - frontend http://localhost:5181, PID 89892;
-  - backend :8481, PID 89135, from `icecream-backend-v2acc`.
-  - It runs on its own database, `icecream_v2demo`: a copy of `icecream_local` with admin 028 applied, and one follow-up run (28 drafts).
-  - Stop it by PID when Yarin is done. Drop the `icecream_v2demo` database only if he says so.
+- **The V2 demo was stopped on 2026-12-05** at Yarin's request. Its database copy `icecream_v2demo` (a copy of `icecream_local` with admin 028 applied and 28 drafts) is kept. Drop it only if he says so.
 
 ## Measurement (partial, 2,000 rules, laptop, Postgres-backed Grafana 12.3)
 

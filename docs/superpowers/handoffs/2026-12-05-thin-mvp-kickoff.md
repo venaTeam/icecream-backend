@@ -18,4 +18,4 @@ Its binding rules and your memory apply.
    - frontend Task 1 starts after backend Task 1 is committed.
 4. When both branches are clean, ask me before the local merge to main and the demo restart. Then walk me through the result in a headless browser check, and give me a play script for the demo.
 
-Ping me when each task lane lands. No push. Never touch my demo ports or the shared containers for writes. Is the V2 demo on :5181/:8481 still running? Stop it only when I say so, by its PIDs in the handoff.
+Ping me when each task lane lands. No push. Never touch my demo ports or the shared containers for writes.
