@@ -537,6 +537,30 @@ and 6.9 at the start of the runs (the machine runs other work).
 - **Cost at full size.** Independent of the week's size: one rule's alerts in one week, grouped to at
   most 128 rows (64 masks x checked), one read per `get_rule_definition` call that has a team.
 
+## Run 12: the whole branch, in a window with no other test runs (thin MVP, final), 2026-12-05
+
+Commit `527e7cc`. The heavy team alone, one request at a time (`--heavy-share 1 --concurrency 1
+--requests 80`), 20 of each screen. Another session held its tests for the window, and the media
+indexer was stopped. Load average was 4.4 at the start and 6.5 to 8.2 during the runs (the
+benchmark, the SQL Server VM and a browser).
+
+| Run | Overview p95 (500) | Plan p95 (500) | Alerts p95 (750) | Rules p95 (750) | Rule page p95 (750) | Search p95 (750) |
+|---|---:|---:|---:|---:|---:|---:|
+| 12a screens, first run (cold) | 1,675 | 978 | 1,296 | 768 | | |
+| 12b + 3,000 old-tool migrations (warm) | 769 | 648 | 834 | 571 | | |
+| 12c `--outside` | 1,045 | 915 | 963 | 739 | | |
+| 12d `--rule-page` | | | | | 448 | |
+| 12e `--search` | | | | | | 55 |
+
+- Met: Rules (12b, 12c), the rule page and the search.
+- Missed: Overview, Action plan and Alerts. The slowest statements are `LOUDEST_SQL`,
+  `ALERTS_SQL` and `RULE_GROUPS_SQL` (340 to 1,095 ms p95). This branch did not change them.
+- The statements this branch added or changed are not what is left: `RULE_LABELS_SQL`,
+  `migrations_for`, `originals_of_team`, the pace, `FLAPPING_SQL`, `VERDICTS_SQL` and the
+  search's reads stay within 30 to 450 ms p95 here.
+- No quiet run was possible on this machine. NF-1 for Overview, Plan and Alerts still needs a run
+  on a SQL Server host like production's (Open question 5).
+
 ## Environment
 
 | | |
@@ -610,3 +634,7 @@ passed it.
 4. **How much of the load is the heavy team's.** NF-1 says "a week of 50,000 alerts", not how many
    requests are for such a team. Run 1 gives it 20%, so the p95 is its p95; run 2 gives it 1%. The
    spec could say which one it means.
+5. **NF-1 on a production-like host (decision).** Run 12 misses Overview, Plan and Alerts on a
+   laptop whose SQL Server runs in a VM, with load 6 to 8. The statements that set the time
+   (`LOUDEST_SQL`, `ALERTS_SQL`, `RULE_GROUPS_SQL`) are not this branch's. Measure on a server like
+   production's before deciding on any change.
