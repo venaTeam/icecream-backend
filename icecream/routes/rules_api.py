@@ -16,6 +16,7 @@ from icecream.actions.create import create_rule as create_new_rule
 from icecream.actions.delete import delete_rule as remove_rule
 from icecream.actions.edit import edit_rule as save_rule
 from icecream.actions.migrate import migrate as migrate_rule
+from icecream.actions.write import fresh
 from icecream.contract import errors
 from icecream.contract.models import (
     Created,
@@ -34,7 +35,8 @@ from icecream.contract.models import (
 from icecream.deps import CallerDep, ServicesDep, require_session
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
-from icecream.rules import load_team_rules
+from icecream.grafana.rule_cache import LiveRule
+from icecream.rules import FOLDER_ACCESS, RULE_DELETED, load_team_rules
 from icecream.rules import rule_page as build_page
 from icecream.teams import TEAM_NOT_FOUND
 from icecream.weekly import AlertRecord, Week, WeeklyReader
@@ -101,14 +103,42 @@ async def rule_page(
     record = await run_in_threadpool(services.teams.get, team)
     if record is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
-    rules, snapshot, chosen, chosen_week = await load_team_rules(services, record, week)
+    # Read once, then its folder's View (`open_rule`); its copies are asked of Grafana
+    # (`live_copy`). One Grafana has no more is 404 `rule_deleted`, but a Migrated original keeps
+    # its page, from the registry (WK-10, RS-3).
+    rule: LiveRule | None = None
+    try:
+        rule, _raw = await reads.open_rule(services, caller, uid, refused=FOLDER_ACCESS)
+    except ApiError as exc:
+        if exc.error != "rule_deleted":
+            raise
+    missing: set[str] = set()
+    await reads.live_copy(services, uid, missing)
+    rules, snapshot, chosen, chosen_week = await load_team_rules(
+        services, record, week, opened=rule, missing=missing
+    )
+    view = rules.view(uid)
+    if rule is None and (view is None or view.state != "migrated"):
+        raise ApiError(404, "rule_deleted", RULE_DELETED)
     access = FolderAccess(services.admin, caller, services.view_cache)
+
+    async def folder_title() -> str | None:
+        """The team's read has it, else one `get_folder`."""
+        if rule is None:
+            return None
+        known = snapshot.folders.get(rule.folder_uid)
+        return known or await fresh(services.admin.get_folder(rule.folder_uid))
+
     # The alerts are read beside the check, and only answered once it has passed.
-    viewable, alerts = await asyncio.gather(
+    viewable, alerts, title = await asyncio.gather(
         access.can_view_all(rules.folders_of(uid)),
         _alerts_of(services.weekly, chosen_week, uid),
+        folder_title(),
     )
-    return build_page(rules, uid, chosen, alerts, snapshot, viewable)
+    page = build_page(rules, uid, chosen, alerts, snapshot, viewable)
+    if page.rule.folder is not None and title:
+        page.rule.folder.title = title  # the caller may View it (`open_rule`)
+    return page
 
 
 @router.post("/api/rules/resolve", responses=errors(400, 404, 409))

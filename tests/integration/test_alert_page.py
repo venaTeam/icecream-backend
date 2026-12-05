@@ -504,10 +504,65 @@ def test_malformed_alert_id_404(
     assert response.json() == {"error": "not_found", "message": "Alert not found."}
 
 
+def test_alert_of_a_rule_gone_from_grafana_has_no_rule(
+    sign_in: Callable[[str], TestClient],
+    mock: respx.MockRouter,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+) -> None:
+    """`ghost` fired from a folder the team didn't add, and Grafana no longer has it. Only
+    Icecream's deletes are Deleted, so the list still names it; its alert opens, for anyone of
+    the team, with no rule, siblings or live fields."""
+    team_id = team(pool, "Gone From Grafana", API)
+    run_id = publish(pool, team_id, "gonegr", alert(rule("ghost"), 0, n=2, message="broker down"))
+    mock_permissions(mock, VIEWABLE, API)
+    viewer = sign_in("Viewer")
+
+    page = get(viewer, team_id, run_id, 0)
+
+    assert (page["rule"], page["siblings"]) == (None, [])
+    assert (page["alert"]["rule"]["uid"], page["alert"]["rule_deleted"]) == (uid("ghost"), False)
+    assert [values(page)[n] for n in ("environment", "impact", "Runbook_url")] == [None] * 3
+
+
 @dataclass
 class Run:
     team_id: str
     run_id: str
+
+
+@pytest.fixture
+def outside(pool: WebDatabasePool, grafana: Grafana) -> Run:
+    """`broker` fired from DB, a folder the team didn't add. Alerts 0-1 are its."""
+    team_id = team(pool, "Outside", API)
+    grafana.serve([live(v1, "broker", "Kafka broker down", DB, {"environment": "production"})])
+    return Run(team_id, publish(pool, team_id, "outside", alert(rule("broker"), 0, n=2)))
+
+
+def test_a_rule_outside_the_team_folders_opens_for_a_viewer_of_its_folder(
+    sign_in: Callable[[str], TestClient], mock: respx.MockRouter, outside: Run
+) -> None:
+    """Its alert reads the rule once and checks View on DB, the rule's own folder."""
+    mock_permissions(mock, VIEWABLE, DB)
+    viewer = sign_in("Viewer")
+
+    page = get(viewer, outside.team_id, outside.run_id, 0)
+
+    assert (page["rule"]["title"], page["rule"]["folder"]["uid"]) == ("Kafka broker down", DB)
+    assert values(page)["environment"] == "production"
+    assert [s["alert_id"] for s in page["siblings"]] == [alert_id(outside.run_id, 1)]
+
+
+def test_a_rule_outside_the_team_folders_is_403_without_view_on_its_folder(
+    sign_in: Callable[[str], TestClient], mock: respx.MockRouter, outside: Run
+) -> None:
+    mock_permissions(mock, [], DB)
+    viewer = sign_in("Viewer")
+
+    refused = viewer.get(f"/api/teams/{outside.team_id}/alerts/{alert_id(outside.run_id, 0)}")
+
+    assert (refused.status_code, refused.json()) == (403, FOLDER_ACCESS)
+    assert "Kafka broker down" not in refused.text and "production" not in refused.text
 
 
 @pytest.fixture

@@ -259,3 +259,38 @@ def test_a_folder_grafana_does_not_have_has_no_rules(mock: respx.MockRouter) -> 
     assert folder_rules(mock, "gone") == [] and folder_rules(mock, "missing") == []
     with pytest.raises(GrafanaAdminAuthError):
         folder_rules(mock, "kept")
+
+
+# One rule group, one request (the spec's section 4).
+GROUP = f"{GRAFANA}/api/v1/provisioning/folder/kafka-ops/rule-groups/kafka%20ops"
+
+
+def admin_call(call: str, *args: str) -> Any:
+    async def run() -> Any:
+        async with httpx.AsyncClient() as http:
+            admin = GrafanaClient(http, GRAFANA, token=ADMIN_TOKEN, admin=True)
+            return await getattr(admin, call)(*args)
+
+    return asyncio.run(run())
+
+
+def test_rule_group_is_its_rules_in_their_folder_and_group(mock: respx.MockRouter) -> None:
+    broker = {"uid": "kafka-broker-down", "title": "Kafka broker down"}
+    route = mock.get(GROUP).respond(json={"title": "kafka ops", "interval": 60, "rules": [broker]})
+
+    found = admin_call("get_rule_group", "kafka-ops", "kafka ops")
+
+    assert found == [{**broker, "folderUID": "kafka-ops", "ruleGroup": "kafka ops"}]
+    assert route.call_count == 1
+
+
+def test_a_rule_group_grafana_does_not_have_has_no_rules(mock: respx.MockRouter) -> None:
+    mock.get(GROUP).respond(404)
+
+    assert admin_call("get_rule_group", "kafka-ops", "kafka ops") == []
+
+
+def test_rule_group_interval_is_its_seconds(mock: respx.MockRouter) -> None:
+    mock.get(GROUP).respond(json={"title": "kafka ops", "interval": 60, "rules": []})
+
+    assert admin_call("rule_group_interval", "kafka-ops", "kafka ops") == 60

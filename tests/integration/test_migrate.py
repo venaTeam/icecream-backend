@@ -196,8 +196,6 @@ class Grafana:
         self.original = mock.get(f"{RULES}/{ORIGINAL}").respond(json=original_rule())
         self.listed = [original_rule()]  # what each folder holds, for a team's read
         self.ruler, _ = mock_ruler(mock, self.listed, {}, others_404=False)
-        # shortcut: the title check still reads the full list until it reads one group (Task 3).
-        self.list = mock.get(RULES).respond(json=self.listed)
         self.posted: list[dict[str, Any]] = []
         self.post = mock.post(RULES).mock(side_effect=self._create)
         self.copies: dict[str, respx.Route] = {}
@@ -207,9 +205,8 @@ class Grafana:
             mock.get(f"{GRAFANA}/api/folders/{uid}").respond(json={"uid": uid, "title": title})
 
     def serve(self, *rules: dict[str, Any]) -> None:
-        """Grafana holds these rules now: in their folders and in the full list."""
+        """Grafana holds these rules now, in their folders."""
         self.listed[:] = rules
-        self.list.respond(json=list(rules))
 
     def _create(self, request: httpx.Request) -> httpx.Response:
         sent = json.loads(request.content)
@@ -226,9 +223,21 @@ class Grafana:
         return self.copies[uid]
 
     def delete(self, uid: str = COPY) -> respx.Route:
+        """The DELETE of a rule: by default 204, and Grafana has the rule no more."""
         if uid not in self.deletes:
-            self.deletes[uid] = self.mock.delete(f"{RULES}/{uid}").respond(204)
+            self.deletes[uid] = self.mock.delete(f"{RULES}/{uid}").mock(
+                side_effect=partial(self._delete, uid)
+            )
         return self.deletes[uid]
+
+    def _delete(self, uid: str, _request: httpx.Request) -> httpx.Response:
+        self.gone(uid)
+        return httpx.Response(204)
+
+    def gone(self, uid: str = COPY) -> None:
+        """Grafana has the rule no more: its read is 404 and no folder holds it."""
+        (self.original if uid == ORIGINAL else self.copy(uid)).respond(404)
+        self.listed[:] = [rule for rule in self.listed if rule["uid"] != uid]
 
     def writes(self) -> list[str]:
         """Every call that would change Grafana."""
@@ -413,7 +422,7 @@ def test_without_created_via_the_values_are_unchanged(
 ) -> None:
     grafana.delete(ORIGINAL)
     migrate_as(client, team_id, created_via=None)
-    grafana.copy().respond(404)  # the copy is deleted in Grafana: the original can migrate again
+    grafana.gone()  # the copy is deleted in Grafana: the original can migrate again
     migrate_as(client, team_id, created_via=None, delete_original=True)
 
     assert [row["created_via"] for row in records(pool)] == ["clone", "clone-and-delete"]
@@ -541,6 +550,44 @@ def test_title_exists_nothing_changes(
     )
     assert grafana.writes() == []  # the existing rule is not overwritten (GR-3)
     assert records(pool) == []
+
+
+def gets(grafana: Grafana, start: int) -> list[str]:
+    """The paths Grafana was asked to GET since call `start`."""
+    return [
+        call.request.url.path for call in grafana.mock.calls[start:] if call.request.method == "GET"
+    ]
+
+
+def test_title_check_reads_only_the_destination_folder(
+    client: TestClient, grafana: Grafana, team_id: str
+) -> None:
+    start = len(grafana.mock.calls)
+
+    response = migrate(client, team_id, folder_url=f"{GRAFANA}/dashboards/f/{DST}/x")
+
+    assert response.status_code == 200, response.text
+    read = gets(grafana, start)
+    assert [path for path in read if "/api/ruler/" in path] == [
+        f"/api/ruler/grafana/api/v1/rules/{DST}"
+    ]
+    assert "/api/v1/provisioning/alert-rules" not in read  # never the full list
+
+
+def test_new_copy_is_listed_at_once_after_migrate(
+    client: TestClient, grafana: Grafana, team_id: str
+) -> None:
+    """The team's Rules screen read SRC once; the copy is put in that read, not read again."""
+    assert client.get(f"/api/teams/{team_id}/rules").status_code == 200
+    assert migrate(client, team_id).status_code == 200
+    start = len(grafana.mock.calls)
+
+    response = client.get(f"/api/teams/{team_id}/rules")
+
+    assert response.status_code == 200
+    rows = {row["uid"]: row for s in response.json()["sections"] for row in s["rules"]}
+    assert rows[ORIGINAL]["state"] == "migrated" and COPY in rows
+    assert gets(grafana, start) == []  # no second folder read
 
 
 def test_same_title_in_another_folder_is_no_conflict(
@@ -822,7 +869,7 @@ def test_copy_deleted_later_can_migrate_again(
     assert migrate(client, team_id).status_code == 200
     assert error(migrate(client, team_id))[1] == "already_migrated"
 
-    grafana.copy().respond(404)  # deleted in Grafana: the original is not migrated (LM-1)
+    grafana.gone()  # deleted in Grafana: the original is not migrated (LM-1)
     again = migrate(client, team_id)
 
     assert again.status_code == 200, again.text
@@ -893,10 +940,11 @@ def test_logs_no_values(
     values = {**VALUES, "message": SECRET_VALUE}
 
     assert migrate(client, team_id, values=values).status_code == 200
-    grafana.copy().respond(404)
+    grafana.gone()
     grafana.delete(f"{COPY}2").respond(500)
     with registry_down(client):
         assert error(migrate(client, team_id, values=values))[1] == "record_and_undo_failed"
+    grafana.gone(f"{COPY}2")  # deleted by hand, as the answer asked
     grafana.post.mock(side_effect=None).respond(500, json={"message": SECRET_LABEL})
     grafana.delete(f"{COPY}3").respond(404)
     assert error(migrate(client, team_id, values=values))[1] == "create_failed"

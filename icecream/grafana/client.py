@@ -58,6 +58,13 @@ def ruler_rules(answer: Mapping[str, Any], folder_uid: str) -> list[dict[str, An
     ]
 
 
+def group_path(folder_uid: str, group: str) -> str:
+    return (
+        f"/api/v1/provisioning/folder/{quote_component(folder_uid)}"
+        f"/rule-groups/{quote_component(group)}"
+    )
+
+
 class GrafanaClient:
     def __init__(
         self,
@@ -164,6 +171,23 @@ class GrafanaClient:
             return []
         self._check(status, path, "fetch folder rules")
         return ruler_rules(json.loads(body), folder_uid)
+
+    async def get_rule_group(self, folder_uid: str, group: str) -> list[dict[str, Any]]:
+        """One rule group's rules, in one request; a group Grafana doesn't have has none."""
+        path = group_path(folder_uid, group)
+        status, body = await self._request(path)
+        if status == 404:
+            return []
+        self._check(status, path, "read rule group")
+        return [
+            {**rule, "folderUID": folder_uid, "ruleGroup": group}
+            for rule in (json.loads(body) or {}).get("rules") or []
+        ]
+
+    async def rule_group_interval(self, folder_uid: str, group: str) -> int:
+        """The rule group's evaluation interval in seconds."""
+        group_info = await self._get(group_path(folder_uid, group), "fetch rule group")
+        return int(group_info.get("interval") or 0)
 
     async def list_rules_in_folder(self, folder_uid: str) -> list[dict[str, Any]]:
         return [rule for rule in await self.list_rules() if rule.get("folderUID") == folder_uid]

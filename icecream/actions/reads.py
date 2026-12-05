@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 from starlette.concurrency import run_in_threadpool
 
@@ -69,12 +70,15 @@ async def copy_exists(admin: GrafanaClient, uid: str) -> bool:
     return True
 
 
-async def live_copy(services: Services, uid: str) -> MigrationRow | None:
+async def live_copy(
+    services: Services, uid: str, missing: set[str] | None = None
+) -> MigrationRow | None:
     """The registry row of the newest copy of this original that Grafana has now, else None.
 
-    Each candidate is confirmed fresh with `get_rule`, never from the 30 s list: a copy made a
+    Each candidate is confirmed fresh with `get_rule`, never from a cached read: a copy made a
     moment ago by another process or a legacy route counts (GR-4). Only a 404 means a copy is
-    gone; any other failure blocks, as 502, instead of answering "not migrated" (A5).
+    gone; any other failure blocks, as 502, instead of answering "not migrated" (A5). A copy in
+    `missing` is not asked about, and each copy found gone is added to it.
     """
     rows = await run_in_threadpool(services.registry.migrations_for, [uid])
     newest_first = sorted(
@@ -83,13 +87,15 @@ async def live_copy(services: Services, uid: str) -> MigrationRow | None:
         reverse=True,
     )
     for row in newest_first:
-        if not row.created_uid:
-            continue  # a row of the old tool whose copy is not known
+        if not row.created_uid or (missing is not None and row.created_uid in missing):
+            continue  # a row of the old tool whose copy is not known, or one known gone
         try:
             if await copy_exists(services.admin, row.created_uid):
                 return row
         except Exception as exc:
             raise unavailable(exc) from exc
+        if missing is not None:
+            missing.add(row.created_uid)
     return None
 
 
@@ -110,16 +116,25 @@ async def _may_view(access: FolderAccess, folder_uid: str) -> bool:
         raise unavailable(exc) from exc
 
 
-async def _live_rule(services: Services, uid: str) -> LiveRule:
-    """The rule from Grafana, fresh; it goes into the cache (NF-2). 404 `rule_deleted` when
-    Grafana has none."""
+async def open_rule(
+    services: Services, caller: Caller, uid: str, *, refused: str = RULE_NEEDS_ACCESS
+) -> tuple[LiveRule, Mapping[str, Any]]:
+    """A rule a person opens: one `get_rule`, then the View check on the folder it is in
+    (GR-2), before anything of it is used. 404 `rule_deleted` when Grafana has none; 403
+    `folder_access` (`refused`, the page's text) without View. It goes into the team caches
+    (NF-2), and one Grafana no longer has goes out of them."""
     try:
         raw = await services.admin.get_rule(uid)
     except RuleNotFoundError:
+        services.rule_cache.drop(uid)
         raise ApiError(404, "rule_deleted", RULE_DELETED) from None
     except Exception as exc:
         raise unavailable(exc) from exc
-    return services.rule_cache.put(raw)
+    rule = services.rule_cache.put(raw)
+    access = FolderAccess(services.admin, caller, services.view_cache)
+    if not await _may_view(access, rule.folder_uid):
+        raise ApiError(403, "folder_access", refused)
+    return rule, raw
 
 
 async def get_team(services: Services, team_id: str) -> TeamRecord:
@@ -144,8 +159,8 @@ async def resolve(services: Services, caller: Caller, url: str) -> Resolved:
     value = url.strip()
     if not value:
         raise ApiError(400, "empty", EMPTY)
-    access = FolderAccess(services.admin, caller, services.view_cache)
     if folder := parse_folder_url(value, services.settings.grafana_url):
+        access = FolderAccess(services.admin, caller, services.view_cache)
         if not await _may_view(access, folder):
             raise ApiError(403, "folder_access", FOLDER_NEEDS_ACCESS)
         return Resolved(kind="folder", uid=folder, schema=None, migrated=None)
@@ -155,9 +170,7 @@ async def resolve(services: Services, caller: Caller, url: str) -> Resolved:
     uid = None if folder_shaped else parse_rule_uid(value)
     if uid is None:
         raise ApiError(400, "not_grafana", NOT_GRAFANA)
-    rule = await _live_rule(services, uid)
-    if not await _may_view(access, rule.folder_uid):
-        raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
+    rule, _raw = await open_rule(services, caller, uid)
     if rule.schema == "v1" and (copy := await live_copy(services, uid)) is not None:
         raise already_migrated(rule.title, copy)
     return Resolved(kind="rule", uid=uid, schema=rule.schema, migrated=None)
@@ -255,13 +268,11 @@ async def rule_form(services: Services, caller: Caller, team_id: str, uid: str) 
     Grafana's now), the week's alerts of the rule (MG-4) and the operator the server will use
     (MG-5)."""
     team = await get_team(services, team_id)
-    rule = await _live_rule(services, uid)
-    access = FolderAccess(services.admin, caller, services.view_cache)
-    if not await _may_view(access, rule.folder_uid):
-        raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
+    rule, _raw = await open_rule(services, caller, uid)
 
     schema = await get_standard(services)
     rules, _snapshot, groups, week = await load_team_rules(services, team, None, opened=rule)
+    access = FolderAccess(services.admin, caller, services.view_cache)
     may_view = await access.can_view_all({rule.folder_uid, *rules.folders_of(uid)})
     alerts = (
         []

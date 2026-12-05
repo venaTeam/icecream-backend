@@ -37,6 +37,7 @@ from icecream.states import STATE_ORDER, Bit, shown_rule
 from icecream.teams import TeamRecord
 from icecream.weekly import AlertRecord, RuleGroup, RuleLabel, Week, WeekNotFound
 from tests.conftest import GRAFANA as GRAFANA_HOST
+from tests.conftest import RULES as RULES_URL
 from tests.conftest import FakeClock, grafana_rule, mock_permissions, mock_ruler
 from tests.fakes import MemoryRegistry
 from tests.fixtures.mock_checkout import ALERTS, RULES
@@ -902,6 +903,8 @@ def route(
         for k, m in RULES.items()
     ]
     ruler, _ = mock_ruler(mock, rules, FOLDER_TITLES)
+    for rule in rules:  # a rule page reads its rule (`open_rule`)
+        mock.get(f"{RULES_URL}/{rule['uid']}").respond(json=rule)
     return weekly, teams, ruler
 
 

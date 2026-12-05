@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, cast
 
 from starlette.concurrency import run_in_threadpool
 
+from icecream.actions.reads import open_rule
 from icecream.contract.models import (
     AlertPage,
     AlertRef,
@@ -181,10 +182,11 @@ async def alert_page(
 
     404 `not_found` for an alert the week doesn't have, whoever's it is, and for an id that is not
     64 lowercase hex: one answer, so nothing tells another team's alert from an unknown one. 403
-    `folder_access` for an alert whose rule the caller may not View, or one the team doesn't have
-    (allow-list, GR-2), before anything of the alert but its rule's uid is used. An alert with no
-    rule, or whose rule is Deleted, is open to the team and has no rule, no siblings (PG-2) and none
-    of the rule's fields (WK-10)."""
+    `folder_access` for an alert whose rule the caller may not View in the folder Grafana has it in
+    now (`open_rule`, one read), or one the team doesn't have (allow-list, GR-2), before anything of
+    the alert but its rule's uid is used. An alert with no rule, whose rule is Deleted or that
+    Grafana no longer has (but a Migrated original), is open to the team and has no rule, no
+    siblings (PG-2) and none of the rule's fields (WK-10)."""
     if week is None:
         raise ApiError(404, "not_found", ALERT_NOT_FOUND)
     weekly = services.weekly
@@ -202,17 +204,31 @@ async def alert_page(
     rule_row: RuleRow | None = None
     live: LiveRule | None = None
     if uid is not None and view is not None and shown_rule(view.facts):
+        try:
+            live, _raw = await open_rule(services, caller, uid, refused=FOLDER_ACCESS)
+        except ApiError as exc:
+            if exc.error != "rule_deleted":
+                raise  # a Grafana 404 is no rule; a 403 or a failure is answered
+    # Grafana has no rule, but a Migrated original keeps it, from the registry (WK-10, RS-3).
+    if uid is not None and view is not None and (live is not None or view.state == "migrated"):
+        folders = rules.folders_of(uid) | ({live.folder_uid} if live else set())
         may_view = await FolderAccess(services.admin, caller, services.view_cache).can_view_all(
-            rules.folders_of(uid)
+            folders
         )
-        if not viewable(may_view, view.folder_uid):
+        if live is None and not viewable(may_view, view.folder_uid):
             raise ApiError(403, "folder_access", FOLDER_ACCESS)
         names = named_rules(rules)
         siblings, fired = await asyncio.gather(
             run_in_threadpool(weekly.siblings, week.run_id, record.alert_id, uid),
             run_in_threadpool(weekly.fired, week.run_id),
         )
-        rule_row, live = rules.row(uid, groups, may_view=may_view), view.rule
+        # The rule as it was just read: a rule outside the team's folders has its title and
+        # folder only from that read.
+        rule_row = rules.row(uid, groups, may_view=may_view)
+        if live is not None:
+            rule_row = rule_row.model_copy(
+                update={"title": live.title, "folder": rules.folder_ref(live.folder_uid, may_view)}
+            )
     row = _row(record, bucket, rules, _letters(fired, names)[1])
     return AlertPage(
         week=week.ref(week.latest),

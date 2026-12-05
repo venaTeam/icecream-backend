@@ -33,6 +33,7 @@ from tests.conftest import (
     login,
     mock_login,
     mock_permissions,
+    mock_ruler,
 )
 from tests.fakes import MemorySessionStore
 from tests.test_permissions import grant
@@ -141,7 +142,7 @@ class Grafana:
     def __init__(self, mock: respx.MockRouter) -> None:
         self.mock = mock
         self.original = mock.get(f"{RULES}/{ORIGINAL}").respond(json=original_rule())
-        mock.get(RULES).respond(json=[original_rule()])
+        mock_ruler(mock, [original_rule()], {}, others_404=False)  # the title check's folder
         self.post = mock.post(RULES).mock(side_effect=self._create)
         self.delete = mock.delete(url__regex=rf"{RULES}/.*").respond(204)
         mock.get(f"{COMPLIANCE}/api/v1/standard/schema").respond(json=REAL_SCHEMA)

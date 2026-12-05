@@ -417,10 +417,11 @@ def test_logs_no_values(
     values = {**VALUES, "message": SECRET_VALUE}
 
     assert create(client, team_id, values=values).status_code == 200
-    grafana.copy().respond(404)
+    grafana.gone()
     grafana.delete(f"{COPY}2").respond(500)
     with registry_down(client):
         assert error(create(client, team_id, values=values))[1] == "record_and_undo_failed"
+    grafana.gone(f"{COPY}2")  # deleted by hand, as the answer asked
     grafana.post.mock(side_effect=None).respond(500, json={"message": SECRET_LABEL})
     grafana.delete(f"{COPY}3").respond(404)
     assert error(create(client, team_id, values=values))[1] == "create_failed"

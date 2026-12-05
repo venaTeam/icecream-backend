@@ -107,8 +107,9 @@ async def destination(services: Services, caller: Caller, folder_uid: str) -> st
 async def refuse_taken_title(
     services: Services, folder_uid: str, folder_title: str, title: str
 ) -> None:
-    """Nothing is overwritten (GR-3): 409 when the folder has a rule of this title."""
-    in_folder = await fresh(services.admin.list_rules_in_folder(folder_uid))
+    """Nothing is overwritten (GR-3): 409 when the folder has a rule of this title. Titles are
+    unique per folder, so the folder's own rules are read: one ruler request."""
+    in_folder = await fresh(services.admin.get_folder_rules(folder_uid))
     if any(rule.get("title") == title for rule in in_folder):
         raise ApiError(409, "title_exists", f"“{title}” already exists in {folder_title}.")
 

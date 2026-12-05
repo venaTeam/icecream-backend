@@ -15,13 +15,14 @@ from icecream.contract.models import AlertPage, AlertRef
 from icecream.deps import Caller, Services
 from icecream.errors import ApiError
 from icecream.grafana.access import ViewCache
-from icecream.grafana.rule_cache import LiveRule
+from icecream.grafana.rule_cache import LiveRule, _live_rule
 from icecream.rules import TeamRules
 from icecream.states import Bit
 from icecream.weekly import ALERT_ID, AlertRecord, FiredRule, Week, WeeklyReader
+from tests.conftest import grafana_rule
 from tests.fixtures.mock_checkout import RULES
 from tests.test_permissions import grant
-from tests.test_team_rules import build, groups, snapshot
+from tests.test_team_rules import FOLDER_OF, build, groups, snapshot
 
 END = datetime(2026, 11, 30, tzinfo=UTC)
 WEEK = Week("run-1", END - timedelta(days=7), END, date(2026, 11, 30), latest=True)
@@ -60,10 +61,15 @@ def record(rule_uid: str | None, **fields: Any) -> AlertRecord:
 
 
 class Grants:
-    """Grafana's answers about folders: only `viewable` ones have a View grant."""
+    """Grafana's answers: each rule of the mock in its folder (`FOLDER_OF`), and only `viewable`
+    folders have a View grant."""
 
     def __init__(self, *viewable: str) -> None:
         self.viewable = viewable
+
+    async def get_rule(self, uid: str) -> dict[str, Any]:
+        [(key, rule)] = [(key, rule) for key, rule in RULES.items() if rule.uid == uid]
+        return grafana_rule(uid, rule.title, folder=FOLDER_OF.get(key, "ckt-api"))
 
     async def get_folder_permissions(self, folder_uid: str) -> list[dict[str, Any]]:
         return VIEW if folder_uid in self.viewable else []
@@ -91,7 +97,10 @@ def open_page(
         fired=lambda run_id: [FiredRule(LAT, 2, 9)],
     )
     services = SimpleNamespace(
-        weekly=weekly, admin=Grants(*viewable), view_cache=ViewCache(lambda: 0.0)
+        weekly=weekly,
+        admin=Grants(*viewable),
+        view_cache=ViewCache(lambda: 0.0),
+        rule_cache=SimpleNamespace(put=_live_rule, drop=lambda uid: None),
     )
     caller = SimpleNamespace(login="alice", data=SimpleNamespace(org_role=role, teams=[]))
     return asyncio.run(

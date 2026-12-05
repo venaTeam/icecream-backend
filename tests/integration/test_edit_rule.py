@@ -740,7 +740,12 @@ def test_a_save_answered_with_no_json_is_saved(
 ) -> None:
     """A 2xx whose body is not JSON: Grafana has the change, so it is no `save_failed`."""
     serve(grafana, v1_rule())
-    puts.route.mock(side_effect=None).respond(200, text="OK")
+
+    def saved_as_text(request: httpx.Request) -> httpx.Response:
+        puts._put(request)  # Grafana has the change
+        return httpx.Response(200, text="OK")
+
+    puts.route.mock(side_effect=saved_as_text)
 
     response = edit_v1(client, team_id, severity="critical")
 
@@ -748,7 +753,7 @@ def test_a_save_answered_with_no_json_is_saved(
     assert response.json()["updated"] is None  # nothing to send with the next save: load the form
     assert [json.loads(row["fields"]) for row in audited()] == [["severity"]]
     page = client.get(f"/api/rules/{ORIGINAL}", params={"team": team_id}).json()
-    assert {"name": "severity", "value": "critical"} in page["labels"]  # what was sent is cached
+    assert {"name": "severity", "value": "critical"} in page["labels"]  # Grafana's, read on open
 
 
 def test_a_rule_with_no_folder_grants_nothing(

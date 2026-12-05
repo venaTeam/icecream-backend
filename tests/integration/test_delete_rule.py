@@ -269,11 +269,7 @@ def test_delete_copy_reopens_original(
     assert migrate(client, team_id).status_code == 200  # the original stays, with its copy
     assert page(client, team_id).json()["rule"]["state"] == "migrated"
 
-    def deleting(request: httpx.Request) -> httpx.Response:
-        grafana.copy().respond(404)  # Grafana has no copy from now on
-        return httpx.Response(204)
-
-    grafana.delete(COPY).mock(side_effect=deleting)
+    grafana.delete(COPY)  # Grafana has no copy from now on
 
     response = delete(client, team_id, COPY)
 
@@ -512,7 +508,12 @@ def test_the_rule_is_gone_at_the_delete(
     audited: Callable[..., list[dict[str, Any]]],
 ) -> None:
     """Someone deleted it between the read and the DELETE: it is gone all the same."""
-    grafana.delete(ORIGINAL).respond(404)
+
+    def gone_already(_request: httpx.Request) -> httpx.Response:
+        grafana.gone(ORIGINAL)
+        return httpx.Response(404)
+
+    grafana.delete(ORIGINAL).mock(side_effect=gone_already)
 
     response = delete(client, team_id)
 

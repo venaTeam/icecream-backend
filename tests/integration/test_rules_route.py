@@ -10,6 +10,7 @@ Run with `pytest -m integration -rs tests/integration/test_rules_route.py`.
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -33,6 +34,7 @@ from icecream.states import Bit
 from icecream.teams import TeamStore
 from tests.conftest import (
     GRAFANA,
+    RULES,
     FakeClock,
     grafana_rule,
     login,
@@ -94,24 +96,33 @@ def clock() -> FakeClock:
 
 @dataclass
 class Grafana:
-    """Grafana as the team reads see it: each folder's rules (the ruler) and its title."""
+    """Grafana as the team reads see it: each folder's rules (the ruler) and its title, and each
+    rule's own read (`get_rule`: a served rule, else 404)."""
 
     rules: respx.Route  # the ruler GET of any folder
     folders: respx.Route  # `get_folder` of any folder
     served: list[dict[str, Any]]
+    one: respx.Route  # `get_rule` of any rule
 
     def serve(self, rules: list[dict[str, Any]]) -> None:
         self.served[:] = rules
 
     def down(self) -> None:
-        """Every folder's rules answer 500 from now on."""
-        self.rules.mock(side_effect=None, return_value=httpx.Response(500))
+        """Every folder's rules, and every rule, answer 500 from now on."""
+        for route in (self.rules, self.one):
+            route.mock(side_effect=None, return_value=httpx.Response(500))
 
 
 @pytest.fixture
 def grafana(mock: respx.MockRouter) -> Grafana:
     served: list[dict[str, Any]] = []
-    return Grafana(*mock_ruler(mock, served, FOLDER_TITLES), served)
+
+    def one(_request: httpx.Request, uid: str) -> httpx.Response:
+        found = next((rule for rule in served if rule["uid"] == uid), None)
+        return httpx.Response(404) if found is None else httpx.Response(200, json=found)
+
+    rule = mock.get(url__regex=rf"^{re.escape(RULES)}/(?P<uid>[^/?]+)$").mock(side_effect=one)
+    return Grafana(*mock_ruler(mock, served, FOLDER_TITLES), served, rule)
 
 
 @pytest.fixture

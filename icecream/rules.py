@@ -451,6 +451,7 @@ async def load_team_rules(
     *,
     opened: LiveRule | None = None,
     opened_folder: Sequence[LiveRule] = (),
+    missing: Collection[str] = (),
 ) -> tuple[TeamRules, Snapshot, list[RuleGroup], Week | None]:
     """What the Rules screen, the rule page and the Overview all start from: the team's rules with
     today's states, the team's snapshot, and the groups of the chosen week with that week (None
@@ -461,7 +462,9 @@ async def load_team_rules(
     fired in no later week or sits in no folder of the team, and so is the original of one of its
     live migrations, even deleted with it (WK-10, RS-3). `opened` is a rule a page opened, and
     `opened_folder` the rules of another folder the folder page opened: the team's with the team's
-    state today, though they may not be the team's (A12). The returned snapshot holds them too."""
+    state today, though they may not be the team's (A12). The returned snapshot holds them too.
+    `missing` are copies Grafana just answered 404 for (`live_copy`): their originals are not
+    Migrated, wherever the copies were."""
     # Grafana (the team's folders), the weeks' groups and the registry's own rules at once.
     snapshot, (latest, chosen, chosen_week), made_here, migrations = await asyncio.gather(
         services.rule_cache.snapshot(team),
@@ -508,7 +511,7 @@ async def load_team_rules(
     deleted = (
         await run_in_threadpool(services.rule_changes.deleted_uids, unheld) if unheld else set()
     )
-    gone = gone_uids(team, snapshot, rows, deleted)
+    gone = gone_uids(team, snapshot, rows, deleted) | set(missing)
     # A copy the snapshot holds is live; one it doesn't may live in another folder, unless gone.
     live = live_migrations(rows, {row.created_uid for row in rows if row.created_uid} - gone)
     # An original that is the team's only through a copy that turned out gone is not.

@@ -16,13 +16,12 @@ from typing import TYPE_CHECKING
 from starlette.concurrency import run_in_threadpool
 
 from icecream.actions.lock import migration_lock
-from icecream.actions.reads import get_team
+from icecream.actions.reads import get_team, live_copy, unavailable
 from icecream.actions.write import edit_folder, fresh, fresh_rule
 from icecream.contract.models import Deleted, FolderRef, RuleRef
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.errors import RuleNotFoundError, failure
-from icecream.grafana.rule_cache import Snapshot
 from icecream.registry.live import live_migrations
 from icecream.rules import viewable
 from icecream.urls import folder_url
@@ -35,31 +34,34 @@ log = logging.getLogger(__name__)
 NOT_DELETED = "Grafana did not delete the rule. Nothing changed."
 
 
-async def _reopened(
-    services: Services, caller: Caller, snapshot: Snapshot, uid: str
-) -> RuleRef | None:
+async def _reopened(services: Services, caller: Caller, uid: str) -> RuleRef | None:
     """The original that loses Migrated when the live copy `uid` goes (LM-1), by its title only
     when the caller may View its folder (A21). None for a rule that is no live copy, a copy
-    whose original is gone, and an original another live copy still keeps Migrated."""
+    whose original is gone, and an original another live copy still keeps Migrated. One
+    `get_rule` of the original, then one per other recorded copy (`live_copy`)."""
     # `uid` was just read fresh: it lives, in a team folder or not.
-    live = snapshot.rules.keys() | {uid}
     rows = await run_in_threadpool(services.registry.migrations_for, [uid])
-    row = live_migrations(rows, live).copy_of.get(uid)
+    row = live_migrations(rows, {uid}).copy_of.get(uid)
     if row is None or row.original_uid is None or row.deleted_original:
         return None
-    if (original := snapshot.rules.get(row.original_uid)) is None:
+    try:
+        original = await services.admin.get_rule(row.original_uid)
+    except RuleNotFoundError:
         return None  # deleted in Grafana, not by its migration
-    rows = await run_in_threadpool(services.registry.migrations_for, [original.uid])
-    if original.uid in live_migrations(rows, live - {uid}).migrated:
+    except Exception as exc:
+        raise unavailable(exc) from exc
+    if await live_copy(services, row.original_uid, {uid}) is not None:
         return None
-    access = FolderAccess(services.admin, caller, services.view_cache)
-    may_view = await access.can_view_all({original.folder_uid})
-    shown = original.title if viewable(may_view, original.folder_uid) else original.uid
-    return RuleRef(uid=original.uid, title=shown)
+    folder_uid: str = original["folderUID"]
+    may_view = await FolderAccess(services.admin, caller, services.view_cache).can_view_all(
+        {folder_uid}
+    )
+    shown = original["title"] if viewable(may_view, folder_uid) else row.original_uid
+    return RuleRef(uid=row.original_uid, title=shown)
 
 
 async def delete_rule(services: Services, caller: Caller, uid: str, team: str) -> Deleted:
-    record = await get_team(services, team)  # an unknown team is a 404 before any check (A4)
+    await get_team(services, team)  # an unknown team is a 404 before any check (A4)
 
     async with migration_lock(services.pool, uid):
         # 1. The rule, fresh, and Edit on the folder it is in now (A6).
@@ -68,13 +70,8 @@ async def delete_rule(services: Services, caller: Caller, uid: str, team: str) -
         title = rule.get("title") or uid
 
         # 2. What the answer says, read before anything changes.
-        snapshot = await services.rule_cache.snapshot(record)
-        folder_title = (
-            snapshot.folders.get(folder_uid)
-            or await fresh(services.admin.get_folder(folder_uid))
-            or folder_uid
-        )
-        reopened = await _reopened(services, caller, snapshot, uid)
+        folder_title = await fresh(services.admin.get_folder(folder_uid)) or folder_uid
+        reopened = await _reopened(services, caller, uid)
         week = await run_in_threadpool(services.weekly.week, team, None)
         groups = (
             []
