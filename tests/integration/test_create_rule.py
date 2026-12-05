@@ -2,8 +2,9 @@
 with Grafana and the compliance service faked over HTTP.
 
 The harness is test_migrate.py's: its fixtures, its folders and its clean-up, whose uids start with
-`icecream-mig-` and a random part of this run. The new rule's uid is its `COPY`. `rule_changes`
-is append-only, so the test counts the audit rows of the new uid. Run with
+`icecream-mig-` and a random part of this run. The new rule has a uid of its own (`NEW`), as
+`rule_changes` is append-only and test_delete_rule.py, of the same run, deletes `COPY`; the test
+counts the audit rows of the new uid. Run with
 `pytest -m integration -rs tests/integration/test_create_rule.py`.
 """
 
@@ -23,7 +24,6 @@ from icecream.actions import create as create_action
 from tests.conftest import ADMIN_TOKEN, GRAFANA, RULES, mock_permissions
 from tests.integration import test_migrate as base
 from tests.integration.test_migrate import (
-    COPY,
     DST,
     PREFIX,
     SECRET_LABEL,
@@ -51,7 +51,7 @@ bare_team_id = base.bare_team_id
 
 POLICY = base.POLICY
 TITLE = "Disk almost full"
-NEW = COPY  # the new rule's uid
+NEW = f"{PREFIX}new"  # the new rule's uid: not `COPY`, which test_delete_rule.py deletes
 IN_SRC = f"{GRAFANA}/dashboards/f/{SRC}/checkout-api"
 IN_DST = f"{GRAFANA}/dashboards/f/{DST}/checkout-v2"
 NEEDS_ACCESS = "The destination requires Grafana folder access."
@@ -63,8 +63,8 @@ DELETE_NEW = f"DELETE {RULES.removeprefix(GRAFANA)}/{NEW}"
 
 @pytest.fixture(autouse=True)
 def new_uids(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The new rules' uids, in the order they are chosen: COPY, then COPY2, COPY3, ..."""
-    uids = iter([COPY, *(f"{COPY}{n}" for n in range(2, 10))])
+    """The new rules' uids, in the order they are chosen: NEW, then NEW2, NEW3, ..."""
+    uids = iter([NEW, *(f"{NEW}{n}" for n in range(2, 10))])
     monkeypatch.setattr(create_action, "new_uid", lambda: next(uids))
 
 
@@ -144,9 +144,9 @@ def test_creates_the_rule(
     ]
     assert audit_count(pool) == audits
     # Resolving it reads the one rule.
-    reads = grafana.copy().call_count
+    reads = grafana.copy(NEW).call_count
     assert resolve(client, NEW).json()["schema"] == "v2"
-    assert grafana.copy().call_count == reads + 1
+    assert grafana.copy(NEW).call_count == reads + 1
 
 
 def test_another_folder(
@@ -316,7 +316,7 @@ def test_create_fails(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
     grafana.post.mock(side_effect=None).respond(500, json={"message": "boom"})
-    removed = grafana.delete().respond(404)  # a 5xx may come after the save: it was not
+    removed = grafana.delete(NEW).respond(404)  # a 5xx may come after the save: it was not
 
     assert error(create(client, team_id)) == (502, "create_failed", NOT_CREATED)
     assert removed.call_count == 1
@@ -337,7 +337,7 @@ def test_timeout_after_save_removes_the_rule(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
     saved_then_timed_out(grafana)
-    grafana.delete()
+    grafana.delete(NEW)
 
     assert error(create(client, team_id)) == (502, "create_failed", NOT_CREATED)
     assert grafana.writes() == [POST_RULE, DELETE_NEW]
@@ -348,7 +348,7 @@ def test_timeout_and_undo_fail_names_the_rule(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
     saved_then_timed_out(grafana)
-    grafana.delete().respond(500)
+    grafana.delete(NEW).respond(500)
 
     assert error(create(client, team_id)) == (
         502,
@@ -375,7 +375,7 @@ def test_answer_lacking_fields_uses_what_was_sent(
 def test_record_fails_rule_deleted(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
-    deleted = grafana.delete()
+    deleted = grafana.delete(NEW)
     assert resolve(client, base.ORIGINAL).status_code == 200
 
     with registry_down(client):
@@ -385,14 +385,14 @@ def test_record_fails_rule_deleted(
     assert deleted.call_count == 1
     assert records(pool) == []
     # The rule is gone from the cache too: resolving it asks Grafana, which has none.
-    grafana.copy().respond(404)
+    grafana.copy(NEW).respond(404)
     assert resolve(client, NEW).status_code == 404
 
 
 def test_record_and_undo_fail_names_the_rule(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
-    grafana.delete().respond(500)
+    grafana.delete(NEW).respond(500)
 
     with registry_down(client):
         response = create(client, team_id)
@@ -417,13 +417,13 @@ def test_logs_no_values(
     values = {**VALUES, "message": SECRET_VALUE}
 
     assert create(client, team_id, values=values).status_code == 200
-    grafana.gone()
-    grafana.delete(f"{COPY}2").respond(500)
+    grafana.gone(NEW)
+    grafana.delete(f"{NEW}2").respond(500)
     with registry_down(client):
         assert error(create(client, team_id, values=values))[1] == "record_and_undo_failed"
-    grafana.gone(f"{COPY}2")  # deleted by hand, as the answer asked
+    grafana.gone(f"{NEW}2")  # deleted by hand, as the answer asked
     grafana.post.mock(side_effect=None).respond(500, json={"message": SECRET_LABEL})
-    grafana.delete(f"{COPY}3").respond(404)
+    grafana.delete(f"{NEW}3").respond(404)
     assert error(create(client, team_id, values=values))[1] == "create_failed"
 
     assert caplog.records  # the failures were logged
