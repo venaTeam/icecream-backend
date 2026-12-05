@@ -411,7 +411,107 @@ the statements of 5f4de4e verbatim from a scratchpad wrapper, `icecream/` untouc
   takes 26 ms. Run as it is, with `--old-tool-migrations 3000`, the four routes were at p50 9.0 to
   9.2 s and p95 9.2 to 11.7 s. The rounds above use a scratchpad wrapper that adds `OPTION (HASH
   JOIN)` to that statement in all three modes, so they measure the pace alone. It needs its own fix
-  (it is the same shape as run 7's), and its own plan check.
+  (it is the same shape as run 7's), and its own plan check: both are in run 10.
+
+## Run 10: `migrations_for` reads by seek, not by a per-row OR (thin MVP, Task 7 fix round 2), 2026-12-05
+
+Run 9b found it: every team screen takes 9 to 10 s once `rule_migrations` holds 3,000 rows (the old
+tool's), because `SqlRegistry.migrations_for` (the registry read of `load_team_rules`, with the
+team's 2,500 uids for the heavy team) was
+
+```sql
+WITH wanted AS (SELECT uid COLLATE Latin1_General_100_BIN2 AS uid FROM OPENJSON(:uids) WITH (uid NVARCHAR(256) '$'))
+SELECT ... FROM rule_migrations
+WHERE original_uid IN (SELECT uid FROM wanted) OR created_uid IN (SELECT uid FROM wanted)
+ORDER BY id
+```
+
+Its plan scans `rule_migrations` (3,060 rows) and, for each row, runs the OPENJSON twice (a
+Concatenation under a Filter, 3,059 rebinds; the optimizer estimates 7 uids for each OPENJSON). Admin's migration 026
+indexes both columns (`ix_rule_migrations_original`, `ix_rule_migrations_created`; no schema change,
+admin stays at 027), so the statement now joins each column on its own, from the one uid list:
+
+```sql
+..., found AS (
+    SELECT m.id FROM wanted AS w JOIN rule_migrations AS m
+        ON m.original_uid = w.uid AND DATALENGTH(m.original_uid) = DATALENGTH(w.uid)
+    UNION
+    SELECT m.id FROM wanted AS w JOIN rule_migrations AS m
+        ON m.created_uid = w.uid AND DATALENGTH(m.created_uid) = DATALENGTH(w.uid))
+SELECT ... FROM rule_migrations WHERE id IN (SELECT id FROM found) ORDER BY id
+```
+
+`UNION` keeps a row that both columns match once, `ORDER BY id` is kept, and the compare stays in the
+column's binary collation. Two things about the semantics:
+
+- `DATALENGTH`: `=` ignores trailing spaces, even in a binary collation, so the old statement
+  returned a row for "uid" when asked for "uid " (or "uid  "); `RULE_LABELS_SQL` (run 7) has the same
+  check. The contract test `test_migrations_for_compares_uids_exactly` now asks for that, and the old
+  statement fails it on SQL Server (the in-memory registry already passed it). No real uid has
+  trailing spaces; the change only makes the SQL match what the in-memory registry does.
+- The OPENJSON width stays 256, more than the column's 64: a longer uid matches nothing
+  (`test_migrations_for_does_not_cut_a_uid_to_the_column`, unchanged).
+
+The plan check `test_migrations_for_reads_the_list_once_and_seeks_the_table` (the world's 3,000
+rows, 2,500 uids) asserts that no table-valued function (the OPENJSON) is rebound or rewound, and
+that both uid indexes are read by a seek (`SeekPredicates`), never a scan. The old statement fails
+it: `assert [3059.0, 3059.0] == [0.0, 0.0]`, "the uid list runs again for each row of the table".
+
+**Why a seek and not `OPTION (HASH JOIN)`.** Both fix the 3,000-row case; the statement alone, the
+heavy team's 2,500 uids (10 of them in the table), p50 of 7 runs, load average 6 to 10:
+
+| `rule_migrations` rows | 2,500 uids | 5 uids | 0 uids |
+|---|---:|---:|---:|
+| 3,000: the OR (before) | 7,071 | 22 | 8 |
+| 3,000: the OR with `OPTION (HASH JOIN)` | 19 | 8 | 2 |
+| **3,000: two joins and UNION (after)** | **40** | **1.3** | **0.7** |
+| 3,000: two joins and UNION with `OPTION (HASH JOIN)` | 23 | 9 | 2 |
+| 50,000: the OR with `OPTION (HASH JOIN)` | 49 | 28 | 2 |
+| 50,000: two joins and UNION (after) | 50 | 1.4 | 1.3 |
+
+With many uids the hash join is 21 ms faster at 3,000 rows and the same at 50,000; with a few uids
+(the rule page, the assistant's tools, a small team) it scans the whole table for 8 to 28 ms and
+grows with the table, where the seek takes 1 ms whatever the table holds. A hash hint would also fix
+the plan by a hint, not by the shape. The seek is kept.
+
+The statement alone for the heavy team's 2,500 uids, the committed code, p50 / p95 / max of 15 runs
+(7 for the before), `time_registry2.py` in the scratchpad (not committed), load average 9 to 10:
+
+| `rule_migrations` rows | Before (OR) p50 / p95 / max ms | After p50 / p95 / max ms |
+|---|---:|---:|
+| 0 | 15 / 26 / 27 | 28 / 41 / 50 |
+| 3,000 | 10,502 / 10,622 / 10,874 | **48 / 65 / 129** |
+| 50,000 | not run (estimated at 2 minutes, it grows with the rows) | 62 / 70 / 122 |
+
+At 0 rows the new statement is 13 ms slower (two joins from a 2,500-value list before any row is
+found); that is the cost of the 2,500-uid `OPENJSON` twice, not of the table.
+
+**The four team screens, the heavy team alone, one at a time** (`--heavy-share 1 --concurrency 1
+--requests 80 --old-tool-migrations 3000`, 20 requests a route; the before is 40 requests, 10 a
+route, from a scratchpad wrapper that puts the old statement back, `icecream/` untouched; no
+`OPTION (HASH JOIN)` wrapper is in any row, unlike run 9b). Load average at the start of each run:
+
+| Screen | Before (OR) p50 / p95 ms | After, round 1 / 2 / 3 p50 ms | After p95 ms | Target | Run 9b, p50 (the hash wrapper) | No old-tool rows p50 / p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| Overview | 9,012 / 11,007 | 656 / 588 / 572 | 868 / 686 / 657 | 500 | 520 to 546 | 486 / 612 |
+| Plan | 8,816 / 10,814 | 488 / 437 / 429 | 685 / 478 / 564 | 500 | n/a | 409 / 513 |
+| Alerts | 9,101 / 11,136 | 760 / 657 / 611 | 1,065 / 778 / 913 | 750 | n/a | 600 / 816 |
+| Rules | 8,706 / 10,574 | 484 / 397 / 408 | 656 / 481 / 473 | 750 | n/a | 369 / 459 |
+
+Load averages: before 6.0, after 8.1 / 7.2 / 7.4, no old-tool rows 6.9 (1-minute figures at the
+start of each run; the machine runs other work, see Environment).
+
+- **Every screen drops from about 9 s (p50 8.7 to 9.1 s, p95 10.6 to 11.1 s) to 0.4 to 0.8 s**, the
+  registry read going from 7 to 10 s to 48 ms. With the 3,000 rows the four screens are 10 to 170 ms
+  above the same screens without them: the Overview most (86 to 170 ms), where
+  `HISTORY_MIGRATED_SQL` (the pace's `EXISTS`, run 9b) is the slowest read in two rounds (215 and
+  241 ms); the others are within the spread of the load.
+- **The gates are still not all met on this machine.** Rules (750 ms p95) is met in all rounds,
+  Plan (500) in one round of three, the Overview (500) in none (657 to 868 ms p95; without the
+  old-tool rows 612) and Alerts (750) in none (778 to 1,065; 816 without the rows). The Overview and
+  Alerts are slow without the 3,000 rows as well, at load 6 to 8 here (run 9a: Overview 490 to 559),
+  so it is the load of this machine and the ordinary cost of the screens, not the registry read. The slowest read in each round is
+  `LOUDEST_SQL`, `HISTORY_MIGRATED_SQL`, `RULE_GROUPS_SQL` or `ALERTS_SQL`, not the registry.
 
 ## Environment
 

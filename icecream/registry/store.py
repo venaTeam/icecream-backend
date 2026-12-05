@@ -34,6 +34,31 @@ COLUMNS = (
 )
 
 
+# The migrations of any of `:uids`, as the original or as the copy, in written order. The uids go in
+# as one JSON parameter, not an IN list, so SQL Server's 2100-parameter cap never applies. Each
+# column is joined on its own, a seek of its index (`ix_rule_migrations_original`, `_created`) for
+# each uid, and UNION keeps a row that both match once. One OR of two IN subqueries scanned the
+# table and ran the list again for each row: 7 to 10 s for 2,500 uids and 3,000 rows, where this
+# takes 40 to 50 ms (run 10). It never reads the table whole: for 5 uids at 50,000 rows it takes
+# 1 ms, where `OPTION (HASH JOIN)` on the OR (19 ms at 3,000 rows) scans the table and takes 28 ms.
+# The binary collation is the column's (migration 026): "Abc" is not "abc". `DATALENGTH`: `=`
+# ignores trailing spaces, even binary, so "uid " is another rule. OPENJSON cuts a value to its
+# declared width, so the width is more than the column's 64: a uid that is too long for the column
+# then matches nothing, instead of matching its first 64 characters. OPENJSON needs database
+# compatibility level 130 or more.
+MIGRATIONS_FOR_SQL = f"""WITH wanted AS (
+        SELECT uid COLLATE Latin1_General_100_BIN2 AS uid
+        FROM OPENJSON(:uids) WITH (uid NVARCHAR(256) '$')
+    ), found AS (
+        SELECT m.id FROM wanted AS w JOIN rule_migrations AS m
+            ON m.original_uid = w.uid AND DATALENGTH(m.original_uid) = DATALENGTH(w.uid)
+        UNION
+        SELECT m.id FROM wanted AS w JOIN rule_migrations AS m
+            ON m.created_uid = w.uid AND DATALENGTH(m.created_uid) = DATALENGTH(w.uid)
+    )
+    SELECT {COLUMNS} FROM rule_migrations WHERE id IN (SELECT id FROM found) ORDER BY id"""
+
+
 @dataclass(frozen=True)
 class MigrationRow:
     id: int
@@ -211,22 +236,7 @@ class SqlRegistryTx:
         return {row.original_uid: row for row in latest if row.original_uid is not None}
 
     def migrations_for(self, uids: Collection[str]) -> list[MigrationRow]:
-        # The uids go in as one JSON parameter, not an IN list, so SQL Server's 2100-parameter cap
-        # never applies. The binary collation is the column's (migration 026): "Abc" is not "abc".
-        # OPENJSON cuts a value to its declared width, so the width is more than the column's 64:
-        # a uid that is too long for the column then matches nothing, instead of matching its
-        # first 64 characters. OPENJSON needs database compatibility level 130 or more.
-        rows = self._db.query(
-            f"""WITH wanted AS (
-                    SELECT uid COLLATE Latin1_General_100_BIN2 AS uid
-                    FROM OPENJSON(:uids) WITH (uid NVARCHAR(256) '$')
-                )
-                SELECT {COLUMNS} FROM rule_migrations
-                WHERE original_uid IN (SELECT uid FROM wanted)
-                   OR created_uid IN (SELECT uid FROM wanted)
-                ORDER BY id""",
-            {"uids": json.dumps(list(uids))},
-        )
+        rows = self._db.query(MIGRATIONS_FOR_SQL, {"uids": json.dumps(list(uids))})
         return [_row(row) for row in rows]
 
     def created_by_team(self, team_id: str) -> list[str]:

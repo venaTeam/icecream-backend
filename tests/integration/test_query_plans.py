@@ -28,6 +28,7 @@ from alerts_bi_shared.db.connection import Database, WebDatabasePool, connect
 
 from icecream.audit import DELETED_UIDS_SQL
 from icecream.progress import PACE_WEEKS
+from icecream.registry.store import MIGRATIONS_FOR_SQL
 from icecream.weekly import (
     ALERTS_SQL,
     APPLICATIONS_SQL,
@@ -476,6 +477,38 @@ def test_the_migrations_are_read_by_the_windows_of_the_weeks_kept(
     assert predicate is not None
     assert "migrated_at" in ET.tostring(predicate, encoding="unicode")
     assert unbounded_reads(plan) == []  # and the alerts of the `EXISTS` are seeks on `run_id`
+
+
+def test_migrations_for_reads_the_list_once_and_seeks_the_table(world: World, db: Database) -> None:
+    """Every team screen asks the registry for the migrations of its rules (2,500 for the heavy
+    team). The old `original_uid IN (...) OR created_uid IN (...)` scanned `rule_migrations` and ran
+    the uid list again for each of its rows (8.9 s with 3,000 rows, which the world holds): the
+    list must run once for each time the statement names it, and the table be read by seeks on the
+    uid indexes (`ix_rule_migrations_original`, `ix_rule_migrations_created`) and the key."""
+    uids = json.dumps([f"{PLAN}u{k}" for k in range(2_500)])
+    root = ET.fromstring(plan_of(db, MIGRATIONS_FOR_SQL, {"uids": uids}))
+
+    lists = [
+        op
+        for op in root.iter(f"{SHOWPLAN}RelOp")
+        if op.get("PhysicalOp") == "Table-valued function"
+    ]
+    assert lists
+    again = [
+        float(op.get("EstimateRebinds", 0)) + float(op.get("EstimateRewinds", 0)) for op in lists
+    ]
+    assert again == [0.0] * len(lists), "the uid list runs again for each row of the table"
+    reads = {
+        scan.find(f"{SHOWPLAN}Object").get("Index"): scan  # type: ignore[union-attr]
+        for scan in root.iter(f"{SHOWPLAN}IndexScan")
+        if (target := scan.find(f"{SHOWPLAN}Object")) is not None
+        and target.get("Table") == "[rule_migrations]"
+    }
+    assert {"[ix_rule_migrations_original]", "[ix_rule_migrations_created]"} <= reads.keys()
+    scans = [
+        index for index, scan in reads.items() if scan.find(f"{SHOWPLAN}SeekPredicates") is None
+    ]
+    assert scans == [], f"rule_migrations is scanned: {scans}"
 
 
 def test_flapping_seeks_run_id(world: World, db: Database) -> None:

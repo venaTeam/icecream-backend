@@ -162,6 +162,10 @@ class RegistryContract:
             (None, uid("n")),
             (uid("c"), uid("c1")),
         ]
+        # The same uid twice, or both of a row's uids, still gives the row once.
+        assert pairs(registry.migrations_for([uid("a"), uid("a"), uid("a1")])) == [
+            (uid("a"), uid("a1"))
+        ]
         assert registry.migrations_for([uid("nobody")]) == []
         assert registry.migrations_for([]) == []
         assert pairs(registry.migrations_for({uid("b")})) == [(uid("b"), uid("b1"))]
@@ -181,6 +185,11 @@ class RegistryContract:
         record(registry, "abc", "c-lower")
         assert registry.migrations_for([uid("ABC")]) == []
         assert pairs(registry.migrations_for([uid("abc")])) == [(uid("abc"), uid("c-lower"))]
+        # A trailing space is another uid, though SQL Server's `=` ignores it, even in binary.
+        assert registry.migrations_for([uid("abc") + " ", uid("c-lower") + "  "]) == []
+        record(registry, "pad ", "c-pad")
+        assert registry.migrations_for([uid("pad")]) == []
+        assert pairs(registry.migrations_for([uid("pad ")])) == [(uid("pad "), uid("c-pad"))]
 
     def test_migrations_for_does_not_cut_a_uid_to_the_column(self, registry: RegistryStore) -> None:
         full = "p" * (64 - len(UID_PREFIX))  # a uid as long as the column
