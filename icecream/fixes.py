@@ -17,6 +17,9 @@ if TYPE_CHECKING:
     from icecream.deps import Services
 
 MAX_FOR_SECONDS = 24 * 3600
+# A longer value is no duration, and is never parsed (Python's `int` refuses 4,300 digits) or
+# repeated whole in the refusal: it comes from a body of up to 100 KB.
+MAX_FOR_CHARS = 16
 _FOR = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")
 # R-9: the pending periods proposed, 1 to 15 minutes; `FLAPPING_SQL` counts the alerts within each.
 FOR_STEPS = (60, 120, 300, 600, 900)
@@ -29,9 +32,11 @@ class ConditionError(ValueError):
 
 def parse_for(value: str) -> int:
     """Seconds in a Go-style duration ("30s", "5m", "1h30m"), from 0 to 24h."""
-    match = _FOR.match(value) if isinstance(value, str) else None
+    match = _FOR.match(value) if isinstance(value, str) and len(value) <= MAX_FOR_CHARS else None
     if not value or match is None:
-        raise ConditionError(f"'{value}' is not a duration like 30s, 5m or 1h30m.")
+        raise ConditionError(
+            f"'{str(value)[:MAX_FOR_CHARS]}' is not a duration like 30s, 5m or 1h30m."
+        )
     hours, minutes, seconds = (int(part or 0) for part in match.groups())
     total = hours * 3600 + minutes * 60 + seconds
     if total > MAX_FOR_SECONDS:

@@ -154,6 +154,27 @@ def test_bad_duration_is_a_400_on_for(
     assert audited() == []
 
 
+def test_a_huge_duration_is_a_400_on_for_that_does_not_repeat_it(
+    client: TestClient,
+    grafana: Grafana,
+    puts: Puts,
+    team_id: str,
+    audited: Callable[[], list[dict[str, Any]]],
+) -> None:
+    """Python's `int` refuses a 4,300-digit string: that was a 500, and the 400 echoed the value."""
+    serve(grafana, v1_rule())
+    sent = "9" * 90_000 + "m"
+
+    response = apply(client, team_id, {"for": sent})
+
+    status, field, message = error(response)
+    assert (status, field) == (400, "for")
+    assert message == f"'{sent[:16]}' is not a duration like 30s, 5m or 1h30m."
+    assert len(response.text) < 1_000
+    assert puts.sent == []
+    assert audited() == []
+
+
 def test_settings_edit_without_folder_edit_is_refused(
     sign_in: Callable[[str], TestClient],
     mock: respx.MockRouter,
