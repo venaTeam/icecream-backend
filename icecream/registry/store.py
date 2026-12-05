@@ -59,6 +59,31 @@ MIGRATIONS_FOR_SQL = f"""WITH wanted AS (
     SELECT {COLUMNS} FROM rule_migrations WHERE id IN (SELECT id FROM found) ORDER BY id"""
 
 
+# The originals of a team: the rows it wrote itself, and the old tool's clone-and-delete rows in its
+# folders (which have no team). As `MIGRATIONS_FOR_SQL`, each side is its own seek, of
+# `ix_rule_migrations_team` and `ix_rule_migrations_folder`, and UNION keeps a row that both match
+# once. One `team_id = ... OR folder_uid IN (...)` scans the table, and runs the folder list again
+# for each row (1,499 times with 3,000 rows). The folder side asks no more than the index holds
+# (`folder_uid` and the key): with a lookup for `created_via` a scan of 3,000 rows is the cheaper
+# plan, and with it the list is joined to a scan. `created_via` is tested where each row is read
+# whole, by its key. Exact match as there: binary, `DATALENGTH` for a trailing space, and the folder
+# list is cut wider than the column.
+_OWN = "team_id = :team_id AND DATALENGTH(team_id) = DATALENGTH(CAST(:team_id AS NVARCHAR(256)))"
+ORIGINALS_OF_TEAM_SQL = f"""WITH folders AS (
+        SELECT uid COLLATE Latin1_General_100_BIN2 AS uid
+        FROM OPENJSON(:folders) WITH (uid NVARCHAR(256) '$')
+    ), found AS (
+        SELECT id FROM rule_migrations WHERE {_OWN}
+        UNION
+        SELECT m.id FROM folders AS f JOIN rule_migrations AS m
+            ON m.folder_uid = f.uid AND DATALENGTH(m.folder_uid) = DATALENGTH(f.uid)
+    )
+    SELECT {COLUMNS} FROM rule_migrations
+    WHERE id IN (SELECT id FROM found) AND original_uid IS NOT NULL AND created_uid IS NOT NULL
+      AND (created_via = N'clone-and-delete' OR ({_OWN}))
+    ORDER BY id"""
+
+
 @dataclass(frozen=True)
 class MigrationRow:
     id: int
@@ -249,19 +274,8 @@ class SqlRegistryTx:
         return [row["created_uid"] for row in rows]
 
     def originals_of_team(self, team_id: str, folder_uids: Collection[str]) -> list[MigrationRow]:
-        # The folders go in as one JSON parameter, as in `migrations_for`.
         rows = self._db.query(
-            f"""WITH folders AS (
-                    SELECT uid COLLATE Latin1_General_100_BIN2 AS uid
-                    FROM OPENJSON(:folders) WITH (uid NVARCHAR(256) '$')
-                )
-                SELECT {COLUMNS} FROM rule_migrations
-                WHERE original_uid IS NOT NULL AND created_uid IS NOT NULL
-                  AND (team_id = :team_id
-                       OR (created_via = N'clone-and-delete'
-                           AND folder_uid IN (SELECT uid FROM folders)))
-                ORDER BY id""",
-            {"team_id": team_id, "folders": json.dumps(list(folder_uids))},
+            ORIGINALS_OF_TEAM_SQL, {"team_id": team_id, "folders": json.dumps(list(folder_uids))}
         )
         return [_row(row) for row in rows]
 

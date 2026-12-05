@@ -237,6 +237,32 @@ class RegistryContract:
         assert pairs(registry.originals_of_team(uid("t2"), [])) == [(uid("b"), uid("b1"))]
         assert registry.originals_of_team(uid("T1"), [uid("F1")]) == []  # compared exactly
 
+    def test_originals_of_team_lists_a_row_once_that_matches_by_team_and_by_folder(
+        self, registry: RegistryStore
+    ) -> None:
+        record(registry, "a", "a1", team=uid("t1"), via="clone-and-delete", folder="f1")  # both
+        record(registry, "b", "b1", via="clone-and-delete", folder="f1")  # the folder only
+        record(registry, "c", "c1", team=uid("t1"), folder="f9")  # the team only
+        record(registry, "d", "d1", via="clone-and-delete", folder="f1")  # the folder only
+        assert pairs(registry.originals_of_team(uid("t1"), [uid("f1"), uid("f1")])) == [
+            (uid("a"), uid("a1")),
+            (uid("b"), uid("b1")),
+            (uid("c"), uid("c1")),
+            (uid("d"), uid("d1")),
+        ]
+
+    def test_originals_of_team_compares_the_team_and_folders_exactly(
+        self, registry: RegistryStore
+    ) -> None:
+        record(registry, "a", "a1", team=uid("t1"))
+        record(registry, "b", "b1", via="clone-and-delete", folder="f1")
+        # A trailing space is another uid, though SQL Server's `=` ignores it, even in binary.
+        assert registry.originals_of_team(uid("t1") + " ", [uid("f1") + " "]) == []
+        assert registry.originals_of_team(uid("t1") + "x" * 300, [uid("f1") + "x" * 300]) == []
+        assert pairs(registry.originals_of_team(uid("t1"), [uid("F1")])) == [(uid("a"), uid("a1"))]
+        assert registry.originals_of_team(uid("t2"), [uid("F1")]) == []
+        assert pairs(registry.originals_of_team(uid("t2"), [uid("f1")])) == [(uid("b"), uid("b1"))]
+
     def test_mark_original_deleted_changes_that_row_only(self, registry: RegistryStore) -> None:
         first = record(registry, "a", "a1")
         second = record(registry, "b", "b1")

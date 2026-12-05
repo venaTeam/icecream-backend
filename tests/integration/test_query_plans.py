@@ -28,7 +28,7 @@ from alerts_bi_shared.db.connection import Database, WebDatabasePool, connect
 
 from icecream.audit import DELETED_UIDS_SQL
 from icecream.progress import PACE_WEEKS
-from icecream.registry.store import MIGRATIONS_FOR_SQL
+from icecream.registry.store import MIGRATIONS_FOR_SQL, ORIGINALS_OF_TEAM_SQL
 from icecream.weekly import (
     ALERTS_SQL,
     APPLICATIONS_SQL,
@@ -77,7 +77,10 @@ FROM s"""
 # V2-3: a rule of 20 flapping alerts in the newest week, as a rule of admin's benchmark seed has
 # (50,000 alerts, 2,500 rules). Its rows copy 20 of the week's, with their own ids.
 # The old tool's migrations of the whole organisation, with no team, spread over the team's windows:
-# a few thousand, none of a rule of the team (the most `EXISTS` has to look for).
+# a few thousand, none of a rule of the team (the most `EXISTS` has to look for). Each is in a folder
+# of its own, half of them clone-and-delete, as the old tool's rows are: a statistic with no
+# clone-and-delete row, or with one folder holding every row, makes a scan of 3,000 rows the cheaper
+# plan for any statement that reads them by folder.
 OLD_TOOL_ROWS = 3_000
 OLD_TOOL_SQL = """WITH d AS (SELECT n FROM (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9))
                    AS d (n)),
@@ -87,7 +90,8 @@ INSERT INTO rule_migrations (original_uid, original_title, created_uid, created_
                              deleted_original, created_via, migrated_by, migrated_at, team_id,
                              source, source_id)
 SELECT CONCAT(:plan, N'other', i), N'Rule', CONCAT(:plan, N'oc', i), N'Rule v2',
-       CONCAT(:plan, N'elsewhere'), 0, N'clone', N'alice',
+       CONCAT(:plan, N'elsewhere', i), 0,
+       CASE WHEN i % 2 = 0 THEN N'clone-and-delete' ELSE N'clone' END, N'alice',
        DATEADD(hour, -(i * 7 % (:weeks * 168)) - 1, :newest), NULL, N'old tool',
        CONCAT(:plan, N'o', i)
 FROM s"""
@@ -480,15 +484,10 @@ def test_the_migrations_are_read_by_the_windows_of_the_weeks_kept(
     assert unbounded_reads(plan) == []  # and the alerts of the `EXISTS` are seeks on `run_id`
 
 
-def test_migrations_for_reads_the_list_once_and_seeks_the_table(world: World, db: Database) -> None:
-    """Every team screen asks the registry for the migrations of its rules (2,500 for the heavy
-    team). The old `original_uid IN (...) OR created_uid IN (...)` scanned `rule_migrations` and ran
-    the uid list again for each of its rows (8.9 s with 3,000 rows, which the world holds): the
-    list must run once for each time the statement names it, and the table be read by seeks on the
-    uid indexes (`ix_rule_migrations_original`, `ix_rule_migrations_created`) and the key."""
-    uids = json.dumps([f"{PLAN}u{k}" for k in range(2_500)])
-    root = ET.fromstring(plan_of(db, MIGRATIONS_FOR_SQL, {"uids": uids}))
-
+def assert_lists_run_once_and_table_is_seeked(plan: str, indexes: set[str]) -> None:
+    """Each OPENJSON list of the plan runs once (no rebind or rewind), and `rule_migrations` is read
+    by seeks only, with each of `indexes` among them."""
+    root = ET.fromstring(plan)
     lists = [
         op
         for op in root.iter(f"{SHOWPLAN}RelOp")
@@ -498,18 +497,49 @@ def test_migrations_for_reads_the_list_once_and_seeks_the_table(world: World, db
     again = [
         float(op.get("EstimateRebinds", 0)) + float(op.get("EstimateRewinds", 0)) for op in lists
     ]
-    assert again == [0.0] * len(lists), "the uid list runs again for each row of the table"
+    assert again == [0.0] * len(lists), "the list runs again for each row of the table"
     reads = {
         scan.find(f"{SHOWPLAN}Object").get("Index"): scan  # type: ignore[union-attr]
         for scan in root.iter(f"{SHOWPLAN}IndexScan")
         if (target := scan.find(f"{SHOWPLAN}Object")) is not None
         and target.get("Table") == "[rule_migrations]"
     }
-    assert {"[ix_rule_migrations_original]", "[ix_rule_migrations_created]"} <= reads.keys()
+    assert {f"[{index}]" for index in indexes} <= reads.keys()
     scans = [
         index for index, scan in reads.items() if scan.find(f"{SHOWPLAN}SeekPredicates") is None
     ]
     assert scans == [], f"rule_migrations is scanned: {scans}"
+
+
+def test_migrations_for_reads_the_list_once_and_seeks_the_table(world: World, db: Database) -> None:
+    """Every team screen asks the registry for the migrations of its rules (2,500 for the heavy
+    team). The old `original_uid IN (...) OR created_uid IN (...)` scanned `rule_migrations` and ran
+    the uid list again for each of its rows (8.9 s with 3,000 rows, which the world holds): the
+    list must run once for each time the statement names it, and the table be read by seeks on the
+    uid indexes (`ix_rule_migrations_original`, `ix_rule_migrations_created`) and the key."""
+    uids = json.dumps([f"{PLAN}u{k}" for k in range(2_500)])
+
+    assert_lists_run_once_and_table_is_seeked(
+        plan_of(db, MIGRATIONS_FOR_SQL, {"uids": uids}),
+        {"ix_rule_migrations_original", "ix_rule_migrations_created"},
+    )
+
+
+def test_originals_of_team_reads_the_list_once_and_seeks_the_table(
+    world: World, db: Database
+) -> None:
+    """Every team screen asks the registry for the team's originals: its own rows, and the old
+    tool's clone-and-delete rows of its folders. The old `team_id = ... OR folder_uid IN (...)` had
+    the shape that took 10.5 s for `migrations_for`: it scanned `rule_migrations` (the whole
+    organisation's rows, 3,000 in the world) and ran the folder list again for each row (1,499
+    times). It must be two seeks, `ix_rule_migrations_team` and `ix_rule_migrations_folder`, the
+    list run once, and the rows read by their key."""
+    folders = json.dumps([FOLDER, *(f"{PLAN}f{k}" for k in range(1, 40))])
+
+    assert_lists_run_once_and_table_is_seeked(
+        plan_of(db, ORIGINALS_OF_TEAM_SQL, {"team_id": world.team_id, "folders": folders}),
+        {"ix_rule_migrations_team", "ix_rule_migrations_folder"},
+    )
 
 
 def test_flapping_seeks_run_id(world: World, db: Database) -> None:
