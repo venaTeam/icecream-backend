@@ -18,7 +18,7 @@ import hashlib
 import os
 import time
 from collections.abc import Callable, Iterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -407,6 +407,43 @@ def test_an_original_deleted_with_its_migration_stays_migrated(
     assert (side["migrated_all_time"], side["v1_left"]) == (1, 1)  # `lat` is the one left
 
 
+def test_the_side_column_has_the_pace_of_the_newest_weeks(
+    client: TestClient, pool: WebDatabasePool, grafana: Grafana
+) -> None:
+    """V2-5, R-12: migrations of each published week (2 in the newest, 1 before it) give a mean of
+    1.5 a week, 2 rounded half up; 2 rules left take 2 weeks from the newest week's end."""
+    team_id = team(pool, "Pace", API)
+    names = ("m1", "m2", "m3")
+    grafana.serve(
+        [
+            v1_rule("lat"),
+            v1_rule("quiet"),
+            *(v1_rule(n) for n in names),
+            *(v2_rule(f"{n}-v2") for n in names),
+        ]
+    )
+    publish(pool, team_id, "pace-1", WEEK_1, alert(rule("lat"), 0))
+    publish(pool, team_id, "pace-2", WEEK_2, alert(rule("lat"), 0))
+    for name, when in zip(names, (WEEK_1, WEEK_2, WEEK_2), strict=True):
+        made = when.replace(tzinfo=UTC) - timedelta(days=1)
+        SqlRegistry(pool, lambda made=made: made.timestamp()).record_migration(  # type: ignore[misc]
+            original_uid=f"{PREFIX}{rule(name)}",
+            original_title=name,
+            created_uid=f"{PREFIX}{rule(name + '-v2')}",
+            created_title=f"{name}-v2",
+            folder_uid=API,
+            deleted_original=False,
+            created_via="clone",
+            migrated_by="alice",
+            team_id=team_id,
+        )
+
+    side = read(client, team_id).json()["side"]
+
+    assert (side["v1_left"], side["migrated_this_week"]) == (2, 2)
+    assert side["done_by"] == str((WEEK_2 + timedelta(weeks=2)).date())
+
+
 def test_unknown_week_404(client: TestClient, pool: WebDatabasePool, grafana: Grafana) -> None:
     team_id = team(pool, "Unknown Week", API)
     publish(pool, team_id, "unknown-w", WEEK_2, alert(rule("lat"), 0))
@@ -436,6 +473,7 @@ def test_a_team_with_no_week_is_the_empty_form(
     assert body["problems"] == [] and body["has_rules"] is True
     # The numbers of rules are live, week or none.
     assert (body["side"]["phase"], body["side"]["v1_left"]) == ("no_data", 1)
+    assert (body["side"]["migrated_this_week"], body["side"]["done_by"]) == (0, None)
     assert (keyed.status_code, keyed.json()["error"]) == (404, "week_not_found")
     assert read(client, team(pool, "No Rules")).json()["has_rules"] is False
 

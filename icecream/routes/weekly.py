@@ -63,12 +63,15 @@ async def overview(
     if chosen is None:
         return build_overview(team, rules, None, [], "no_data", None, False)
     weekly = services.weekly
-    applications, phase, found = await asyncio.gather(
+    applications, phase, found, history = await asyncio.gather(
         run_in_threadpool(weekly.applications, chosen.run_id),
         run_in_threadpool(weekly.phase, team_id, chosen.run_id),
         run_in_threadpool(weekly.loudest, chosen.run_id, app),
+        run_in_threadpool(weekly.migrated_weeks, team_id),
     )
-    answer = build_overview(team, rules, chosen, groups, phase, found, chosen.latest, applications)
+    answer = build_overview(
+        team, rules, chosen, groups, phase, found, chosen.latest, applications, history
+    )
     log.info("[overview] team %s, week %s: %d alert(s)", team_id, chosen.key, answer.alerts)
     return answer
 

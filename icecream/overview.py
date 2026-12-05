@@ -23,6 +23,7 @@ from icecream.contract.models import (
     State,
     Totals,
 )
+from icecream.progress import pace, v1_left
 from icecream.rules import TeamRules, listed, state_counts
 from icecream.states import (
     LANES,
@@ -34,7 +35,7 @@ from icecream.states import (
     v2_category,
 )
 from icecream.teams import TeamRecord
-from icecream.weekly import RuleGroup, Week
+from icecream.weekly import MigratedWeek, RuleGroup, Week
 
 # The rectangles of each panel, in the mock's order (a box with no alerts is left out).
 V1_BOXES: tuple[State, ...] = (*LANES, "migrated", "deleted")
@@ -96,9 +97,11 @@ def build_overview(
     loudest: Loudest | None,
     latest: bool,
     applications: Sequence[str] = (),
+    history: Sequence[MigratedWeek] = (),
 ) -> Overview:
     """`groups` are the chosen week's (already filtered by application), `week` None the empty
-    form for a team with no week, `loudest` the week's loudest alert."""
+    form for a team with no week, `loudest` the week's loudest alert, `history` the team's weeks
+    newest first (V2-5: the side column's pace)."""
     now = state_counts(rules)
     board = [view for view in listed(rules) if not rules.is_copy(view.uid)]
 
@@ -124,6 +127,8 @@ def build_overview(
         # A deleted rule's alerts stay in Problems this week (WK-10).
         masks.append(MaskGroup(group.rule_uid, group.mask, group.alerts, fixed))
 
+    left = v1_left(rules)
+    migrated_this_week, done_by = pace(history, left)
     panels = [
         _panel(schema, boxes[schema], volumes[schema], fired[schema], keys, now)
         for schema, keys in PANELS
@@ -140,11 +145,13 @@ def build_overview(
         ],
         side=Side(
             phase=phase,
-            v1_left=sum(view.facts.schema == "v1" and not view.facts.migrated for view in board),
+            v1_left=left,
             migrated_all_time=sum(view.state == "migrated" for view in board),
             v1_operators=team.v1_operators,
             v2_operators=team.v2_operators,
             loudest=loudest,
+            migrated_this_week=migrated_this_week,
+            done_by=done_by,
         ),
         has_rules=bool(board),
     )

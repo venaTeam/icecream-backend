@@ -308,6 +308,54 @@ is checked to carry both fixes. The heavy team alone, one at a time (`--heavy-sh
   on `run_id` and `rule_uid` (`ix_run_icecream_alerts_rule`) and the key lookup for a rule of 20
   alerts, as in V2-3's measurement of the same statement.
 
+## Run 9: the Overview's pace and done-by (thin MVP, Task 7), 2026-12-05
+
+The Overview now reads `WeeklyReader.migrated_weeks` (V2-5, R-12): the team's published weeks and
+the rules migrated in each, with no alert row aggregated or returned. It adds no statement of its
+own: it runs the two History statements, `HISTORY_WEEKS_SQL` and `HISTORY_MIGRATED_SQL`, in the
+same `gather` as `PHASE_SQL`, `APPLICATIONS_SQL` and `LOUDEST_SQL`. Both are now plan-checked as the
+Overview's own cases (`overview:weeks`, `overview:migrated`; 32 plan checks pass, 30 before) and
+neither reads `run_icecream_alerts` without a seek on `run_id`. The tables they read are small, one
+row for each published week or migration (2,700 weeks in this data, 0 migrations), except for one
+read: for a migration of the old tool that has no team, an `EXISTS` on `run_icecream_alerts` that
+seeks `ix_run_icecream_alerts_rule` on `run_id` (the plan's only read of that table). Indexes in
+the plans on the full-size data (team `bench-000`): `pk_review_publications` (scan and seek),
+`ux_review_publications_current_run`, `ux_review_publications_current_week` and `pk_runs` (seeks)
+for the weeks; `pk_rule_migrations` (scan of a small table), `uq_team_folders_uid` (seek) and
+`ix_run_icecream_alerts_rule` (seek) for the migrations. Statements on the heavy team:
+`HISTORY_WEEKS_SQL` p50 7.4 to 7.7 / p95 12.8 to 15.3 ms, `HISTORY_MIGRATED_SQL` p50 1.1 to 1.4 /
+p95 1.9 to 13.3 ms (`rule_migrations` has 0 rows in `alerts_bi_test`, so the `EXISTS` never runs).
+
+The heavy team alone, one at a time (`--heavy-share 1 --concurrency 1 --requests 80`, 20 requests a
+route), the code of this task and, straight after it, the same code with `migrated_weeks` returning
+`[]` (a scratchpad wrapper that patches it, `icecream/` untouched), so what the pace costs is
+measured on the same machine in the same minutes. The machine was busy with other work (Media
+Analysis and Spotlight at 60% and 37% of a CPU); the load average at the start of each run is in
+the table (the 15-minute average was 6.0 to 7.1).
+
+| Overview | Load | p50 ms | p95 ms | max ms | Target | Met |
+|---|---:|---:|---:|---:|---:|---|
+| 9a. First run, with the pace (`LOUDEST_SQL` p95 422 ms; Action plan and Alerts, untouched, missed too) | 6.6 | 551.6 | 840.8 | 841.4 | 500 | no |
+| 9b-1 with the pace | 6.7 | 444.8 | 493.3 | 537.9 | 500 | yes |
+| 9b-1 without | 5.5 | 427.9 | 504.3 | 582.1 | 500 | no |
+| 9b-2 with | 4.8 | 434.5 | 512.1 | 545.6 | 500 | no |
+| 9b-2 without | 4.0 | 439.0 | 522.5 | 588.6 | 500 | no |
+| 9b-3 with | 5.2 | 454.1 | 573.7 | 655.7 | 500 | no |
+| 9b-3 without | 5.4 | 436.5 | 489.7 | 556.4 | 500 | yes |
+| 9c, 50 requests, with (`LOUDEST_SQL` p95 301 ms) | 5.5 | 472.5 | 674.3 | 724.7 | 500 | no |
+| 9c, 50 requests, without | 5.2 | 445.9 | 558.5 | 566.9 | 500 | no |
+
+- **The gate is not met on this machine, with or without the pace.** Without it the Overview's p95
+  is 490 to 559 ms in four runs (met in one), as in run 5c (561) and 7d (520); with it 493 to 674
+  (met in one). The pace is not what moves it: the p50 is 14 ms higher on average with it (-4 to
+  +27), about the two statements' own time (the SQL runs next to the other reads, not after them),
+  and the p95 of the runs differs by more than that either way (-11 to +116 ms) with the same
+  untouched `LOUDEST_SQL` moving between 134 and 301 ms. A quiet machine is needed to tell 14 ms
+  from the noise.
+- The same runs, with the pace: Action plan p95 414, 395, 421 ms (met), Alerts 708, 663, 877 (one
+  miss, of a route this task does not touch), Rules 424, 444, 558.
+- The plan: the two statements seek as above; no index is needed and none is proposed to admin.
+
 ## Environment
 
 | | |

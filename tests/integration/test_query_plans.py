@@ -324,6 +324,10 @@ SCREENS: dict[str, list[Case]] = {
         (APPLICATIONS_SQL, _run),
         (PHASE_SQL, _phase),
         (LOUDEST_SQL, _loudest),
+        # The side column's pace (`migrated_weeks`): the History statements of weeks and
+        # migrations, no alert row read.
+        (HISTORY_WEEKS_SQL, _team),
+        (HISTORY_MIGRATED_SQL, _team),
     ],
     "plan": [
         (FIND_WEEK_SQL, _week),

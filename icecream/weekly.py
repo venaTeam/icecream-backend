@@ -64,6 +64,14 @@ class Week:
 
 
 @dataclass(frozen=True)
+class MigratedWeek:
+    """A published week and the rules migrated in it: what the pace needs of `HistoryRow`."""
+
+    week: WeekRef
+    rules_migrated: int
+
+
+@dataclass(frozen=True)
 class RuleGroup:
     """The alerts of one rule (None: no rule, WK-11) that share a schema, a mask and a check."""
 
@@ -368,6 +376,16 @@ def _like(q: str) -> str:
     return f"%{q}%"
 
 
+def _weeks_migrated(db: Database, team_id: str) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """The team's published weeks, newest first, and the rules migrated in each (by `run_id`)."""
+    weeks = db.query(HISTORY_WEEKS_SQL, {"team_id": team_id})
+    migrated = {
+        row["run_id"]: row["migrated"]
+        for row in db.query(HISTORY_MIGRATED_SQL, {"team_id": team_id})
+    }
+    return weeks, migrated
+
+
 def _week(row: dict[str, Any]) -> Week:
     return Week(row["run_id"], row["window_start"], row["window_end"], row["window_end"].date())
 
@@ -437,13 +455,9 @@ class WeeklyReader:
         the registry. The numbers are the week's own, so a later edit or migration never moves
         them (HI-2)."""
         with self._db() as db:
-            weeks = db.query(HISTORY_WEEKS_SQL, {"team_id": team_id})
+            weeks, migrated = _weeks_migrated(db, team_id)
             v1 = {row["run_id"]: row for row in db.query(HISTORY_V1_SQL, {"team_id": team_id})}
             v2 = db.query(HISTORY_V2_SQL, {"team_id": team_id})
-            migrated = {
-                row["run_id"]: row["migrated"]
-                for row in db.query(HISTORY_MIGRATED_SQL, {"team_id": team_id})
-            }
         v2_alerts: Counter[str] = Counter()
         v2_meeting: Counter[str] = Counter()
         for row in v2:
@@ -468,6 +482,16 @@ class WeeklyReader:
                 )
             )
         return rows
+
+    def migrated_weeks(self, team_id: str) -> list[MigratedWeek]:
+        """`history`'s weeks and their migrations without its alerts, newest first: the pace (V2-5)
+        needs no more, and the Overview cannot read the alerts of every week a team has."""
+        with self._db() as db:
+            weeks, migrated = _weeks_migrated(db, team_id)
+        return [
+            MigratedWeek(_week(week).ref(i == 0), migrated.get(week["run_id"], 0))
+            for i, week in enumerate(weeks)
+        ]
 
     def rule_groups(self, run_id: str, app: str | None = None) -> list[RuleGroup]:
         """One read, grouped in SQL (NF-3): never a row for each alert."""

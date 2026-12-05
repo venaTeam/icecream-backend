@@ -234,6 +234,26 @@ def test_rules_migrated_in_utc_week(pool: WebDatabasePool, reader: WeeklyReader)
     assert migrated_of(rows) == [1, 2, 0]
 
 
+def test_migrated_weeks_are_the_weeks_and_migrations_of_history(
+    pool: WebDatabasePool, reader: WeeklyReader
+) -> None:
+    """V2-5: the pace reads these, and no alert: the Overview cannot read every week's alerts."""
+    team_id = team(pool, "Paced")
+    publish(pool, team_id, "pc-a", datetime(2026, 11, 23), alert("hist-fired", 0))
+    publish(pool, team_id, "pc-b", datetime(2026, 11, 30), alert("hist-fired", 0))
+    migrate(pool, datetime(2026, 11, 25, 12, tzinfo=UTC), "hist-pc-1", team_id)
+    migrate(pool, datetime(2026, 11, 26, 12, tzinfo=UTC), "hist-pc-2", team_id)
+    migrate(pool, datetime(2026, 11, 20, 12, tzinfo=UTC), "hist-pc-3", team_id)
+
+    paced = reader.migrated_weeks(team_id)
+
+    assert [(w.week, w.rules_migrated) for w in paced] == [
+        (row.week, row.rules_migrated) for row in reader.history(team_id)
+    ]
+    assert [w.rules_migrated for w in paced] == [2, 1]
+    assert reader.migrated_weeks(team(pool, "Never Published")) == []
+
+
 def test_rules_migrated_counts_clones_of_the_team(
     pool: WebDatabasePool, reader: WeeklyReader
 ) -> None:
