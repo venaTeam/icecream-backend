@@ -224,7 +224,50 @@ time (`--heavy-share 1 --concurrency 1`), same data as run 5, load average 5 to 
   about 17 ms a uid, though its plan seeks.
 - **6c**: the team screens run the same `RULE_LABELS_SQL` for the same rules (Task 2's
   `load_team_rules`), and miss by as much. A team whose folders hold few of the rules that fired
-  for it (no folder mapped yet, or rules kept in a shared folder) pays this on every open. Open.
+  for it (no folder mapped yet, or rules kept in a shared folder) pays this on every open. Fixed in
+  run 7.
+
+## Run 7: `RULE_LABELS_SQL` reads the week once (thin MVP, Task 4 fix), 2026-12-05
+
+**Cause** (the heavy week's estimated plan, 2,500 uids): a Nested Loops over the uids (OPENJSON,
+estimated at 50 rows) whose inner side is an Index Spool over a Top N Sort over a Clustered Index
+Seek of `pk_run_icecream_alerts` on `run_id` only, with `rule_uid = w.uid` a residual Predicate. Each
+uid read the week's 50,000 alerts. Neither guess (a) nor (b) is the cause: `rule_uid` is already
+`Latin1_General_100_BIN2`, as the OPENJSON column is, and no rule has more than a few dozen alerts.
+`ix_run_icecream_alerts_rule` (run_id, rule_uid; includes alert_schema, problem_mask, checked,
+cycles, events, application) lacks `last_seen`, `component` and `message`, so the optimizer chose
+the primary key. The plan-check world (50 rules, 1,000 alerts each) planned it differently, so the
+old check passed.
+
+**Fix**, in the query (no schema change): the week read once by a seek on `run_id`, `INNER HASH
+JOIN`ed to the uids (the list builds), `ROW_NUMBER()` by rule on `last_seen DESC, alert_id DESC`,
+the first kept. "Newest" stays (review focus 1: the newest alert's application). A uid differing in
+case, or only by a trailing space (which `=` ignores, even binary: the old query matched it), finds
+nothing (`DATALENGTH`). The plan check now fails on a residual Predicate on the table and on a
+Nested Loops join of the OPENJSON list: the old statement fails it.
+
+Direct timings on the heavy week, 9 runs each: 5 uids, median 21 ms (old 84); 2,500 uids, median
+79 ms (old 43,397). The heavy team alone, one at a time (`--heavy-share 1 --concurrency 1
+--requests 80`), load average 8 to 10 (other work on the machine):
+
+| Run | Route | p50 ms | p95 ms | max ms | Target | Met | Failed |
+|---|---|---:|---:|---:|---:|---|---:|
+| **7a. Search, folders hold the rules** (`--search`) | Search | 39.4 | 56.6 | 83.4 | 750 | yes | 0 |
+| **7b. Search, no folder holds them** (`--search --outside`) | Search | 122.7 | 155.7 | 186.9 | 750 | yes | 0 |
+| **7c. Screens, no folder holds them** (`--outside`) | Overview | 515.9 | 551.5 | 578.0 | 500 | no | 0 |
+| | Action plan | 490.8 | 568.0 | 582.9 | 500 | no | 0 |
+| | Alerts | 635.1 | 699.4 | 830.3 | 750 | yes | 0 |
+| | Rules | 465.9 | 518.5 | 521.8 | 750 | yes | 0 |
+| **7d. Screens, folders hold the rules** (no flag; as 5c) | Overview | 445.1 | 520.4 | 571.9 | 500 | no | 0 |
+| | Action plan | 370.5 | 431.7 | 471.2 | 500 | yes | 0 |
+| | Alerts | 546.7 | 665.1 | 693.1 | 750 | yes | 0 |
+| | Rules | 347.9 | 377.8 | 465.9 | 750 | yes | 0 |
+
+- 7b: `RULE_LABELS_SQL` p50 79 / p95 108 ms (run 6b: 42,774 ms p95).
+- 7c: `RULE_LABELS_SQL` p95 162 to 170 ms. Overview misses by 52 ms and Action plan by 68 ms. On the
+  same busy machine, minutes later, 7d's Overview misses by 20 ms with no label read at all (5c: by
+  61). The label read adds about 100 to 130 ms to a screen of a team whose folders hold none of its
+  2,500 rules.
 
 ## Environment
 

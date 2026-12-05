@@ -203,6 +203,8 @@ def test_rule_with_two_applications_sits_under_its_newest_alert(
     # Only the uids asked for that fired, compared in binary: another case is another rule.
     assert set(labels) == {broker_uid, lag_uid}
     assert set(reader.rule_labels(run_id, [lag_uid])) == {lag_uid}
+    # A trailing space is another rule too, though `=` ignores it.
+    assert reader.rule_labels(run_id, [f"{lag_uid} ", broker_uid.upper()]) == {}
     assert reader.rule_labels(run_id, []) == {}
     assert reader.rule_labels(f"{PREFIX}no-such-run", [broker_uid]) == {}
 

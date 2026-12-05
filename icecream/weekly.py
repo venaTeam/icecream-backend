@@ -291,14 +291,21 @@ RULE_UIDS_SQL = """SELECT DISTINCT rule_uid FROM icecream_alerts
 WHERE run_id = :run_id AND rule_uid IS NOT NULL"""
 
 # The newest alert of the week of each of `:uids`: how a rule outside the team's folders is
-# named. One seek of `ix_run_icecream_alerts_rule` (run_id, rule_uid) per uid, in the column's own
-# binary collation; the width is the registry's, more than the column's, so a longer uid matches
-# nothing rather than its first 64 characters.
-RULE_LABELS_SQL = """SELECT a.rule_uid, a.application, a.component, a.message, a.alert_schema
-FROM OPENJSON(:uids) WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS w
-CROSS APPLY (SELECT TOP 1 rule_uid, application, component, message, alert_schema
-             FROM icecream_alerts WHERE run_id = :run_id AND rule_uid = w.uid
-             ORDER BY last_seen DESC, alert_id DESC) AS a"""
+# named. The week is read once (a seek on `run_id`) and HASH joined to the uids (the list builds),
+# in the column's own binary collation, then each rule's newest is kept. A TOP 1 per uid read the
+# whole week for each uid (the rule index lacks `last_seen` and the message): 43 s for 2,500 uids,
+# now 0.1 s (run 7).
+# `DATALENGTH`: `=` ignores trailing spaces, even binary, so "uid " is another rule. The width is
+# the registry's, more than the column's, so a longer uid matches nothing rather than its prefix.
+RULE_LABELS_SQL = """SELECT rule_uid, application, component, message, alert_schema
+FROM (SELECT a.rule_uid, a.application, a.component, a.message, a.alert_schema,
+             ROW_NUMBER() OVER (PARTITION BY a.rule_uid
+                                ORDER BY a.last_seen DESC, a.alert_id DESC) AS newest
+      FROM OPENJSON(:uids) WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS w
+      INNER HASH JOIN icecream_alerts AS a
+          ON w.uid = a.rule_uid AND DATALENGTH(w.uid) = DATALENGTH(a.rule_uid)
+      WHERE a.run_id = :run_id) AS ranked
+WHERE newest = 1"""
 
 APPLICATIONS_SQL = """SELECT DISTINCT application FROM icecream_alerts WHERE run_id = :run_id
 ORDER BY application"""

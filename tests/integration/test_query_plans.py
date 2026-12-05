@@ -185,6 +185,51 @@ def unbounded_reads(plan: str, table: str = TABLE, column: str = "run_id") -> li
     return found
 
 
+def residuals(plan: str, table: str = TABLE) -> list[str]:
+    """Each read of `table` that tests its rows after reading them (a residual `Predicate`, not
+    part of the seek), as the columns it tests. Under a join, that is every row the seek found
+    read again for each outer row: a rule's uid tested this way reads the whole week per uid."""
+    found = []
+    for access in ET.fromstring(plan).iter(f"{SHOWPLAN}IndexScan"):
+        target = access.find(f"{SHOWPLAN}Object")
+        residual = access.find(f"{SHOWPLAN}Predicate")
+        if target is None or target.get("Table") != table or residual is None:
+            continue
+        found.append(
+            ",".join(
+                sorted(
+                    {
+                        ref.get("Column", "")
+                        for ref in residual.iter(f"{SHOWPLAN}ColumnReference")
+                        if ref.get("Table") == table
+                    }
+                )
+            )
+        )
+    return found
+
+
+def openjson_joins(plan: str) -> list[str]:
+    """The physical join each OPENJSON list is joined by (its nearest join above it)."""
+    parent = {
+        child: op
+        for op in ET.fromstring(plan).iter(f"{SHOWPLAN}RelOp")
+        for child in op.findall(f"./*/{SHOWPLAN}RelOp")
+    }
+    found = []
+    for op in parent:
+        target = op.find(f".//{SHOWPLAN}Object")
+        if op.get("LogicalOp") != "Table-valued function" or target is None:
+            continue
+        if "OPENJSON" not in (target.get("Table") or ""):
+            continue
+        above = parent.get(op)
+        while above is not None and "Join" not in (above.get("LogicalOp") or ""):
+            above = parent.get(above)
+        found.append(above.get("PhysicalOp", "") if above is not None else "none")
+    return found
+
+
 @pytest.fixture
 def db(world: World) -> Iterator[Database]:
     config = load_sql_config()
@@ -383,13 +428,15 @@ def test_deleted_uids_seeks_the_rule_index(world: World, db: Database) -> None:
     assert unbounded_reads(plan, "[rule_changes]", "rule_uid") == []
 
 
-def test_rule_labels_seeks_run_id_and_rule_uid(world: World, db: Database) -> None:
-    """`WeeklyReader.rule_labels`: the newest alert of each rule asked for, by a seek of
-    `ix_run_icecream_alerts_rule` on `run_id` and `rule_uid`, never the whole week."""
+def test_rule_labels_reads_the_week_once(world: World, db: Database) -> None:
+    """`WeeklyReader.rule_labels`: the week's alerts read once by a seek on `run_id`, and hashed
+    against the uids asked for. Never a loop over the uids with `rule_uid` tested after a read of
+    the week: on the heavy team's 2,500 rules that read 50,000 alerts a uid, 43 s (run 7)."""
     plan = plan_of(db, RULE_LABELS_SQL, _labels(world))
 
-    assert TABLE in plan and "[ix_run_icecream_alerts_rule]" in plan
-    assert unbounded_reads(plan) == [] and unbounded_reads(plan, TABLE, "rule_uid") == []
+    assert TABLE in plan and unbounded_reads(plan) == []
+    assert residuals(plan) == []
+    assert openjson_joins(plan) == ["Hash Match"]
 
 
 def test_rule_uids_seeks_run_id_on_the_rule_index(world: World, db: Database) -> None:
@@ -398,4 +445,5 @@ def test_rule_uids_seeks_run_id_on_the_rule_index(world: World, db: Database) ->
     plan = plan_of(db, RULE_UIDS_SQL, _run(world))
 
     assert TABLE in plan and "[ix_run_icecream_alerts_rule]" in plan
-    assert unbounded_reads(plan) == []
+    # `rule_uid IS NOT NULL` is part of the seek, not tested after it.
+    assert unbounded_reads(plan) == [] and residuals(plan) == []
