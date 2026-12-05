@@ -8,7 +8,6 @@ They never reset, drop or migrate the database. Run with `pytest -m integration 
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import os
 import sqlite3
@@ -18,17 +17,13 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-import httpx
 import pytest
-import respx
 from alerts_bi_shared.config.sql import load_sql_config
 from alerts_bi_shared.db.connection import WebDatabasePool
 from sqlalchemy.exc import DBAPIError
 
 from icecream.__main__ import main
 from icecream.config import Settings
-from icecream.grafana.client import GrafanaClient
-from icecream.grafana.rule_cache import RuleCache
 from icecream.registry.live import live_migrations
 from icecream.registry.old_import import (
     OLD_FILE_UNREADABLE,
@@ -42,14 +37,10 @@ from tests.conftest import (
     ADMIN_TOKEN,
     COMPLIANCE,
     GRAFANA,
-    RULES,
     FakeClock,
-    grafana_rule,
-    mock_schema,
 )
 from tests.contracts.registry_contract import record, uid
 from tests.integration.test_registry_sql import delete_test_rows
-from tests.test_seed_all import FOLDERS, folder_hit
 
 pytestmark = pytest.mark.integration
 
@@ -296,18 +287,12 @@ def test_the_old_file_is_only_read(pool: WebDatabasePool, old_file: Path) -> Non
 def test_imported_rows_are_the_registrys_like_any_other(
     pool: WebDatabasePool, old_file: Path, clock: FakeClock
 ) -> None:
-    """The copy of an imported migration is in Grafana's list: its original shows Migrated."""
+    """The copy of an imported migration is still in Grafana: its original shows Migrated."""
     import_old_registry(old_file, pool)
     registry = SqlRegistry(pool, clock)
-    admin = GrafanaClient(httpx.AsyncClient(), GRAFANA, token=ADMIN_TOKEN, admin=True)
-    cache = RuleCache(admin, clock=clock)
-    rule = grafana_rule(uid("old-c0"), "Old 0-v2", folder=uid("old-f2"))
-    with respx.mock(assert_all_called=False) as router:
-        router.get(RULES).respond(json=[rule])
-        router.get(FOLDERS).respond(json=[folder_hit(uid("old-f2"))])
-        snapshot = asyncio.run(cache.snapshot())
-    rows = registry.migrations_for([uid("old-o0"), uid("old-o1"), *snapshot.rules])
-    live = live_migrations(rows, snapshot.rules.keys())
+    in_grafana = {uid("old-c0")}
+    rows = registry.migrations_for([uid("old-o0"), uid("old-o1"), *in_grafana])
+    live = live_migrations(rows, in_grafana)
     # Only the one whose copy is there; the other copies are gone.
     assert list(live.migrated) == [uid("old-o0")]
     assert live.migrated[uid("old-o0")].source == "old tool"
@@ -333,7 +318,7 @@ def test_an_imported_older_row_with_a_higher_id_is_not_the_latest(
 
 
 class TestTheCommands:
-    """`python -m icecream import-registry` and `seed-registry`, end to end: counts only."""
+    """`python -m icecream import-registry`, end to end: counts only."""
 
     @pytest.fixture(autouse=True)
     def environment(
@@ -385,36 +370,3 @@ class TestTheCommands:
             assert load_sql_config().password not in text
             assert "far-too-long" not in text
         assert imported(pool) == []
-
-    def test_seed_finds_the_copies_made_before_the_registry_and_prints_a_count(
-        self,
-        pool: WebDatabasePool,
-        old_file: Path,
-        mock: respx.MockRouter,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        # The imported pair is in Grafana, and so is a copy nobody recorded.
-        mock.get(FOLDERS).respond(json=[folder_hit(uid("old-f2")), folder_hit(uid("seed-f"))])
-        mock.get(RULES).respond(
-            json=[
-                grafana_rule(uid("old-o0"), "Old 0", folder=uid("old-f2")),
-                grafana_rule(uid("old-c0"), "Old 0-v2", folder=uid("old-f2"), compliant=True),
-                grafana_rule(uid("seed-o"), "Made", folder=uid("seed-f")),
-                grafana_rule(uid("seed-c"), "Made-v2", folder=uid("seed-f"), compliant=True),
-            ]
-        )
-        mock_schema(mock)
-        main(["import-registry", str(old_file)])
-        capsys.readouterr()
-
-        main(["seed-registry"])
-        output = capsys.readouterr()
-        # The seed folder's pair; the imported pair is already in its folder's rows.
-        assert output.out == "seeded 1 migration(s)\n"
-        assert "icecream-it" not in output.out + output.err
-        registry = SqlRegistry(pool, FakeClock())
-        (seeded,) = registry.migrations_for_folder(uid("seed-f"))
-        assert (seeded.original_uid, seeded.created_uid) == (uid("seed-o"), uid("seed-c"))
-        # The imported folder holds its imported rows only.
-        old = registry.migrations_for_folder(uid("old-f2"))
-        assert {row.created_via for row in old} == {"clone", "create", "view-delete"}

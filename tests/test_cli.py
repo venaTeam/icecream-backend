@@ -1,17 +1,14 @@
-"""`python -m icecream`: serving with no command, and what the two registry commands print when
-they fail. The SQL side of both runs in tests/integration/test_old_import.py."""
+"""`python -m icecream`: serving with no command, and what the registry command prints when it
+fails. The SQL side runs in tests/integration/test_old_import.py."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
-import respx
 
 from icecream.__main__ import main
-from icecream.grafana.client import GRAFANA_UNREACHABLE
 from icecream.registry.old_import import (
     OLD_FILE_UNREADABLE,
     OldRegistryUnreadable,
@@ -21,12 +18,9 @@ from tests.conftest import (
     ADMIN_TOKEN,
     COMPLIANCE,
     GRAFANA,
-    RULES,
     FakePool,
     fake_pool,
 )
-
-DOWN = "Grafana can't be reached. Try again."
 
 
 @pytest.fixture(autouse=True)
@@ -62,24 +56,12 @@ def test_no_command_serves(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
-def test_grafana_unreachable_stops_seeding_with_the_fixed_text_and_writes_nothing(
-    environment: FakePool, mock: respx.MockRouter, capsys: pytest.CaptureFixture[str]
-) -> None:
-    mock.get(RULES).mock(side_effect=httpx.ConnectError("down: glsa_secret"))
-    with pytest.raises(SystemExit) as raised:
-        main(["seed-registry"])
-    assert raised.value.code == GRAFANA_UNREACHABLE == DOWN
-    assert environment.db.sql == []  # the registry was never asked
-    output = capsys.readouterr()
-    assert (output.out, output.err) == ("", "")  # not even a log line
-
-
 def test_a_missing_setting_stops_a_command_with_its_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("GRAFANA_ADMIN_TOKEN")
     with pytest.raises(SystemExit) as raised:
-        main(["seed-registry"])
+        main(["import-registry", "migrations.db"])
     assert raised.value.code == "Invalid configuration: GRAFANA_ADMIN_TOKEN must be set"
 
 

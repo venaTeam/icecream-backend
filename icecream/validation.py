@@ -37,7 +37,6 @@ def _integral_float_to_int(value: Any) -> Any:
 NonEmptyStr = Annotated[str, Field(min_length=1)]
 JsInt = Annotated[int, BeforeValidator(_integral_float_to_int)]
 JsNumber = int | float
-StringRecord = dict[str, str]
 
 
 async def parse_body[BodyT: StrictBody](

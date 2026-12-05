@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
 import time
@@ -35,7 +36,6 @@ from icecream.deps import CallerDep, Services, ServicesDep, require_session
 from icecream.errors import ApiError, error_response
 from icecream.grafana.access import ViewCache
 from icecream.grafana.errors import failure
-from icecream.routes.status import _bearer_token_matches
 from icecream.urls import (
     folder_url,
     parse_absolute_url,
@@ -409,6 +409,13 @@ async def create_from_card(
         created_via="assistant",
     )
     return JSONResponse(migrated.model_dump(mode="json", by_alias=True))
+
+
+def _bearer_token_matches(request: Request, token: str) -> bool:
+    scheme, _, given = request.headers.get("authorization", "").partition(" ")
+    return scheme.lower() == "bearer" and hmac.compare_digest(
+        given.strip().encode(), token.encode()
+    )
 
 
 @metrics_router.get("/metrics")

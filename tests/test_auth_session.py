@@ -41,15 +41,6 @@ GUARDED = [
     ("GET", "/api/standard/schema"),
     ("GET", "/api/notification-policies"),
     ("POST", "/api/backtest"),
-    ("POST", "/api/rules/load"),
-    ("POST", "/api/rules/load-list"),
-    ("POST", "/api/rules/load-folder"),
-    ("POST", "/api/rules/load-folder-classified"),
-    ("POST", "/api/rules/create"),
-    ("POST", "/api/rules/r1/clone"),
-    ("POST", "/api/rules/r1/clone-and-delete"),
-    ("PUT", "/api/rules/view/r1"),
-    ("DELETE", "/api/rules/view/r1"),
 ]
 
 

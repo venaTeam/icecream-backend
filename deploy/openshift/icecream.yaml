@@ -77,9 +77,6 @@ objects:
                   valueFrom: {secretKeyRef: {name: icecream-secrets, key: SQL_USER}}
                 - name: SQL_PASSWORD
                   valueFrom: {secretKeyRef: {name: icecream-secrets, key: SQL_PASSWORD}}
-                # Empty: the route /api/rules/migration-status stays off.
-                - name: MIGRATION_STATUS_TOKEN
-                  valueFrom: {secretKeyRef: {name: icecream-secrets, key: MIGRATION_STATUS_TOKEN, optional: true}}
               envFrom:
                 - configMapRef: {name: icecream-config}
               # python -m icecream serves on UI_BACKEND_PORT, 3000 by default; the image's

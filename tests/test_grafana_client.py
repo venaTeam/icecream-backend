@@ -14,7 +14,7 @@ import respx
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings
-from icecream.grafana.client import ALERT_RULES_PATH, GrafanaClient
+from icecream.grafana.client import GrafanaClient
 from icecream.grafana.errors import GrafanaAdminAuthError, GrafanaAPIError
 from icecream.grafana.rule_cache import _live_rule
 from icecream.main import create_app
@@ -22,73 +22,12 @@ from tests.conftest import (
     ADMIN_TOKEN,
     GRAFANA,
     RULER,
-    RULES,
     login,
     mock_login,
-    mock_permissions,
 )
 
 SECRET_BODY = "sk-SECRET rule payload"
 TEAM_VIEW = [{"teamId": 7, "permission": "View"}]
-
-
-def list_rules(answer: httpx.Response | Exception) -> Any:
-    async def run() -> Any:
-        async with httpx.AsyncClient() as http:
-            return await GrafanaClient(http, GRAFANA, token=ADMIN_TOKEN, admin=True).list_rules()
-
-    with respx.mock() as mock:
-        route = mock.get(RULES)
-        if isinstance(answer, Exception):
-            route.mock(side_effect=answer)
-        else:
-            route.mock(return_value=answer)
-        return asyncio.run(run())
-
-
-@pytest.mark.parametrize(
-    ("answer", "status"),
-    [
-        (httpx.Response(500, text=SECRET_BODY), 500),
-        (httpx.ReadTimeout("slow"), 504),
-        (httpx.ConnectError("refused"), 502),
-    ],
-    ids=["500", "timeout", "connection-error"],
-)
-def test_list_rules_failure_raises(answer: httpx.Response | Exception, status: int) -> None:
-    """Every failure raises (LM-3): never an empty list."""
-    with pytest.raises(GrafanaAPIError) as info:
-        list_rules(answer)
-    assert (info.value.status_code, info.value.path) == (status, ALERT_RULES_PATH)
-    assert SECRET_BODY not in str(info.value)
-
-
-def test_list_rules_rejects_a_non_list() -> None:
-    with pytest.raises(TypeError):
-        list_rules(httpx.Response(200, json={"rules": []}))
-
-
-def test_grafana_error_body_not_echoed(
-    logged_in: TestClient, mock: respx.MockRouter, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.DEBUG)
-    mock_permissions(mock, TEAM_VIEW)
-    mock.get(RULES).respond(500, text=SECRET_BODY)
-    mock.get(f"{RULES}/o1").respond(500, text=SECRET_BODY)
-
-    folder = logged_in.post("/api/rules/load-folder", json={"folder_url": "f1"})
-    rule = logged_in.post("/api/rules/load", json={"rule_url": "o1"})
-
-    assert folder.status_code == 502
-    assert folder.json() == {
-        "error": "grafana_error",
-        "message": "Failed to list rules (HTTP 500)",
-    }
-    assert rule.status_code == 502
-    for response in (folder, rule):
-        assert SECRET_BODY not in response.text
-    assert caplog.records, "the failures are logged"
-    assert SECRET_BODY not in caplog.text
 
 
 class TestSignIn:
@@ -168,17 +107,6 @@ class TestAdminToken:
             GrafanaClient(http, GRAFANA, username="admin", password="pw", admin=True)
         asyncio.run(http.aclose())
 
-    def test_every_admin_call_sends_the_token(
-        self, logged_in: TestClient, mock: respx.MockRouter
-    ) -> None:
-        permissions = mock_permissions(mock, TEAM_VIEW)
-        rules = mock.get(RULES).respond(json=[])
-        assert (
-            logged_in.post("/api/rules/load-folder", json={"folder_url": "f1"}).status_code == 200
-        )
-        for route in (permissions, rules):
-            assert route.calls.last.request.headers["Authorization"] == f"Bearer {ADMIN_TOKEN}"
-
 
 @pytest.mark.parametrize(
     ("answer", "title"),
@@ -220,6 +148,70 @@ def folder_rules(mock: respx.MockRouter, folder: str = "kafka-ops") -> list[dict
             return await admin.get_folder_rules(folder)
 
     return asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        (httpx.Response(500, text=SECRET_BODY), 500),
+        (httpx.ReadTimeout("slow"), 504),
+        (httpx.ConnectError("refused"), 502),
+    ],
+    ids=["500", "timeout", "connection-error"],
+)
+def test_a_failed_folder_read_raises(
+    mock: respx.MockRouter, answer: httpx.Response | Exception, status: int
+) -> None:
+    """Every failure raises (LM-3): never an empty list, which the cache would keep as the folder."""
+    route = mock.get(f"{RULER}/kafka-ops")
+    if isinstance(answer, Exception):
+        route.mock(side_effect=answer)
+    else:
+        route.mock(return_value=answer)
+
+    with pytest.raises(GrafanaAPIError) as info:
+        folder_rules(mock)
+
+    assert info.value.status_code == status
+    assert SECRET_BODY not in str(info.value)
+
+
+def test_an_unreachable_grafana_is_logged_by_class_and_shown_as_fixed_text(
+    mock: respx.MockRouter, caplog: pytest.LogCaptureFixture
+) -> None:
+    # httpx's text can carry a URL or TLS details: never shown, never logged.
+    detail = "TLS handshake to https://grafana.internal:443 failed"
+    mock.get(f"{RULER}/kafka-ops").mock(side_effect=httpx.ConnectError(detail))
+
+    with pytest.raises(GrafanaAPIError) as info:
+        folder_rules(mock)
+
+    assert (info.value.status_code, str(info.value)) == (
+        502,
+        "Grafana can't be reached. Try again.",
+    )
+    assert "failed: ConnectError" in caplog.text
+    assert detail not in caplog.text
+
+
+def test_every_admin_call_sends_the_token(mock: respx.MockRouter) -> None:
+    route = mock.get(f"{RULER}/kafka-ops").respond(json={})
+
+    folder_rules(mock)
+
+    assert route.calls.last.request.headers["Authorization"] == f"Bearer {ADMIN_TOKEN}"
+
+
+def test_a_grafana_sub_path_is_kept(mock: respx.MockRouter) -> None:
+    route = mock.get(f"{GRAFANA}/grafana/api/ruler/grafana/api/v1/rules/kafka-ops").respond(json={})
+
+    async def run() -> list[dict[str, Any]]:
+        async with httpx.AsyncClient() as http:
+            admin = GrafanaClient(http, f"{GRAFANA}/grafana", token=ADMIN_TOKEN, admin=True)
+            return await admin.get_folder_rules("kafka-ops")
+
+    assert asyncio.run(run()) == []
+    assert route.call_count == 1
 
 
 def test_ruler_answer_maps_to_the_provisioning_shape(mock: respx.MockRouter) -> None:

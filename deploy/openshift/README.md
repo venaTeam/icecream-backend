@@ -17,8 +17,8 @@ What the Template leaves out, on purpose:
 
 - **The Secret.** Applying a Secret with no values would blank the real one on every upgrade, so
   the Template reads `icecream-secrets` and the Install step creates it. Its keys are
-  `GRAFANA_ADMIN_TOKEN`, `SESSION_SECRET`, `SQL_USER`, `SQL_PASSWORD` and the optional
-  `MIGRATION_STATUS_TOKEN`; a missing key stops the pod with "couldn't find key".
+  `GRAFANA_ADMIN_TOKEN`, `SESSION_SECRET`, `SQL_USER` and `SQL_PASSWORD`; a missing key stops
+  the pod with "couldn't find key".
 - **One Route per old host.** A Template cannot repeat an object, so `legacy-route.yaml` is
   rendered once for each host of `LEGACY_HOSTS`.
 - **Settings left at the code's defaults:** the session timings, `GRAFANA_INSECURE_TLS`,
@@ -220,9 +220,8 @@ the cluster, so restore the digests in `values.env` afterwards.
 ## Import the old registry at cutover
 
 The old migration tool kept its registry in a SQLite file, `migrations.db`. At cutover it is
-imported once into SQL Server, and then Grafana's folders are scanned for copies made before any
-registry existed. Both commands run in the backend pod, with the settings the service runs with.
-They print counts only; an error prints one fixed line and exits non-zero.
+imported once into SQL Server. The command runs in the backend pod, with the settings the service
+runs with. It prints counts only; an error prints one fixed line and exits non-zero.
 
 1. Scale the old tool to zero (`oc scale deployment/<its name> --replicas=0` in its project) and
    wait until its pod has stopped. A tool that stopped cleanly leaves `migrations.db` alone in
@@ -233,20 +232,17 @@ They print counts only; an error prints one fixed line and exits non-zero.
    oc exec -i -n "$NS" deploy/icecream-backend -- sh -c 'cat > /tmp/migrations.db' < migrations.db
    ```
 
-3. Import it, then seed. The order matters: a pair the old tool recorded in the same folder is not
-   written again, and seed rows never date a migration earlier than imported rows already date it.
+3. Import it:
 
    ```bash
    oc exec -n "$NS" deploy/icecream-backend -- python -m icecream import-registry /tmp/migrations.db
-   oc exec -n "$NS" deploy/icecream-backend -- python -m icecream seed-registry
    ```
 
-   Expect `read N, inserted N, already there N`, then `seeded N migration(s)`. Run again, the
-   import inserts nothing and reports every row as already there; it changes and deletes nothing.
-   When Grafana can't be reached `seed-registry` writes nothing: fix `GRAFANA_URL`, run it again.
+   Expect `read N, inserted N, already there N`. Run again, the import inserts nothing and
+   reports every row as already there; it changes and deletes nothing.
 
 4. Remove the copy: `oc exec -n "$NS" deploy/icecream-backend -- rm /tmp/migrations.db`.
-5. Hand the old hosts over. Do it last, once the import and the seed have succeeded and "Check"
+5. Hand the old hosts over. Do it last, once the import has succeeded and "Check"
    passes on `HOST`. From the moment the old Routes go until the new ones are admitted, the old
    hosts answer 503, so run the steps below together. First find who holds each host (the
    project of the old portal or of the migration tool; `-A` needs the right to list Routes in

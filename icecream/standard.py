@@ -1,8 +1,8 @@
-"""The alert standard: schema cache, folder classification and clone validation.
+"""The alert standard: schema cache and folder classification.
 
 Classification mirrors the compliance engine's evaluate_rule and resolve_field_value
 (migration-compliance/src/evaluator/engine.py, src/adapter/mapper.py), so the folder
-view agrees with the per-rule verdicts of /api/rules/load.
+view agrees with the per-rule verdicts of the compliance service.
 """
 
 from __future__ import annotations
@@ -107,7 +107,7 @@ def classify_rule_against_schema(
 ) -> list[str]:
     """Names of the fields a rule fails; empty means the rule is v2.
 
-    Skips only the notification-policy membership check, which runs in /api/rules/load.
+    Skips only the notification-policy membership check, which the compliance service runs.
     """
     failed: list[str] = []
     for field in schema["fields"]:
@@ -124,7 +124,7 @@ def classify_rule_against_schema(
         exact_value = constraints.get("exact_value")
         if exact_value is not None:
             # Case-insensitive on purpose (the engine is exact): Grafana has returned
-            # this label as "TRUE"/"True", and the seeder must still recognise those.
+            # this label as "TRUE"/"True", and the classification must still recognise those.
             if observed.lower() != str(exact_value).lower():
                 failed.append(name)
             continue
@@ -152,28 +152,6 @@ def classify_rule_against_schema(
         if allowed_values is not None and observed not in allowed_values:
             failed.append(name)
     return failed
-
-
-def validate_clone_payload(
-    schema: StandardSchema, labels: Mapping[str, str], annotations: Mapping[str, str]
-) -> list[str]:
-    """Required fields missing from a clone or create payload, as messages."""
-    missing: list[str] = []
-    for field in schema["fields"]:
-        if not field.get("required"):
-            continue
-        name = field["name"]
-        if name == OPERATOR_FIELD:
-            operator_key = _operator_label(labels)
-            if operator_key is None:
-                missing.append(name)
-            elif js_trim(labels[operator_key]) != "true":
-                missing.append(f"{name} (label '{operator_key}' must have the value 'true')")
-            continue
-        raw = labels.get(name) if field.get("location") == "label" else annotations.get(name)
-        if raw is None or js_trim(raw) == "":
-            missing.append(name)
-    return missing
 
 
 # shortcut: routing read from the operator label, ICE-2 must confirm how live Grafana shows V2 routing

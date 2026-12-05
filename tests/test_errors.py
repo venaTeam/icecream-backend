@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from icecream.config import Settings
 from icecream.errors import compliance_error, grafana_error
 from icecream.jsonio import JSON_BODY_LIMIT_BYTES
-from tests.conftest import COMPLIANCE, RULES, grafana_rule, memory_app, mock_permissions
+from tests.conftest import COMPLIANCE, memory_app
 
 JSON_HEADER = {"Content-Type": "application/json"}
 LOGIN = "/api/auth/login"
@@ -220,19 +220,6 @@ def test_compliance_failures_answer_one_body(
         {"error": "compliance_error", "message": answer[1]},
     )
     assert SECRET not in response.text
-
-
-def test_compliance_failure_on_load_answers_one_body(
-    logged_in: TestClient, mock: respx.MockRouter
-) -> None:
-    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "CPU High"))
-    mock_permissions(mock, [{"teamId": 7, "permission": "View"}])
-    mock.post(f"{COMPLIANCE}/api/v1/evaluate").respond(422, json=LEAKY)
-    response = logged_in.post("/api/rules/load", json={"rule_url": "o1"})
-    assert (response.status_code, response.json()) == (
-        422,
-        {"error": "compliance_error", "message": "Rule is bad."},
-    )
 
 
 @pytest.mark.parametrize(

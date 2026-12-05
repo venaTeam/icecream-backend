@@ -3,12 +3,11 @@
 Two tables, which admin's migration 026 creates:
   rule_migrations:           one row per step this tool performed or discovered, and the rows
                              the old tool wrote (source 'old tool'; ICE-9 imports them)
-  rule_migration_seed_scans: folders whose one-time seeder pass is complete
+  rule_migration_seed_scans: folders the old seeder scanned; nothing here reads or writes it now
 
 A read that can't reach the database raises RegistryUnavailableError (503): "no memory" would
 show a migrated rule as migratable. A write still never fails the migration itself: the public
-write methods log and carry on, so at worst a migrated rule loses its badge until the seeder
-finds it again on the next folder load.
+write methods log and carry on, so at worst a migrated rule loses its badge.
 """
 
 from __future__ import annotations
@@ -73,12 +72,6 @@ class RegistryTx(Protocol):
 
     def mark_original_deleted(self, row_id: int) -> None: ...
 
-    def is_folder_seeded(self, folder_uid: str) -> bool: ...
-
-    def mark_folder_seeded(self, folder_uid: str, pairs_found: int) -> None: ...
-
-    def migrations_for_folder(self, folder_uid: str) -> list[MigrationRow]: ...
-
 
 class RegistryStore(Protocol):
     """Which Grafana rule became which. Uids are compared exactly: "Abc" and "abc" differ.
@@ -116,12 +109,6 @@ class RegistryStore(Protocol):
     def mark_original_deleted(self, row_id: int) -> None:
         """The row's action went on to delete the original. Never raises."""
         ...
-
-    def is_folder_seeded(self, folder_uid: str) -> bool: ...
-
-    def mark_folder_seeded(self, folder_uid: str, pairs_found: int) -> None: ...
-
-    def migrations_for_folder(self, folder_uid: str) -> list[MigrationRow]: ...
 
     def latest_migration_for_original(self, original_uid: str) -> MigrationRow | None: ...
 
@@ -197,37 +184,6 @@ class SqlRegistryTx:
             "UPDATE rule_migrations SET deleted_original = 1 WHERE id = :id", {"id": row_id}
         )
 
-    def is_folder_seeded(self, folder_uid: str) -> bool:
-        # The range lock is held to the end of the transaction, so two first loads of a folder
-        # can't both seed it: the second waits here, then finds the mark.
-        row = self._db.query_one(
-            """SELECT 1 AS seeded FROM rule_migration_seed_scans WITH (UPDLOCK, HOLDLOCK)
-               WHERE folder_uid = :folder_uid""",
-            {"folder_uid": folder_uid},
-        )
-        return row is not None
-
-    def mark_folder_seeded(self, folder_uid: str, pairs_found: int) -> None:
-        self._db.execute(
-            """UPDATE rule_migration_seed_scans WITH (UPDLOCK, SERIALIZABLE)
-               SET seeded_at = :now, pairs_found = :pairs_found WHERE folder_uid = :folder_uid;
-               IF @@ROWCOUNT = 0
-                   INSERT INTO rule_migration_seed_scans (folder_uid, seeded_at, pairs_found)
-                   VALUES (:folder_uid, :now, :pairs_found)""",
-            {
-                "folder_uid": folder_uid,
-                "now": utc_naive(self._clock()),
-                "pairs_found": pairs_found,
-            },
-        )
-
-    def migrations_for_folder(self, folder_uid: str) -> list[MigrationRow]:
-        rows = self._db.query(
-            f"SELECT {COLUMNS} FROM rule_migrations WHERE folder_uid = :folder_uid ORDER BY id",
-            {"folder_uid": folder_uid},
-        )
-        return [_row(row) for row in rows]
-
     def latest_migration_for_original(self, original_uid: str) -> MigrationRow | None:
         row = self._db.query_one(
             f"""SELECT TOP 1 {COLUMNS} FROM rule_migrations
@@ -238,8 +194,8 @@ class SqlRegistryTx:
         return _row(row) if row is not None else None
 
     def latest_migrations_for_originals(self, original_uids: list[str]) -> dict[str, MigrationRow]:
-        # shortcut: one bind per uid, so SQL Server's 2100-parameter cap is the limit; the one
-        # caller (migration-status) allows 100 uids. Chunk this before a caller sends more.
+        # shortcut: one bind per uid, so SQL Server's 2100-parameter cap is the limit. Chunk this
+        # before a caller sends more than 2000.
         binds = {f"uid{i}": uid for i, uid in enumerate(original_uids)}
         rows = self._db.query(
             f"""SELECT {COLUMNS} FROM (
@@ -388,20 +344,6 @@ class SqlRegistry:
 
     def mark_original_deleted(self, row_id: int) -> None:
         self._write(lambda tx: tx.mark_original_deleted(row_id), f"markOriginalDeleted {row_id}")
-
-    def is_folder_seeded(self, folder_uid: str) -> bool:
-        with self._reader() as tx:
-            return tx.is_folder_seeded(folder_uid)
-
-    def mark_folder_seeded(self, folder_uid: str, pairs_found: int) -> None:
-        self._write(
-            lambda tx: tx.mark_folder_seeded(folder_uid, pairs_found),
-            f"markFolderSeeded {folder_uid}",
-        )
-
-    def migrations_for_folder(self, folder_uid: str) -> list[MigrationRow]:
-        with self._reader() as tx:
-            return tx.migrations_for_folder(folder_uid)
 
     def latest_migration_for_original(self, original_uid: str) -> MigrationRow | None:
         with self._reader() as tx:

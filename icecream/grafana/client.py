@@ -28,7 +28,6 @@ GRAFANA_TIMEOUT_SECONDS = 15.0
 ALERT_RULES_PATH = "/api/v1/provisioning/alert-rules"
 RULER_PATH = "/api/ruler/grafana/api/v1/rules"
 PAGE_SIZE = 1000
-FOLDER = "dash-folder"  # the `type` of a folder in a search hit
 GRAFANA_UNREACHABLE = "Grafana can't be reached. Try again."
 _JSON = "application/json"
 
@@ -155,12 +154,6 @@ class GrafanaClient:
         self._check(status, ALERT_RULES_PATH, "create editable rule")
         return json.loads(body)  # type: ignore[no-any-return]
 
-    async def list_rules(self) -> list[dict[str, Any]]:
-        rules = await self._get(ALERT_RULES_PATH, "list rules")
-        if not isinstance(rules, list):
-            raise TypeError("Grafana returned a non-list for the alert rules")
-        return rules
-
     async def get_folder_rules(self, folder_uid: str) -> list[dict[str, Any]]:
         """The folder's rules, in the provisioning API's shape: one ruler request. A folder
         Grafana doesn't have has none."""
@@ -189,9 +182,6 @@ class GrafanaClient:
         group_info = await self._get(group_path(folder_uid, group), "fetch rule group")
         return int(group_info.get("interval") or 0)
 
-    async def list_rules_in_folder(self, folder_uid: str) -> list[dict[str, Any]]:
-        return [rule for rule in await self.list_rules() if rule.get("folderUID") == folder_uid]
-
     async def update_rule(self, uid: str, rule: dict[str, Any]) -> dict[str, Any]:
         path = f"{ALERT_RULES_PATH}/{quote_component(uid)}"
         status, body = await self._request(path, method="PUT", body=rule, disable_provenance=True)
@@ -202,27 +192,6 @@ class GrafanaClient:
         path = f"{ALERT_RULES_PATH}/{quote_component(uid)}"
         status, _body = await self._request(path, method="DELETE")
         self._check(status, path, "delete rule", uid)
-
-    async def list_folders(self) -> list[dict[str, Any]]:
-        """Every folder, nested ones too, as `{uid, title, ...}`. Grafana 12's `/api/folders`
-        lists only the root's children, so this pages through the search. Only hits of type
-        `dash-folder` count: a dashboard in the answer is not a folder."""
-        folders: dict[str, dict[str, Any]] = {}
-        seen: set[str] = set()
-        page = 1
-        while True:
-            batch = await self._get(
-                f"/api/search?type=dash-folder&limit={PAGE_SIZE}&page={page}", "list folders"
-            )
-            if not isinstance(batch, list):
-                raise TypeError("Grafana returned a non-list for the folders")
-            fresh = {hit["uid"]: hit for hit in batch if hit["uid"] not in seen}
-            seen.update(fresh)
-            folders.update({uid: hit for uid, hit in fresh.items() if hit.get("type") == FOLDER})
-            # A page with nothing new: the server ignores `page`, so there is no end to wait for.
-            if len(batch) < PAGE_SIZE or not fresh:
-                return list(folders.values())
-            page += 1
 
     async def get_folder_permissions(self, folder_uid: str) -> list[dict[str, Any]]:
         """Every grant on the folder, those a subfolder inherits from its parents included

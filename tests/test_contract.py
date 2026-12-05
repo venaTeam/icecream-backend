@@ -77,8 +77,6 @@ def test_only_planned_routes_are_published(schema: dict[str, Any]) -> None:
 
 def test_old_routes_hidden(schema: dict[str, Any]) -> None:
     for path in (
-        "/api/rules/load",
-        "/api/rules/migration-status",
         "/api/standard/schema",
         "/api/notification-policies",
         "/api/backtest",

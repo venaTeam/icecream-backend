@@ -35,10 +35,8 @@ from icecream.routes import (
     backtest,
     checks,
     policies,
-    rules,
     rules_api,
     standard,
-    status,
     teams,
     weekly,
 )
@@ -154,14 +152,11 @@ def create_app(
     app.state.services = services
     register_error_handlers(app)
 
-    # The status route first: it sits under /api/rules but needs no session.
     for module in (
         health,
-        status,
         auth,
         standard,
         policies,
-        rules,
         backtest,
         teams,
         weekly,
@@ -184,11 +179,7 @@ def create_app(
         secret=settings.session_secret,
         cookie_secure=settings.session_cookie_secure,
     )
-    app.add_middleware(
-        OriginCheckMiddleware,
-        origins=settings.cors_origins,
-        exempt_paths=frozenset({status.STATUS_PATH}),
-    )
+    app.add_middleware(OriginCheckMiddleware, origins=settings.cors_origins)
     app.add_middleware(CorsMiddleware, origins=settings.cors_origins)
     app.add_middleware(BodyLimitMiddleware)
     # Outermost: one `http.request` record for every request, whatever answers it.

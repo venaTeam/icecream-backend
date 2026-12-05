@@ -84,16 +84,15 @@ class MemoryRegistry:
     def __init__(self, clock: Callable[[], float]) -> None:
         self._clock = clock
         self._rows: list[MigrationRow] = []
-        self._seeded: dict[str, int] = {}
         self._next_id = 1
 
     @contextmanager
     def transaction(self) -> Iterator[MemoryRegistry]:
-        rows, seeded = list(self._rows), dict(self._seeded)
+        rows = list(self._rows)
         try:
             yield self
         except BaseException:
-            self._rows, self._seeded = rows, seeded
+            self._rows = rows
             raise
 
     def insert_migration(
@@ -180,15 +179,6 @@ class MemoryRegistry:
             dataclasses.replace(row, deleted_original=True) if row.id == row_id else row
             for row in self._rows
         ]
-
-    def is_folder_seeded(self, folder_uid: str) -> bool:
-        return folder_uid in self._seeded
-
-    def mark_folder_seeded(self, folder_uid: str, pairs_found: int) -> None:
-        self._seeded[folder_uid] = pairs_found
-
-    def migrations_for_folder(self, folder_uid: str) -> list[MigrationRow]:
-        return [row for row in self._rows if row.folder_uid == folder_uid]
 
     def latest_migration_for_original(self, original_uid: str) -> MigrationRow | None:
         rows = (row for row in self._rows if row.original_uid == original_uid)

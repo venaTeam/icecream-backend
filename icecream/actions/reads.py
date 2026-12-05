@@ -76,7 +76,7 @@ async def live_copy(
     """The registry row of the newest copy of this original that Grafana has now, else None.
 
     Each candidate is confirmed fresh with `get_rule`, never from a cached read: a copy made a
-    moment ago by another process or a legacy route counts (GR-4). Only a 404 means a copy is
+    moment ago by another process counts (GR-4). Only a 404 means a copy is
     gone; any other failure blocks, as 502, instead of answering "not migrated" (A5). A copy in
     `missing` is not asked about, and each copy found gone is added to it.
     """

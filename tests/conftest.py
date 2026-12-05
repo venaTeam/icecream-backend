@@ -29,7 +29,6 @@ USERNAME = "alice"
 PASSWORD = "s3cret"
 USER_ID = 42
 ADMIN_TOKEN = "glsa_admin"
-STATUS_TOKEN = "status-token-0123"
 RULES = f"{GRAFANA}/api/v1/provisioning/alert-rules"
 RULER = f"{GRAFANA}/api/ruler/grafana/api/v1/rules"
 DAY = 86400.0
@@ -155,7 +154,6 @@ def settings() -> Settings:
         # TestClient talks http, where a Secure cookie is never sent back.
         session_cookie_secure="auto",
         grafana_admin_token=ADMIN_TOKEN,
-        migration_status_token=STATUS_TOKEN,
     )
 
 

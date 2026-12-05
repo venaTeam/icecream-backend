@@ -41,8 +41,6 @@ class Settings:
     # The service-account token (glsa_...): every Grafana call after sign-in uses it.
     grafana_admin_token: str | None = None
     grafana_insecure_tls: bool = False
-    # Bearer token for /api/rules/migration-status; the route is off when unset.
-    migration_status_token: str | None = None
     # The database on the SQL Server that SQL_HOST, SQL_PORT, SQL_USER and SQL_PASSWORD name;
     # alerts_bi_shared reads those four itself.
     sql_database: str = "alerts_bi_dev"
@@ -111,7 +109,6 @@ class Settings:
             else defaults.cors_origins,
             grafana_admin_token=env.get("GRAFANA_ADMIN_TOKEN") or None,
             grafana_insecure_tls=env.get("GRAFANA_INSECURE_TLS") == "true",
-            migration_status_token=env.get("MIGRATION_STATUS_TOKEN") or None,
             sql_database=env.get("SQL_DATABASE") or defaults.sql_database,
             assistant_enabled=env.get("ASSISTANT_ENABLED") == "true",
         )

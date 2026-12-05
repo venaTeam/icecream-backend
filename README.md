@@ -138,9 +138,8 @@ kept.
 ## Cutover from the old tool
 
 The old migration tool kept its registry in a SQLite file, `migrations.db`. At cutover it is
-imported once, and then Grafana's folders are scanned for copies made before any registry existed.
-Both commands take the settings the service runs with, print counts only, and on an error print one
-fixed line and exit non-zero.
+imported once. The command takes the settings the service runs with, prints counts only, and on an
+error prints one fixed line and exits non-zero.
 
 1. Scale the old tool to zero and wait until it has stopped. A tool that stopped cleanly leaves
    `migrations.db` alone in its folder, with no `-wal` file beside it; copy the file where the
@@ -149,12 +148,6 @@ fixed line and exit non-zero.
    `source` `old tool`, in one transaction (a failure leaves nothing), and prints
    `read N, inserted N, already there N`. Run again, it inserts nothing and reports every row as
    already there; it never changes or deletes a row.
-3. `poetry run python -m icecream seed-registry` runs the one-time seeder over every Grafana folder
-   that holds rules, with the service account, and prints `seeded N migration(s)`. Run it after the
-   import: a pair the old tool recorded in the same folder is not written again, and seed rows never
-   date a migration earlier than imported rows already date it. A copy whose original was deleted
-   may get an extra seed row with no original, which changes nothing. A folder already scanned is
-   skipped. When Grafana can't be reached it writes nothing.
 
 ## The shared library
 

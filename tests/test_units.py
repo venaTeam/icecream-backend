@@ -64,7 +64,6 @@ class TestSettings:
         )
         assert settings.session_cookie_secure == "true"
         assert settings.cors_origins == ("http://localhost:5173",)
-        assert settings.migration_status_token is None
 
     def test_cors_origin_list(self) -> None:
         settings = Settings.from_env({**ADMIN_ENV, "CORS_ORIGIN": "https://a, https://b,"})

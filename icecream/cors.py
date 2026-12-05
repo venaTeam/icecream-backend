@@ -74,12 +74,9 @@ class OriginCheckMiddleware:
     """403 for a state-changing request whose Origin is neither an allowed origin
     nor this service's own host. Requests without an Origin header pass."""
 
-    def __init__(
-        self, app: ASGIApp, *, origins: tuple[str, ...], exempt_paths: frozenset[str]
-    ) -> None:
+    def __init__(self, app: ASGIApp, *, origins: tuple[str, ...]) -> None:
         self.app = app
         self.origins = {origin.lower() for origin in origins}
-        self.exempt_paths = exempt_paths
 
     def _allowed(self, origin: str, headers: Headers) -> bool:
         if "*" in self.origins or origin.lower() in self.origins:
@@ -91,11 +88,7 @@ class OriginCheckMiddleware:
         return bool(own_host) and _hostname(urlsplit(origin).netloc) == own_host
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] == "http"
-            and scope["method"] not in SAFE_METHODS
-            and scope["path"] not in self.exempt_paths
-        ):
+        if scope["type"] == "http" and scope["method"] not in SAFE_METHODS:
             headers = Headers(scope=scope)
             origin = headers.get("origin")
             if origin is not None and not self._allowed(origin, headers):

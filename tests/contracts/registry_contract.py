@@ -100,7 +100,7 @@ class RegistryContract:
         self, registry: RegistryStore
     ) -> None:
         row_id = record(registry, None, "new", via="create", by=None)
-        (row,) = registry.migrations_for_folder(uid("f1"))
+        (row,) = registry.migrations_for([uid("new")])
         assert (row.id, row.original_uid, row.original_title, row.migrated_by) == (
             row_id,
             None,
@@ -148,17 +148,6 @@ class RegistryContract:
     def test_no_originals_is_empty(self, registry: RegistryStore) -> None:
         record(registry, "a", "a1")
         assert registry.latest_migrations_for_originals([]) == {}
-
-    def test_a_folders_migrations_in_the_order_written(self, registry: RegistryStore) -> None:
-        record(registry, "a", "a1")
-        record(registry, "b", "b1", folder="f2")
-        record(registry, "c", "c1")
-        assert pairs(registry.migrations_for_folder(uid("f1"))) == [
-            (uid("a"), uid("a1")),
-            (uid("c"), uid("c1")),
-        ]
-        assert pairs(registry.migrations_for_folder(uid("f2"))) == [(uid("b"), uid("b1"))]
-        assert registry.migrations_for_folder(uid("f3")) == []
 
     def test_migrations_for_finds_a_row_by_its_original_or_its_copy(
         self, registry: RegistryStore
@@ -239,15 +228,6 @@ class RegistryContract:
         assert pairs(registry.originals_of_team(uid("t2"), [])) == [(uid("b"), uid("b1"))]
         assert registry.originals_of_team(uid("T1"), [uid("F1")]) == []  # compared exactly
 
-    def test_a_folder_is_seeded_once(self, registry: RegistryStore) -> None:
-        assert not registry.is_folder_seeded(uid("f1"))
-        registry.mark_folder_seeded(uid("f1"), 2)
-        assert registry.is_folder_seeded(uid("f1"))
-        assert not registry.is_folder_seeded(uid("f2"))
-        # Marking again is fine.
-        registry.mark_folder_seeded(uid("f1"), 3)
-        assert registry.is_folder_seeded(uid("f1"))
-
     def test_mark_original_deleted_changes_that_row_only(self, registry: RegistryStore) -> None:
         first = record(registry, "a", "a1")
         second = record(registry, "b", "b1")
@@ -262,7 +242,7 @@ class RegistryContract:
 
     def test_a_deleted_view_rule_leaves_an_audit_row(self, registry: RegistryStore) -> None:
         registry.record_view_delete(uid("gone"), "Gone title", uid("f1"), uid("bob"))
-        (row,) = registry.migrations_for_folder(uid("f1"))
+        (row,) = registry.migrations_for([uid("gone")])
         assert (
             row.original_uid,
             row.original_title,
@@ -293,32 +273,24 @@ class RegistryContract:
         assert (upper.created_uid, lower.created_uid) == (uid("c-upper"), uid("c-lower"))
         latest = registry.latest_migrations_for_originals([uid("Abc"), uid("abc")])
         assert sorted(latest) == [uid("Abc"), uid("abc")]
-        assert pairs(registry.migrations_for_folder(uid("Folder"))) == [
-            (uid("Abc"), uid("c-upper"))
-        ]
-        assert pairs(registry.migrations_for_folder(uid("folder"))) == [
-            (uid("abc"), uid("c-lower"))
-        ]
-        # A folder's seeding is not shared either.
-        registry.mark_folder_seeded(uid("Folder"), 0)
-        assert registry.is_folder_seeded(uid("Folder"))
-        assert not registry.is_folder_seeded(uid("folder"))
+        assert pairs(registry.migrations_for([uid("Abc")])) == [(uid("Abc"), uid("c-upper"))]
+        assert pairs(registry.migrations_for([uid("abc")])) == [(uid("abc"), uid("c-lower"))]
 
     def test_a_transaction_commits_when_it_ends(self, registry: RegistryStore) -> None:
         with registry.transaction() as tx:
-            tx.insert_migration(
+            row_id = tx.insert_migration(
                 original_uid=uid("a"),
                 original_title=None,
                 created_uid=uid("a1"),
                 created_title="a1 title",
                 folder_uid=uid("f1"),
                 deleted_original=False,
-                created_via="seed",
+                created_via="clone-and-delete",
                 migrated_by=None,
             )
-            tx.mark_folder_seeded(uid("f1"), 1)
-        assert pairs(registry.migrations_for_folder(uid("f1"))) == [(uid("a"), uid("a1"))]
-        assert registry.is_folder_seeded(uid("f1"))
+            tx.mark_original_deleted(row_id)
+        (row,) = registry.migrations_for([uid("a")])
+        assert (row.created_uid, row.deleted_original) == (uid("a1"), True)
 
     def test_a_write_outside_a_transaction_that_fails_is_none(
         self, registry: RegistryStore
@@ -337,7 +309,7 @@ class RegistryContract:
             )
             is None
         )
-        assert registry.migrations_for_folder(uid("f1")) == []
+        assert registry.migrations_for([uid("a")]) == []
 
     def test_a_failed_insert_raises_and_leaves_nothing(self, registry: RegistryStore) -> None:
         # What an action relies on (GR-5): through a transaction a failed insert is an error, not
@@ -364,21 +336,22 @@ class RegistryContract:
                 created_via="clone",
                 migrated_by=None,
             )
-        assert pairs(registry.migrations_for_folder(uid("f1"))) == [(uid("a"), uid("a1"))]
+        assert pairs(registry.migrations_for([uid("a"), uid("b"), uid("c")])) == [
+            (uid("a"), uid("a1"))
+        ]
 
     def test_a_transaction_that_fails_leaves_nothing(self, registry: RegistryStore) -> None:
         with pytest.raises(RegistryUnavailableError), registry.transaction() as tx:
-            tx.insert_migration(
+            row_id = tx.insert_migration(
                 original_uid=uid("a"),
                 original_title=None,
                 created_uid=uid("a1"),
                 created_title="a1 title",
                 folder_uid=uid("f1"),
                 deleted_original=False,
-                created_via="seed",
+                created_via="clone-and-delete",
                 migrated_by=None,
             )
-            tx.mark_folder_seeded(uid("f1"), 1)
+            tx.mark_original_deleted(row_id)
             raise RegistryUnavailableError
-        assert registry.migrations_for_folder(uid("f1")) == []
-        assert not registry.is_folder_seeded(uid("f1"))
+        assert registry.migrations_for([uid("a")]) == []

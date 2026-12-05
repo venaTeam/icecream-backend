@@ -36,7 +36,7 @@ class TestCors:
     def test_preflight(self) -> None:
         with client_for(UI) as client:
             response = client.options(
-                "/api/rules/load",
+                "/api/auth/login",
                 headers={"Origin": UI, "Access-Control-Request-Headers": "content-type"},
             )
         assert response.status_code == 204
