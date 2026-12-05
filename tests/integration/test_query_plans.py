@@ -26,6 +26,7 @@ import pytest
 from alerts_bi_shared.config.sql import load_sql_config
 from alerts_bi_shared.db.connection import Database, WebDatabasePool, connect
 
+from icecream.audit import DELETED_UIDS_SQL
 from icecream.weekly import (
     ALERTS_SQL,
     APPLICATIONS_SQL,
@@ -38,6 +39,7 @@ from icecream.weekly import (
     LOUDEST_SQL,
     PHASE_SQL,
     RULE_GROUPS_SQL,
+    RULE_LABELS_SQL,
     TO_FIX_COUNT_SQL,
     WEEK_ALERTS_SQL,
 )
@@ -160,20 +162,22 @@ def plan_of(db: Database, sql: str, params: dict[str, Any]) -> str:
     return str(next(iter(rows[0].values())))
 
 
-def unbounded_reads(plan: str, table: str = TABLE) -> list[str]:
+def unbounded_reads(plan: str, table: str = TABLE, column: str = "run_id") -> list[str]:
     """Each read of `run_icecream_alerts` in the plan with no seek predicate on `run_id`, as
     `<operator> of <index>`: a scan, or a seek on some other column. The XML is SQL Server's own
-    plan of a statement of this repository. `table` is for the control of a table of the test's."""
+    plan of a statement of this repository. `table` and `column` are for another table's read. A
+    key lookup is left out: it reads the rows another read of the plan found, by their key."""
     found = []
     for op in ET.fromstring(plan).iter(f"{SHOWPLAN}RelOp"):
         for access in (*op.findall(f"{SHOWPLAN}IndexScan"), *op.findall(f"{SHOWPLAN}TableScan")):
             target = access.find(f"{SHOWPLAN}Object")
             if target is None or target.get("Table") != table:
                 continue
+            if access.get("Lookup") in ("1", "true"):
+                continue
             seeks = access.find(f"{SHOWPLAN}SeekPredicates")
             on_run = seeks is not None and any(
-                column.get("Column") == "run_id"
-                for column in seeks.iter(f"{SHOWPLAN}ColumnReference")
+                ref.get("Column") == column for ref in seeks.iter(f"{SHOWPLAN}ColumnReference")
             )
             if not on_run:
                 found.append(f"{op.get('PhysicalOp')} of {target.get('Index') or 'the heap'}")
@@ -202,7 +206,6 @@ def _alerts(world: World) -> dict[str, Any]:
     return {
         "run_id": world.run_id,
         "facts": _facts(world),
-        "visible": json.dumps(world.rule_uids),
         "title_uids": "[]",
         "problem_bits": 0,
         "pattern": None,
@@ -237,11 +240,11 @@ def _phase(world: World) -> dict[str, Any]:
 
 
 def _loudest(world: World) -> dict[str, Any]:
-    return {"run_id": world.run_id, "app": None, "visible": json.dumps(world.rule_uids)}
+    return {"run_id": world.run_id, "app": None}
 
 
 def _week_alerts(world: World) -> dict[str, Any]:
-    return {"run_id": world.run_id, "visible": json.dumps(world.rule_uids), "app": None}
+    return {"run_id": world.run_id, "app": None}
 
 
 def _to_fix(world: World) -> dict[str, Any]:
@@ -254,11 +257,17 @@ SCREENS: dict[str, list[Case]] = {
     "overview": [
         (FIND_WEEK_SQL, _week),
         (RULE_GROUPS_SQL, _groups),
+        (RULE_LABELS_SQL, _run),
         (APPLICATIONS_SQL, _run),
         (PHASE_SQL, _phase),
         (LOUDEST_SQL, _loudest),
     ],
-    "plan": [(FIND_WEEK_SQL, _week), (RULE_GROUPS_SQL, _groups), (APPLICATIONS_SQL, _run)],
+    "plan": [
+        (FIND_WEEK_SQL, _week),
+        (RULE_GROUPS_SQL, _groups),
+        (RULE_LABELS_SQL, _run),
+        (APPLICATIONS_SQL, _run),
+    ],
     "alerts": [
         (FIND_WEEK_SQL, _week),
         (APPLICATIONS_SQL, _run),
@@ -277,6 +286,7 @@ SCREENS: dict[str, list[Case]] = {
 NAMES = {
     FIND_WEEK_SQL: "week",
     RULE_GROUPS_SQL: "groups",
+    RULE_LABELS_SQL: "labels",
     APPLICATIONS_SQL: "applications",
     PHASE_SQL: "phase",
     LOUDEST_SQL: "loudest",
@@ -349,3 +359,19 @@ def test_a_seek_on_another_column_is_found(world: World, db: Database) -> None:
 
     assert 'PhysicalOp="Index Seek"' in plan  # a seek, not a scan
     assert unbounded_reads(plan, "[#probe]") == ["Index Seek of [ix_application]"]
+
+
+def test_deleted_uids_seeks_the_rule_index(world: World, db: Database) -> None:
+    """`RuleChanges.deleted_uids` reads `rule_changes` by `ix_rule_changes_rule`, never whole."""
+    uids = json.dumps([f"{PLAN}rule-{k}" for k in range(RULES)])
+    plan = plan_of(db, DELETED_UIDS_SQL, {"uids": uids})
+
+    assert "[rule_changes]" in plan
+    assert unbounded_reads(plan, "[rule_changes]", "rule_uid") == []
+
+
+def test_rule_labels_seeks_run_id(world: World, db: Database) -> None:
+    """`WeeklyReader.rule_labels`: the newest alert of each rule of one week, read by `run_id`."""
+    plan = plan_of(db, RULE_LABELS_SQL, {"run_id": world.run_id})
+
+    assert TABLE in plan and unbounded_reads(plan) == []

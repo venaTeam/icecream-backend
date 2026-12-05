@@ -44,10 +44,11 @@ log = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_session)])
 
 
-async def _folder_titles(services: Services) -> Mapping[str, str]:
-    """Grafana's folder titles; with no list at all a folder shows its UID, not an error."""
+async def _folder_titles(services: Services, record: TeamRecord) -> Mapping[str, str]:
+    """The team's folder titles, from its snapshot; with none a folder shows its UID, not an
+    error."""
     try:
-        return (await services.rule_cache.snapshot()).folders
+        return (await services.rule_cache.snapshot(record)).folders
     except GrafanaUnavailable:
         return {}
 
@@ -81,7 +82,7 @@ async def _answer(
 ) -> Team:
     """The team, with a folder's title only for a caller who may View the folder (else its UID).
     A read passes the cached `FolderAccess.can_view_all`, a write the request's `_Views.may_view`."""
-    titles = await _folder_titles(services)
+    titles = await _folder_titles(services, record)
     listed = [uid for uid in record.folder_uids if uid in titles]
     try:
         may = await may_view_all(listed)
@@ -158,7 +159,6 @@ async def update_team(
 @router.get("/api/teams/{team_id}/rules", responses=errors(404))
 async def team_rules(
     team_id: str,
-    caller: CallerDep,
     services: ServicesDep,
     state: State | Literal["all"] | None = None,
     week: date | None = None,
@@ -168,10 +168,8 @@ async def team_rules(
     if record is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
     rules, snapshot, chosen, _ = await load_team_rules(services, record, week)
-    access = FolderAccess(services.admin, caller, services.view_cache)
-    viewable = await access.can_view_all(rules.folders)
-    log.info("[rules] team page: %d rule(s), %d folder(s)", len(rules.views()), len(viewable))
-    return rules_page(record, rules, chosen, snapshot, viewable, state)
+    log.info("[rules] team page: %d rule(s)", len(rules.views()))
+    return rules_page(record, rules, chosen, snapshot, state)
 
 
 def _policy_names(answer: Any) -> list[str]:

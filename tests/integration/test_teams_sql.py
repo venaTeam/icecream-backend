@@ -31,12 +31,12 @@ from icecream.teams import NAME_TAKEN, NO_FOLDER_ACCESS, VERSION_CHANGED, TeamSt
 from tests.conftest import (
     COMPLIANCE,
     GRAFANA,
-    RULES,
     FakeClock,
     grafana_rule,
     login,
     mock_login,
     mock_permissions,
+    mock_ruler,
 )
 from tests.fakes import MemorySessionStore
 from tests.test_permissions import grant
@@ -639,21 +639,21 @@ def test_concurrent_saves_of_one_version_one_wins(pool: WebDatabasePool, clock: 
 
 
 @pytest.fixture
+def ruler(mock: respx.MockRouter) -> respx.Route:
+    """Grafana's folders, by title (not `unlisted`), and their rules; the ruler's route."""
+    titles = {"ckt-api": "Checkout API", "ckt-db": "Checkout DB", "ckt-new": "Checkout New"}
+    route, _ = mock_ruler(mock, [grafana_rule("r1", "Rule one", folder="ckt-api")], titles)
+    return route
+
+
+@pytest.fixture
 def sign_in(
-    sql_settings: Settings, mock: respx.MockRouter, pool: WebDatabasePool
+    sql_settings: Settings, mock: respx.MockRouter, pool: WebDatabasePool, ruler: respx.Route
 ) -> Iterator[Callable[[str], TestClient]]:
     """The app on the database; calling it signs `alice` in with the org role given."""
     # The real time: the test client judges the session cookie's expiry by it.
     now = FakeClock()
     app = create_app(sql_settings, clock=now, sessions=MemorySessionStore(sql_settings, now))
-    mock.get(RULES).respond(json=[grafana_rule("r1", "Rule one")])
-    mock.get(f"{GRAFANA}/api/search").respond(
-        json=[
-            {"uid": "ckt-api", "title": "Checkout API", "type": "dash-folder"},
-            {"uid": "ckt-db", "title": "Checkout DB", "type": "dash-folder"},
-            {"uid": "ckt-new", "title": "Checkout New", "type": "dash-folder"},
-        ]
-    )
     with TestClient(app) as test_client:
 
         def sign(role: str) -> TestClient:
@@ -768,10 +768,8 @@ def test_routes_422_writes_nothing(client: TestClient, pool: WebDatabasePool) ->
     )
 
 
-def test_routes_folder_titles_when_grafana_is_down(
-    client: TestClient, mock: respx.MockRouter
-) -> None:
-    mock.get(RULES).respond(502)
+def test_routes_folder_titles_when_grafana_is_down(client: TestClient, ruler: respx.Route) -> None:
+    ruler.mock(side_effect=None, return_value=httpx.Response(502))
     client.post("/api/teams", json=body(folders=[f"{G}/folders/ckt-api"]))
 
     read = client.get("/api/teams/icecream-it-checkout-platform")

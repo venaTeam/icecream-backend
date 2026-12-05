@@ -35,6 +35,7 @@ from icecream.contract.models import EditIn, RuleRow, Saved
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.errors import RuleNotFoundError, failure
+from icecream.grafana.rule_cache import LiveRule
 from icecream.rules import RULE_DELETED, load_team_rules
 from icecream.standard import (
     OPERATOR_FIELD,
@@ -142,13 +143,13 @@ def _edit_v2(
 
 
 async def _row(
-    services: Services, caller: Caller, team: TeamRecord, uid: str, folder_uid: str
+    services: Services, caller: Caller, team: TeamRecord, rule: LiveRule, folder_uid: str
 ) -> RuleRow:
-    """The rule as the team's row, with its state today, from the cache as it is now."""
-    rules, _snapshot, groups, _week = await load_team_rules(services, team, None, extra=[uid])
+    """The rule, as Grafana answered it, as the team's row, with its state today."""
+    rules, _snapshot, groups, _week = await load_team_rules(services, team, None, opened=rule)
     access = FolderAccess(services.admin, caller, services.view_cache)
-    may_view = await access.can_view_all({folder_uid, *rules.folders_of(uid)})
-    return rules.row(uid, groups, may_view=may_view)
+    may_view = await access.can_view_all({folder_uid, *rules.folders_of(rule.uid)})
+    return rules.row(rule.uid, groups, may_view=may_view)
 
 
 async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) -> Saved:
@@ -170,7 +171,7 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
 
     # The rule as Grafana has it now (NF-2): its state before the change is read from that.
     fresh = services.rule_cache.put(original)
-    row = await _row(services, caller, team, uid, folder_uid)
+    row = await _row(services, caller, team, fresh, folder_uid)
     if not changed:
         return Saved(rule=row, state=row.state, previous=row.state, updated=fresh.updated)
     before = row.state
@@ -213,7 +214,7 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
 
     # 6. The state after. Grafana, the cache and the audit have the change: a failure here says so.
     try:
-        row = await _row(services, caller, team, uid, folder_uid)
+        row = await _row(services, caller, team, saved, folder_uid)
     except Exception as exc:
         log.error("[edit] the saved change of %s could not be reloaded: %s", uid, failure(exc))
         raise ApiError(503, "saved_not_shown", SAVED_NOT_SHOWN) from exc

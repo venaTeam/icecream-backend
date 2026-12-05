@@ -41,7 +41,8 @@ async def _reopened(
     """The original that loses Migrated when the live copy `uid` goes (LM-1), by its title only
     when the caller may View its folder (A21). None for a rule that is no live copy, a copy
     whose original is gone, and an original another live copy still keeps Migrated."""
-    live = snapshot.rules.keys()
+    # `uid` was just read fresh: it lives, in a team folder or not.
+    live = snapshot.rules.keys() | {uid}
     rows = await run_in_threadpool(services.registry.migrations_for, [uid])
     row = live_migrations(rows, live).copy_of.get(uid)
     if row is None or row.original_uid is None or row.deleted_original:
@@ -58,7 +59,7 @@ async def _reopened(
 
 
 async def delete_rule(services: Services, caller: Caller, uid: str, team: str) -> Deleted:
-    await get_team(services, team)  # an unknown team is a 404 before any check (A4)
+    record = await get_team(services, team)  # an unknown team is a 404 before any check (A4)
 
     async with migration_lock(services.pool, uid):
         # 1. The rule, fresh, and Edit on the folder it is in now (A6).
@@ -67,7 +68,7 @@ async def delete_rule(services: Services, caller: Caller, uid: str, team: str) -
         title = rule.get("title") or uid
 
         # 2. What the answer says, read before anything changes.
-        snapshot = await services.rule_cache.snapshot()
+        snapshot = await services.rule_cache.snapshot(record)
         folder_title = (
             snapshot.folders.get(folder_uid)
             or await fresh(services.admin.get_folder(folder_uid))

@@ -2,9 +2,7 @@
 
 Pure: `build_overview` takes what the routes read. The alerts are the chosen week's, the rules'
 states and counts are today's (RS-6), so a group of an old week lands in the lane its rule is in
-now. Nothing here hides an alert from the totals: the caller's View only decides the loudest alert
-(GR-2), which the route reads through `rules.visible_uids`: the alerts of the rules the caller
-may View, of Deleted rules and of no rule (WK-10).
+now. A list has no View filter: every alert counts, and the loudest is the week's own.
 """
 
 from __future__ import annotations
@@ -100,7 +98,7 @@ def build_overview(
     applications: Sequence[str] = (),
 ) -> Overview:
     """`groups` are the chosen week's (already filtered by application), `week` None the empty
-    form for a team with no week, `loudest` the loudest alert the caller may View."""
+    form for a team with no week, `loudest` the week's loudest alert."""
     now = state_counts(rules)
     board = [view for view in listed(rules) if not rules.is_copy(view.uid)]
 

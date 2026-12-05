@@ -83,7 +83,7 @@ def puts(grafana: Grafana) -> Puts:
 def serve(grafana: Grafana, rule: dict[str, Any]) -> dict[str, Any]:
     """Grafana's rule list and its read of the rule are `rule`."""
     grafana.original.respond(json=rule)
-    grafana.list.respond(json=[rule])
+    grafana.serve(rule)
     return rule
 
 

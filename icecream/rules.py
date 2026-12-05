@@ -1,17 +1,19 @@
 """A team's rules and the Rules screen (ICE-8; RU-1 to RU-4, RS-6, GR-2, LM-3).
 
-`TeamRules` joins what the screens need of one team: Grafana's rules (the rule cache's snapshot),
-the registry's live migrations and the team's latest published week. It decides which rules are
-the team's and their today's state, through `states.py`, so every screen reads the same state.
-`rules_page` and `rule_page` are the Rules screen's and the rule page's answers, pure: the routes
-gather their inputs (`load_team_rules`).
+`TeamRules` joins what the screens need of one team: the team's folders in Grafana (the team
+cache's snapshot), the registry's migrations, Icecream's own deletes (`rule_changes`) and the
+team's latest published week. It decides which rules are the team's and their today's state,
+through `states.py`, so every screen reads the same state. A rule that fired from outside the
+team's folders is named from its newest alert (`label_of`), with no read of Grafana. `rules_page`
+and `rule_page` are the Rules screen's and the rule page's answers, pure: the routes gather their
+inputs (`load_team_rules`).
 
-Visibility is an allow-list (GR-2): a rule's row, its title, a `copy_of` and any title the
-registry holds are shown only when `may_view` says True for the rule's folder. A folder that is
-unknown (None), missing from `may_view` or answered False shows its UID, never its title, its
-rules are left out of the rows, and a rule that is a copy of, or copied to, such a rule shows that
-rule by its UID (or not at all, for `copy_of`). An org Admin may View every folder, so for them a
-folder that is unknown (None) is viewable too.
+A list has no View filter (Yarin, 2026-12-05): every row shows its title (`NO_VIEW_CHECK`). An
+opened rule keeps it, as an allow-list (GR-2): its title, a `copy_of` and any title the registry
+holds are shown only when `may_view` says True for the rule's folder. A folder that is unknown
+(None), missing from `may_view` or answered False shows its UID, never its title, and a rule that
+is a copy of, or copied to, such a rule shows that rule by its UID (or not at all, for `copy_of`).
+An org Admin may View every folder, so for them a folder that is unknown (None) is viewable too.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import TYPE_CHECKING, Literal
 
@@ -58,7 +60,7 @@ from icecream.states import (
 )
 from icecream.teams import TeamRecord
 from icecream.urls import folder_url, rule_view_url
-from icecream.weekly import AlertRecord, RuleGroup, Week
+from icecream.weekly import AlertRecord, RuleGroup, RuleLabel, Week, label_of
 
 if TYPE_CHECKING:
     from icecream.deps import Services
@@ -66,12 +68,14 @@ if TYPE_CHECKING:
 RULE_NOT_FOUND = "Rule not found."
 RULE_DELETED = "This rule was deleted."
 FOLDER_ACCESS = "Some details require Grafana folder access."
+# What a list passes for the caller's View: every folder (a list has no View filter).
+NO_VIEW_CHECK = FolderViews({}, admin=True)
 
 
 @dataclass(frozen=True)
 class RuleView:
-    """One of the team's rules. `rule` is None for a rule Grafana no longer has (or, with a stale
-    snapshot, doesn't list); `folder_uid` is then the registry's, when the record says where the
+    """One of the team's rules. `rule` is None for a rule the team's folders don't hold (it lives
+    elsewhere, or is gone); `folder_uid` is then the registry's, when the record says where the
     original was (`_original_folder`), else None."""
 
     rule: LiveRule | None
@@ -101,6 +105,26 @@ def _original_folder(record: MigrationRow) -> str | None:
     return record.folder_uid if record.created_via in _ORIGINAL_FOLDER_VIA else None
 
 
+def gone_uids(
+    team: TeamRecord, snapshot: Snapshot, rows: Collection[MigrationRow], deleted: Collection[str]
+) -> set[str]:
+    """The rules that are Deleted when the snapshot doesn't hold them: those Icecream deleted
+    (`deleted`, from `rule_changes`, and the originals of a clone-and-delete), and, unless the
+    snapshot is stale, those the registry places in one of the team's folders. Any other rule the
+    snapshot doesn't hold may live in another folder: it is not Deleted."""
+    gone = set(deleted) | {r.original_uid for r in rows if r.deleted_original and r.original_uid}
+    if not snapshot.stale:
+        folders = set(team.folder_uids)
+        for row in rows:
+            # The record's folder is its original's for some ways, else its copy's.
+            placed = (
+                row.original_uid if row.created_via in _ORIGINAL_FOLDER_VIA else row.created_uid
+            )
+            if placed and row.folder_uid in folders:
+                gone.add(placed)
+    return gone - snapshot.rules.keys()
+
+
 def team_uids(
     team: TeamRecord,
     snapshot: Snapshot,
@@ -108,19 +132,18 @@ def team_uids(
     made_here: Collection[str],
     extra: Collection[str] = (),
 ) -> list[str]:
-    """The uids of the team's rules (RU-1, RU-2): the live rules in its folders, those that fired
-    in its latest week or are in `extra`, those recorded with its id (also before they fire), and
-    the rules that fired or are in `extra` and are gone. An alert without a rule uid has no rule
-    (WK-11). `load_team_rules` puts the chosen week's fired uids and the originals of the team's
-    live migrations in `extra`; the states still come from the latest week only."""
-    folders, made = set(team.folder_uids), frozenset(made_here)
-    fired = {g.rule_uid for g in latest if g.rule_uid is not None} | set(extra)
+    """The uids of the team's rules (RU-1, RU-2): the rules in its folders (quiet ones too), those
+    that fired in its latest week or are in `extra`, and those recorded with its id (also before
+    they fire); last, sorted, those of them that the snapshot doesn't hold.
+    An alert without a rule uid has no rule (WK-11). `load_team_rules` puts the chosen week's fired
+    uids, the opened rules and the originals of the team's live migrations in `extra`; the states
+    still come from the latest week only."""
+    folders = set(team.folder_uids)
+    named = {g.rule_uid for g in latest if g.rule_uid is not None} | set(extra) | set(made_here)
     uids = [
-        uid
-        for uid, rule in snapshot.rules.items()
-        if rule.folder_uid in folders or uid in fired or uid in made
+        uid for uid, rule in snapshot.rules.items() if rule.folder_uid in folders or uid in named
     ]
-    return [*uids, *sorted(uid for uid in fired if uid not in snapshot.rules)]
+    return [*uids, *sorted(uid for uid in named if uid not in snapshot.rules)]
 
 
 def _alerts(facts: RuleFacts, groups: Sequence[RuleGroup]) -> list[AlertFacts]:
@@ -149,12 +172,14 @@ class TeamRules:
         snapshot: Snapshot,
         live: LiveMigrations,
         grafana_url: str,
+        labels: Mapping[str, RuleLabel],
     ) -> None:
         self._views = views
         self._team = team
         self._snapshot = snapshot
         self._live = live
         self._grafana_url = grafana_url
+        self._labels = labels
 
     @classmethod
     def build(
@@ -167,10 +192,13 @@ class TeamRules:
         *,
         grafana_url: str,
         uids: Sequence[str] | None = None,
+        gone: Collection[str] = (),
+        labels: Mapping[str, RuleLabel] | None = None,
     ) -> TeamRules:
         """`latest` is the latest published week's groups: they decide the state (none: no alerts).
         `grafana_url` makes the rules' and folders' links. `uids` is `team_uids(...)` when the
-        caller has it already."""
+        caller has it already. `gone` is `gone_uids(...)`, `labels` the chosen week's
+        `rule_labels`."""
         fired: defaultdict[str, list[RuleGroup]] = defaultdict(list)
         for group in latest:
             if group.rule_uid is not None:
@@ -180,10 +208,10 @@ class TeamRules:
         for uid in team_uids(team, snapshot, latest, made_here) if uids is None else uids:
             rule, registry, groups = snapshot.rules.get(uid), live.migrated.get(uid), fired[uid]
             facts = RuleFacts(
-                schema=rule.schema if rule else _schema_of(groups),
+                # What Icecream made is v2 (a copy or a new rule), wherever it is.
+                schema=rule.schema if rule else "v2" if uid in made_here else _schema_of(groups),
                 migrated=registry is not None,
-                # With the list stale, a missing rule may just be newer than it (LM-3).
-                deleted=rule is None and not snapshot.stale,
+                deleted=rule is None and uid in gone,
                 cant_fire=bool(rule and rule.cant_fire),
             )
             folder_uid = (
@@ -197,7 +225,7 @@ class TeamRules:
                 folder_uid in folders,
                 folder_uid,
             )
-        return cls(views, team, snapshot, live, grafana_url)
+        return cls(views, team, snapshot, live, grafana_url, labels or {})
 
     def facts(self, uid: str) -> RuleFacts | None:
         view = self._views.get(uid)
@@ -225,15 +253,23 @@ class TeamRules:
         return FolderRef(uid=uid, title=title, url=folder_url(self._grafana_url, uid))
 
     def _title(self, uid: str, registry_title: str | None) -> str:
-        """The live rule's title, else the registry's, else the uid: never blank."""
-        rule = self._snapshot.rules.get(uid)
-        return (rule.title if rule else None) or registry_title or uid
+        """The live rule's title, else the registry's (Grafana's title when it was migrated),
+        else its newest alert's (`label_of`), else the uid: never blank."""
+        rule, label = self._snapshot.rules.get(uid), self._labels.get(uid)
+        return (
+            (rule.title if rule else None)
+            or registry_title
+            or (label_of(label) if label else None)
+            or uid
+        )
 
     def title(self, uid: str) -> str:
-        """The rule's shown title: the live one, else the registry's for a migrated original gone
-        from Grafana, else the uid. Only for a rule the caller may View."""
-        record = self._live.migrated.get(uid)
-        return self._title(uid, record.original_title if record else None)
+        """The rule's shown title: the live one, else the registry's (a migrated original's, or
+        a copy's or made rule's), else its newest alert's, else the uid."""
+        if record := self._live.migrated.get(uid):
+            return self._title(uid, record.original_title)
+        made = self._live.copy_of.get(uid) or self._live.made.get(uid)
+        return self._title(uid, made.created_title if made else None)
 
     def _original(self, uid: str) -> tuple[str, str, str | None] | None:
         """For a copy: its original's uid, title and folder."""
@@ -304,6 +340,7 @@ class TeamRules:
         if original and viewable(may_view, original[2]):
             copy_of = RuleRef(uid=original[0], title=original[1])
 
+        label = self._labels.get(uid)
         return RuleRow(
             uid=uid,
             title=self.title(uid) if viewable(may_view, view.folder_uid) else uid,
@@ -318,6 +355,8 @@ class TeamRules:
             new=uid in self._live.created_new,
             elsewhere=elsewhere(view.state, lanes),
             checked=all(g.checked for g in mine),
+            application=label.application if label else None,
+            component=label.component if label else None,
         )
 
 
@@ -342,42 +381,17 @@ def state_counts(rules: TeamRules) -> dict[State, int]:
     return dict(Counter(view.state for view in listed(rules)))
 
 
-def viewable_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> list[str]:
-    """The team's rules the caller may View: an allow-list (GR-2), the one a screen leaves the
-    other rules' alerts out by."""
-    return [view.uid for view in rules.views() if viewable(may_view, view.folder_uid)]
-
-
-def named_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> set[str]:
-    """The rules a row, a letter, a filter choice or a title search may name: viewable, not Deleted."""
-    return {uid for uid in viewable_uids(rules, may_view) if shown_rule(rules.facts(uid))}
-
-
-def visible_uids(rules: TeamRules, may_view: Mapping[str, bool]) -> list[str]:
-    """The rules whose alerts the caller sees (GR-2), an allow-list with the alerts with no rule
-    added in SQL: the rules named, and the Deleted ones, whose alerts are open to the team like an
-    alert's with no rule (WK-10). Every screen that shows an alert leaves the others out by this."""
-    return sorted(
-        named_uids(rules, may_view) | {v.uid for v in rules.views() if not shown_rule(v.facts)}
-    )
-
-
 def rules_page(
     team: TeamRecord,
     rules: TeamRules,
     groups: Sequence[RuleGroup],
     snapshot: Snapshot,
-    may_view: Mapping[str, bool],
     state: State | Literal["all"] | None = None,
 ) -> RulesPage:
-    """The Rules screen: **Not in your folders** first, when it has rules (RU-1), then a section
-    for each of the team's folders in its order, even one with no rules (RU-7). `groups` are the
-    chosen week's; `may_view` has an answer for each of `rules.folders`.
-
-    The counts, the tab number and the section numbers cover every listed rule, the ones behind a
-    folder the caller can't View too (GR-2); only the rows leave out that folder and the `state`
-    filter. Copies are listed but not counted in the tab number or the section numbers. A rule
-    whose folder is unknown (None) or has no answer is as good as hidden."""
+    """The Rules screen: **Not in your folders** first, when it has rules (RU-1), by application
+    then title, then a section for each of the team's folders in its order, even one with no rules
+    (RU-7), by state then title. `groups` are the chosen week's. No View filter: only `state`
+    leaves rows out. Copies are listed but not counted in the tab number or the section numbers."""
     shown = listed(rules)
 
     by_rule: defaultdict[str, list[RuleGroup]] = defaultdict(list)  # one pass, not one a row
@@ -388,13 +402,16 @@ def rules_page(
     def section(folder: FolderRef | None, members: list[RuleView]) -> FolderSection:
         board = [view for view in members if not rules.is_copy(view.uid)]
         rows = [
-            rules.row(view.uid, by_rule[view.uid], may_view=may_view)
+            rules.row(view.uid, by_rule[view.uid], may_view=NO_VIEW_CHECK)
             for view in members
-            if viewable(may_view, view.folder_uid) and state in (None, "all", view.state)
+            if state in (None, "all", view.state)
         ]
-        rows.sort(
-            key=lambda row: (STATE_ORDER.index(row.state), row.title.casefold(), row.title, row.uid)
-        )
+        if folder is None:
+            rows.sort(key=lambda r: (r.application or "", r.title.casefold(), r.title, r.uid))
+        else:
+            rows.sort(
+                key=lambda r: (STATE_ORDER.index(r.state), r.title.casefold(), r.title, r.uid)
+            )
         return FolderSection(
             folder=folder,
             v1_left=sum(v.facts.schema == "v1" and not v.facts.migrated for v in board),
@@ -407,7 +424,7 @@ def rules_page(
     sections = [section(None, outside)] if outside else []
     sections += [
         section(
-            rules.folder_ref(folder.uid, may_view),
+            rules.folder_ref(folder.uid, NO_VIEW_CHECK),
             [view for view in shown if view.folder_uid == folder.uid],
         )
         for folder in team.folders
@@ -427,25 +444,38 @@ async def load_team_rules(
     week: date | None,
     app: str | None = None,
     *,
-    extra: Collection[str] = (),
+    opened: LiveRule | None = None,
+    opened_folder: Sequence[LiveRule] = (),
 ) -> tuple[TeamRules, Snapshot, list[RuleGroup], Week | None]:
     """What the Rules screen, the rule page and the Overview all start from: the team's rules with
-    today's states, Grafana's snapshot, and the groups of the chosen week with that week (None
+    today's states, the team's snapshot, and the groups of the chosen week with that week (None
     when the team has none), so a page reads the week it was built from and no other.
 
     `app` filters the chosen week's groups only: the states stay those of the unfiltered latest
-    week (RS-6), and so do the team's rules. A rule of the chosen week is the team's though it fired in no later week or sits
-    in no folder of the team, and so is the original of one of its live migrations, even deleted
-    with it (WK-10, RS-3). `extra` names more rules, with the team's state today, that a screen
-    shows though they are not the team's: a rule or a folder that isn't (A12)."""
-    # Grafana, the weeks' groups and the registry's own rules at once.
+    week (RS-6), and so do the team's rules. A rule of the chosen week is the team's though it
+    fired in no later week or sits in no folder of the team, and so is the original of one of its
+    live migrations, even deleted with it (WK-10, RS-3). `opened` is a rule a page opened, and
+    `opened_folder` the rules of another folder the folder page opened: the team's with the team's
+    state today, though they may not be the team's (A12). The returned snapshot holds them too."""
+    # Grafana (the team's folders), the weeks' groups and the registry's own rules at once.
     snapshot, (latest, chosen, chosen_week), made_here, migrations = await asyncio.gather(
-        services.rule_cache.snapshot(),
+        services.rule_cache.snapshot(team),
         run_in_threadpool(services.weekly.latest_and_chosen_groups, team.team_id, week, app),
         run_in_threadpool(services.registry.created_by_team, team.team_id),
         run_in_threadpool(services.registry.originals_of_team, team.team_id, team.folder_uids),
     )
+    shown = [*opened_folder, *([opened] if opened else [])]
+    if shown:
+        snapshot = replace(snapshot, rules={**snapshot.rules, **{r.uid: r for r in shown}})
     made = frozenset(made_here)
+    # shortcut: the chosen week's labels only, so on an older week a rule that fired only in the
+    # latest one is named by its uid; read the latest's too if teams open old weeks' Rules screen.
+    # Read beside the registry's reads below: on a 50,000-alert week it is the longest statement.
+    labels_read = asyncio.ensure_future(
+        run_in_threadpool(services.weekly.rule_labels, chosen_week.run_id)
+        if chosen_week is not None
+        else asyncio.sleep(0, {})
+    )
     # The numbers of rules are live (OV-5), so the filter does not decide which rules there are:
     # with one, `chosen` holds one application's rules only, and the week's own are read again.
     fired = (
@@ -453,22 +483,41 @@ async def load_team_rules(
         if app is not None and chosen_week is not None
         else [g.rule_uid for g in chosen if g.rule_uid is not None]
     )
-    named = {*fired, *extra} | {
+    named = {*fired, *(rule.uid for rule in shown)}
+    # The originals of the team's migrations whose copy may live: Icecream's deletes are read below.
+    maybe_gone = gone_uids(team, snapshot, migrations, ())
+    originals = {
         row.original_uid
         for row in migrations
-        if row.original_uid is not None and row.created_uid in snapshot.rules
+        if row.original_uid is not None and row.created_uid not in maybe_gone
     }
-    # Once, for the registry read and the build.
-    uids = team_uids(team, snapshot, latest, made, named)
+    uids = team_uids(team, snapshot, latest, made, named | originals)
     rows = await run_in_threadpool(services.registry.migrations_for, uids)
+    unheld = {
+        uid
+        for uid in (*uids, *(row.created_uid for row in rows))
+        if uid is not None and uid not in snapshot.rules
+    }
+    deleted = (
+        await run_in_threadpool(services.rule_changes.deleted_uids, unheld) if unheld else set()
+    )
+    gone = gone_uids(team, snapshot, rows, deleted)
+    # A copy the snapshot holds is live; one it doesn't may live in another folder, unless gone.
+    live = live_migrations(rows, {row.created_uid for row in rows if row.created_uid} - gone)
+    # An original that is the team's only through a copy that turned out gone is not.
+    others = originals - named - {g.rule_uid for g in latest} - snapshot.rules.keys()
+    uids = [uid for uid in uids if uid not in others or uid in live.migrated]
+    labels: Mapping[str, RuleLabel] = await labels_read
     rules = TeamRules.build(
         team,
         snapshot,
-        live_migrations(rows, snapshot.rules.keys()),
+        live,
         latest,
         made,
         grafana_url=services.settings.grafana_url,
         uids=uids,
+        gone=gone,
+        labels=labels,
     )
     return rules, snapshot, chosen, chosen_week
 

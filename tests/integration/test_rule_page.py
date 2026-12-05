@@ -23,6 +23,7 @@ from tests.integration.test_rules_route import (
     API,
     DB,
     PREFIX,
+    RUN,
     SHARED,
     WEEK_1,
     WEEK_2,
@@ -31,6 +32,7 @@ from tests.integration.test_rules_route import (
     client,  # noqa: F401 (a fixture: an org Admin)
     clock,  # noqa: F401 (a fixture)
     grafana,  # noqa: F401 (a fixture)
+    icecream_deleted,
     make_team,
     pool,  # noqa: F401 (a fixture)
     publish,
@@ -364,15 +366,27 @@ def test_values_verbatim(client: TestClient, pool: WebDatabasePool, grafana: Gra
 
 
 def test_deleted_rule_page(client: TestClient, pool: WebDatabasePool, grafana: Grafana) -> None:  # noqa: F811
-    team_id = make_team(pool, "Icecream IT Deleted", API)
-    grafana.serve([v1("lat", "Checkout latency", API)])  # `lost` fired and is gone
-    publish(pool, team_id, "dl-w", WEEK_2, [*alert("lost", Bit.HEARTBEAT), *alert("lat", 0)])
+    """Icecream deleted `lost`: 404. `ghost` fired and no team folder holds it: it may live in a
+    folder the team didn't add, so it is not Deleted; its page is its alerts'."""
+    team_id, lost = make_team(pool, "Icecream IT Deleted", API), f"lost-{RUN}"
+    grafana.serve([v1("lat", "Checkout latency", API)])
+    publish(
+        pool,
+        team_id,
+        "dl-w",
+        WEEK_2,
+        [*alert(lost, Bit.HEARTBEAT), *alert("ghost", 0, message="Broker down"), *alert("lat", 0)],
+    )
+    icecream_deleted(pool, f"{PREFIX}{lost}")
 
-    response = get(client, team_id, "lost")
+    response = get(client, team_id, lost)
 
     assert response.status_code == 404
     assert response.json() == {"error": "rule_deleted", "message": "This rule was deleted."}
     assert get(client, team_id, "lat").status_code == 200
+    ghost = get(client, team_id, "ghost")
+    assert ghost.status_code == 200
+    assert (ghost.json()["rule"]["title"], ghost.json()["rule"]["folder"]) == ("Broker down", None)
 
 
 def test_a_deleted_rule_with_a_live_copy_still_has_a_page(
@@ -480,7 +494,7 @@ def test_a_copy_names_an_original_only_where_its_folder_is_viewable(
         ]
     )
     migrate(pool, team_id, "secret", "secret-v2", original_title="Secret payroll alert")
-    migrate(pool, team_id, "plain", "plain-v2", copy_title="Secret copy title")
+    migrate(pool, team_id, "plain", "plain-v2", copy_title="Secret copy title", folder=SHARED)
     publish(pool, team_id, "hp-w", WEEK_2, [*alert("secret", 0), *alert("plain", 0)])
     mock_permissions(mock, VIEWABLE, API)
     mock_permissions(mock, [], SHARED)
@@ -554,14 +568,14 @@ def test_grafana_down_uses_last_list(
 ) -> None:
     team_id = make_team(pool, "Icecream IT Down", API)
     grafana.serve([labelled(v1("lat", "Checkout latency", API), FULL, {"message": MESSAGE})])
-    # `ghost` fired and is not in the list: deleted while the list is fresh, not once it is stale.
+    # `ghost` fired and no team folder holds it: not Deleted, fresh or stale.
     publish(pool, team_id, "dn-w", WEEK_2, [*alert("lat", 0), *alert("ghost", Bit.HEARTBEAT)])
     first = get(client, team_id, "lat").json()
     assert first["stale"] is False
-    assert get(client, team_id, "ghost").json()["error"] == "rule_deleted"
+    assert get(client, team_id, "ghost").status_code == 200
 
-    grafana.rules.respond(500)  # Grafana stops answering; the list is 31 s old
-    clock.advance(31)
+    grafana.down()  # Grafana stops answering; the team's read is 61 s old
+    clock.advance(61)
     second = get(client, team_id, "lat")
     ghost = get(client, team_id, "ghost")
 
@@ -569,25 +583,24 @@ def test_grafana_down_uses_last_list(
     page = second.json()
     assert page["stale"] is True and page["as_of"] == first["as_of"]
     assert page["labels"] == first["labels"] and page["rule"]["title"] == "Checkout latency"
-    # With the list stale, a rule missing from it is not called deleted (LM-3): it has no live
-    # rule, so no title but its uid, and no labels.
+    # It has no live rule and no message: no title but its uid, and no labels.
     assert ghost.status_code == 200
     assert ghost.json()["stale"] is True
     assert (ghost.json()["rule"]["title"], ghost.json()["labels"]) == (f"{PREFIX}ghost", [])
     assert ghost.json()["rule"]["state"] == "delete_first"
 
 
-def test_grafana_down_with_no_list_yet_is_502(
+def test_grafana_down_with_no_read_yet_is_503(
     client: TestClient,  # noqa: F811
     pool: WebDatabasePool,  # noqa: F811
     grafana: Grafana,  # noqa: F811
 ) -> None:
     team_id = make_team(pool, "Icecream IT No List", API)
-    grafana.rules.respond(500)
+    grafana.down()
 
     response = get(client, team_id, "lat")
 
-    assert (response.status_code, response.json()["error"]) == (502, "grafana_unavailable")
+    assert (response.status_code, response.json()["error"]) == (503, "grafana_unavailable")
 
 
 # Logs.

@@ -108,7 +108,7 @@ def test_creates_the_rule(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
     audits = audit_count(pool)
-    assert resolve(client, base.ORIGINAL).status_code == 200  # the rule list is cached
+    assert resolve(client, base.ORIGINAL).status_code == 200
 
     response = create(client, team_id, title=f"  {TITLE} ")  # the title is trimmed
 
@@ -143,10 +143,10 @@ def test_creates_the_rule(
         }
     ]
     assert audit_count(pool) == audits
-    # The rule shows at once (NF-2): resolving it reads the cached list, not Grafana.
+    # Resolving it reads the one rule.
     reads = grafana.copy().call_count
     assert resolve(client, NEW).json()["schema"] == "v2"
-    assert grafana.copy().call_count == reads
+    assert grafana.copy().call_count == reads + 1
 
 
 def test_another_folder(
@@ -167,24 +167,18 @@ def test_another_folder(
 def test_new_rule_listed_outside_team_folders(
     client: TestClient, grafana: Grafana, team_id: str
 ) -> None:
-    """RU-2, LM-2: a rule the team made in a folder it never added is its own, and new."""
-    assert resolve(client, base.ORIGINAL).status_code == 200  # the rule list is cached
+    """RU-2, LM-2: a rule the team made in a folder it never added is its own, and new. That
+    folder is not read (only the team's are), so the row is the registry's: its title, no folder,
+    V2; its query is checked when the rule is opened."""
+    assert resolve(client, base.ORIGINAL).status_code == 200
     assert create(client, team_id, folder_url=IN_DST).status_code == 200
 
     page = client.get(f"/api/teams/{team_id}/rules").json()
 
     outside = next(s for s in page["sections"] if s["folder"] is None)
     [row] = [r for r in outside["rules"] if r["uid"] == NEW]
-    # Its placeholder query (`vector(0) == 1`) can never fire until someone writes one (Yarin
-    # accepted it, 2026-12-03): V2, should be deleted, with Can't fire.
-    assert (row["new"], row["state"], row["schema"], row["title"]) == (
-        True,
-        "v2_delete",
-        "v2",
-        TITLE,
-    )
-    assert row["problems"] == ["cant_fire"]
-    assert row["folder"]["uid"] == DST
+    assert (row["new"], row["state"], row["schema"], row["title"]) == (True, "v2", "v2", TITLE)
+    assert (row["problems"], row["folder"]) == ([], None)
     # The team's own folder lists no such rule.
     inside = next(s for s in page["sections"] if s["folder"] and s["folder"]["uid"] == SRC)
     assert NEW not in [r["uid"] for r in inside["rules"]]
@@ -297,7 +291,7 @@ def test_title_taken_in_the_folder(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
     taken = {**base.original_rule(), "uid": f"{PREFIX}other", "title": TITLE}
-    grafana.list.respond(json=[base.original_rule(), taken])
+    grafana.serve(base.original_rule(), taken)
 
     response = create(client, team_id)
 
@@ -382,7 +376,7 @@ def test_record_fails_rule_deleted(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
     deleted = grafana.delete()
-    assert resolve(client, base.ORIGINAL).status_code == 200  # the rule list is cached
+    assert resolve(client, base.ORIGINAL).status_code == 200
 
     with registry_down(client):
         response = create(client, team_id)

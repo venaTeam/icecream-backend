@@ -10,17 +10,20 @@ Run with `pytest -m integration -rs tests/integration/test_rules_route.py`.
 from __future__ import annotations
 
 import hashlib
+import secrets
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 import respx
 from alerts_bi_shared.config.sql import load_sql_config
 from alerts_bi_shared.db.connection import WebDatabasePool
 from fastapi.testclient import TestClient
 
+from icecream.audit import RuleChanges
 from icecream.config import Settings
 from icecream.contract.models import TeamIn
 from icecream.main import create_app
@@ -30,22 +33,20 @@ from icecream.states import Bit
 from icecream.teams import TeamStore
 from tests.conftest import (
     GRAFANA,
-    RULES,
     FakeClock,
     grafana_rule,
     login,
     mock_login,
-    mock_permissions,
+    mock_ruler,
 )
 from tests.fakes import MemorySessionStore
 from tests.integration.test_registry_sql import delete_test_rows as delete_registry_rows
 from tests.integration.test_teams_sql import delete_test_rows as delete_team_rows
-from tests.test_permissions import grant
 
 pytestmark = pytest.mark.integration
 
 PREFIX = "icecream-it-"
-SEARCH = f"{GRAFANA}/api/search"
+RUN = secrets.token_hex(4)  # in the uid of a rule Icecream deletes, as `rule_changes` keeps it
 FOLDER_TITLES = {
     f"{PREFIX}api": "Checkout API",
     f"{PREFIX}db": "Checkout DB",
@@ -93,24 +94,24 @@ def clock() -> FakeClock:
 
 @dataclass
 class Grafana:
-    rules: respx.Route
-    folders: respx.Route
+    """Grafana as the team reads see it: each folder's rules (the ruler) and its title."""
+
+    rules: respx.Route  # the ruler GET of any folder
+    folders: respx.Route  # `get_folder` of any folder
+    served: list[dict[str, Any]]
 
     def serve(self, rules: list[dict[str, Any]]) -> None:
-        self.rules.respond(json=rules)
+        self.served[:] = rules
+
+    def down(self) -> None:
+        """Every folder's rules answer 500 from now on."""
+        self.rules.mock(side_effect=None, return_value=httpx.Response(500))
 
 
 @pytest.fixture
 def grafana(mock: respx.MockRouter) -> Grafana:
-    found = Grafana(mock.get(RULES), mock.get(SEARCH))
-    found.serve([])
-    found.folders.respond(
-        json=[
-            {"uid": uid, "title": title, "type": "dash-folder"}
-            for uid, title in FOLDER_TITLES.items()
-        ]
-    )
-    return found
+    served: list[dict[str, Any]] = []
+    return Grafana(*mock_ruler(mock, served, FOLDER_TITLES), served)
 
 
 @pytest.fixture
@@ -236,8 +237,9 @@ def publish(
                                                     first_seen, last_seen)
                    VALUES (:run_id, :alert_id, :alert_schema, :application, :key, :component,
                            :message, :rule_uid, :problem_mask, :checked, :cycles, :events, :now,
-                           :now)""",
+                           :last_seen)""",
                 {
+                    "last_seen": now,
                     **row,
                     "run_id": run_id,
                     "alert_id": hashlib.sha256(f"{run_id}/{i}".encode()).digest(),
@@ -245,6 +247,21 @@ def publish(
                     "now": now,
                 },
             )
+
+
+def icecream_deleted(pool: WebDatabasePool, *uids: str) -> None:
+    """Icecream deleted these rules: a `rule_changes` row each. The table is append-only, so a
+    test gives such a rule a uid of its own run (`RUN`)."""
+    for rule_uid in uids:
+        RuleChanges(pool).record(
+            rule_uid=rule_uid,
+            rule_title=rule_uid,
+            folder_uid="kafka-ops",
+            team_id=None,
+            action="delete",
+            fields=None,
+            by="it",
+        )
 
 
 def rules_of(response: Any) -> dict[str, dict[str, Any]]:
@@ -444,7 +461,8 @@ def test_a_new_rule_made_here_is_listed_outside_before_it_fires(
     rows = rules_of(response)
     assert set(rows) == {"fresh"}
     assert (rows["fresh"]["new"], rows["fresh"]["state"]) == (True, "v2")
-    assert rows["fresh"]["folder"]["title"] == "Payments Core"
+    # Outside the team's folders: no read of PAY, so the row has no folder.
+    assert rows["fresh"]["folder"] is None
 
 
 def test_shared_rule_two_teams_own_states(
@@ -484,54 +502,16 @@ def test_an_older_week_shows_its_numbers_and_todays_state(
     assert (unknown.status_code, unknown.json()["error"]) == (404, "week_not_found")
 
 
-def test_unviewable_folder_rows_omitted_counts_kept(
-    sign_in: Callable[[str], TestClient],
-    mock: respx.MockRouter,
-    checkout: str,
-    clock: FakeClock,
-) -> None:
-    full = read(sign_in("Admin"), checkout).json()
-    clock.advance(31)  # an answer about `alice` is kept 30 s, whatever her role was
-    mock_permissions(mock, [grant("View", builtInRole="Viewer")], API)
-    mock_permissions(mock, [], DB)  # nobody may View db...
-    mock_permissions(mock, [], SHARED)  # ...and the shared folder
-    mock_permissions(mock, [grant("View", builtInRole="Viewer")], EMPTY)
-
-    response = read(sign_in("Viewer"), checkout)
-
-    assert response.status_code == 200
-    page = response.json()
-    sections = {s["folder"] and s["folder"]["uid"]: s for s in page["sections"]}
-    # The sections stay, in the same order; the rows of db and Not in your folders are gone.
-    assert section_uids(response) == [None, DB, API, EMPTY]
-    assert sections[DB]["rules"] == [] and sections[None]["rules"] == []
-    assert sections[DB]["folder"] == {
-        "uid": DB,
-        "title": DB,
-        "url": f"{GRAFANA}/dashboards/f/{DB}/",
-    }
-    assert sections[API]["folder"]["title"] == "Checkout API"
-    # Nothing is subtracted from the numbers.
-    assert page["counts"] == full["counts"] and page["rule_count"] == full["rule_count"]
-    assert [(s["v1_left"], s["migrated"], s["v2"]) for s in page["sections"]] == [
-        (s["v1_left"], s["migrated"], s["v2"]) for s in full["sections"]
-    ]
-    for hidden in ("Checkout DB", "Shared Infra", "Postgres disk", "Node memory"):
-        assert hidden not in response.text
-
-
-def test_a_viewer_who_cannot_be_checked_sees_no_rows(
+def test_a_viewer_sees_every_row_and_title_with_no_permission_read(
     sign_in: Callable[[str], TestClient], mock: respx.MockRouter, checkout: str
 ) -> None:
-    """Grafana failing the permission check is no View (fail closed), not an error."""
-    for folder in (API, DB, EMPTY, SHARED):
-        mock.get(f"{GRAFANA}/api/access-control/folders/{folder}").respond(500)
-        mock.get(f"{GRAFANA}/api/folders/{folder}").respond(200, json={})
+    """A list has no View filter (Yarin, 2026-12-05): a Viewer's page is an org Admin's, and no
+    folder permission is asked of Grafana."""
+    full = read(sign_in("Admin"), checkout).json()
     response = read(sign_in("Viewer"), checkout)
-    assert response.status_code == 200
-    assert rules_of(response) == {}
-    for title in (*FOLDER_TITLES.values(), "Postgres disk", "Node memory"):
-        assert title not in response.text
+
+    assert response.status_code == 200 and response.json() == full
+    assert not [c for c in mock.calls if "/api/access-control/" in str(c.request.url)]
 
 
 def test_no_published_week(client: TestClient, pool: WebDatabasePool, grafana: Grafana) -> None:
@@ -596,8 +576,8 @@ def test_grafana_down_stale(
     first = read(client, checkout).json()
     assert first["stale"] is False
 
-    grafana.rules.respond(500)  # Grafana stops answering; the list is 31 s old
-    clock.advance(31)
+    grafana.down()  # Grafana stops answering; the team's read is 61 s old
+    clock.advance(61)
     second = read(client, checkout)
 
     assert second.status_code == 200
@@ -610,12 +590,12 @@ def test_grafana_down_stale(
     assert rules_of(second)["orig"]["migrated"] is not None
 
 
-def test_grafana_down_with_no_list_yet_is_502(
+def test_grafana_down_with_no_read_yet_is_503(
     client: TestClient, checkout: str, grafana: Grafana
 ) -> None:
-    grafana.rules.respond(500)
+    grafana.down()
     response = read(client, checkout)
-    assert (response.status_code, response.json()["error"]) == (502, "grafana_unavailable")
+    assert (response.status_code, response.json()["error"]) == (503, "grafana_unavailable")
 
 
 def test_unknown_team(client: TestClient) -> None:
@@ -623,11 +603,11 @@ def test_unknown_team(client: TestClient) -> None:
     assert (response.status_code, response.json()["error"]) == (404, "not_found")
 
 
-def test_a_gone_original_with_a_live_copy_is_listed_and_a_deleted_rule_is_not(
+def test_a_gone_original_with_a_live_copy_is_listed_and_a_fired_rule_elsewhere_is_not_deleted(
     client: TestClient, pool: WebDatabasePool, grafana: Grafana
 ) -> None:
     team_id = make_team(pool, "Icecream IT Gone", API)
-    grafana.serve([v2("kept-v2", "Kept v2", API)])  # `kept` itself is gone, so is `lost`
+    grafana.serve([v2("kept-v2", "Kept v2", API)])  # `kept` itself is gone; `lost` is not here
     SqlRegistry(pool, FakeClock()).record_migration(
         original_uid=f"{PREFIX}kept",
         original_title="Kept rule",
@@ -644,11 +624,13 @@ def test_a_gone_original_with_a_live_copy_is_listed_and_a_deleted_rule_is_not(
     response = read(client, team_id)
 
     rows = rules_of(response)
-    assert set(rows) == {"kept", "kept-v2"}  # `lost` was deleted: no row, no count
+    assert set(rows) == {"kept", "kept-v2", "lost"}
     assert (rows["kept"]["state"], rows["kept"]["title"]) == ("migrated", "Kept rule")
     assert rows["kept"]["folder"]["uid"] == API  # the registry's
-    assert response.json()["counts"] == {"migrated": 1, "v2": 1}
-    assert response.json()["rule_count"] == 1
+    # `lost` may live in a folder the team didn't add: only Icecream's deletes make it Deleted.
+    assert (rows["lost"]["state"], rows["lost"]["folder"]) == ("ready_to_migrate", None)
+    assert response.json()["counts"] == {"migrated": 1, "v2": 1, "ready_to_migrate": 1}
+    assert response.json()["rule_count"] == 2
 
 
 def plain_clone(pool: WebDatabasePool, grafana: Grafana) -> str:
@@ -671,36 +653,14 @@ def plain_clone(pool: WebDatabasePool, grafana: Grafana) -> str:
     return team_id
 
 
-@pytest.mark.parametrize("role", ["Viewer", "Editor"])
-def test_a_plain_clone_of_a_rule_from_a_hidden_folder_tells_a_viewer_nothing_of_it(
-    sign_in: Callable[[str], TestClient],
-    mock: respx.MockRouter,
-    pool: WebDatabasePool,
-    grafana: Grafana,
-    role: str,
+@pytest.mark.parametrize("role", ["Admin", "Viewer"])
+def test_a_gone_plain_clone_original_is_listed_by_its_registry_title(
+    sign_in: Callable[[str], TestClient], pool: WebDatabasePool, grafana: Grafana, role: str
 ) -> None:
-    """The caller may View API but not SHARED, where `secret` was; nothing says it was."""
+    """Whoever reads: a list has no View filter."""
     team_id = plain_clone(pool, grafana)
-    mock_permissions(mock, [grant("View", builtInRole="Viewer")], API)
-    mock_permissions(mock, [], SHARED)
 
     response = read(sign_in(role), team_id)
-
-    assert response.status_code == 200
-    rows = rules_of(response)
-    assert set(rows) == {"copy-v2"}  # `secret` is in no section, API's included
-    assert rows["copy-v2"]["copy_of"] is None
-    assert "Secret payroll alert" not in response.text
-    assert response.json()["counts"] == {"migrated": 1, "v2": 1}  # its numbers stay
-
-
-def test_an_org_admin_sees_a_gone_plain_clone_original(
-    client: TestClient, pool: WebDatabasePool, grafana: Grafana
-) -> None:
-    """An org Admin may View every folder, so the folder nobody can name is viewable to them."""
-    team_id = plain_clone(pool, grafana)
-
-    response = read(client, team_id)  # `client` is signed in as an org Admin
 
     rows = rules_of(response)
     assert set(rows) == {"secret", "copy-v2"}
@@ -731,31 +691,11 @@ def old_tool_team(pool: WebDatabasePool, grafana: Grafana) -> str:
     return team_id
 
 
-@pytest.mark.parametrize("role", ["Viewer", "Editor"])
-def test_a_gone_rule_with_no_known_folder_is_left_out_and_counted_for_an_editor_or_viewer(
-    sign_in: Callable[[str], TestClient],
-    mock: respx.MockRouter,
-    pool: WebDatabasePool,
-    grafana: Grafana,
-    role: str,
+@pytest.mark.parametrize("role", ["Admin", "Viewer"])
+def test_a_gone_rule_with_no_known_folder_is_listed(
+    sign_in: Callable[[str], TestClient], pool: WebDatabasePool, grafana: Grafana, role: str
 ) -> None:
-    """Nobody but an org Admin can be shown to have View on a folder that is unknown."""
-    team_id = old_tool_team(pool, grafana)
-    mock_permissions(mock, [grant("View", builtInRole="Viewer")], API)
-
-    response = read(sign_in(role), team_id)
-
-    rows = rules_of(response)
-    assert set(rows) == {"kept-v2"}
-    assert rows["kept-v2"]["copy_of"] is None
-    assert "Kept rule" not in response.text
-    assert response.json()["counts"] == {"migrated": 1, "v2": 1}
-
-
-def test_a_gone_rule_with_no_known_folder_is_listed_for_an_org_admin(
-    client: TestClient, pool: WebDatabasePool, grafana: Grafana
-) -> None:
-    response = read(client, old_tool_team(pool, grafana))
+    response = read(sign_in(role), old_tool_team(pool, grafana))
 
     rows = rules_of(response)
     assert set(rows) == {"kept", "kept-v2"}

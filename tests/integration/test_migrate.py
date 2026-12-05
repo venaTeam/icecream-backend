@@ -49,6 +49,7 @@ from tests.conftest import (
     login,
     mock_login,
     mock_permissions,
+    mock_ruler,
 )
 from tests.fakes import MemorySessionStore
 from tests.test_permissions import grant
@@ -187,12 +188,16 @@ def original_rule(**extra: Any) -> dict[str, Any]:
 
 
 class Grafana:
-    """The original, the rule list, the folders, the copies POSTed and the compliance service."""
+    """The original, each folder's rules, the folders, the copies POSTed and the compliance
+    service."""
 
     def __init__(self, mock: respx.MockRouter) -> None:
         self.mock = mock
         self.original = mock.get(f"{RULES}/{ORIGINAL}").respond(json=original_rule())
-        self.list = mock.get(RULES).respond(json=[original_rule()])
+        self.listed = [original_rule()]  # what each folder holds, for a team's read
+        self.ruler, _ = mock_ruler(mock, self.listed, {}, others_404=False)
+        # shortcut: the title check still reads the full list until it reads one group (Task 3).
+        self.list = mock.get(RULES).respond(json=self.listed)
         self.posted: list[dict[str, Any]] = []
         self.post = mock.post(RULES).mock(side_effect=self._create)
         self.copies: dict[str, respx.Route] = {}
@@ -200,17 +205,18 @@ class Grafana:
         mock.get(f"{COMPLIANCE}/api/v1/standard/schema").respond(json=REAL_SCHEMA)
         for uid, title in FOLDER_TITLES.items():
             mock.get(f"{GRAFANA}/api/folders/{uid}").respond(json={"uid": uid, "title": title})
-        mock.get(f"{GRAFANA}/api/search").respond(
-            json=[
-                {"uid": uid, "title": t, "type": "dash-folder"} for uid, t in FOLDER_TITLES.items()
-            ]
-        )
+
+    def serve(self, *rules: dict[str, Any]) -> None:
+        """Grafana holds these rules now: in their folders and in the full list."""
+        self.listed[:] = rules
+        self.list.respond(json=list(rules))
 
     def _create(self, request: httpx.Request) -> httpx.Response:
         sent = json.loads(request.content)
         uid = sent["uid"]  # the provisioning API keeps the uid it is sent
         rule = {**sent, "updated": UPDATED}
         self.posted.append(rule)
+        self.listed.append(rule)
         self.copy(uid).respond(json=rule)  # Grafana has it from now on
         return httpx.Response(201, json=rule)
 
@@ -325,10 +331,10 @@ def test_copy_matches_original(
             "source": "icecream",
         }
     ]
-    # The copy shows at once (NF-2): resolving it reads the cached list, not Grafana.
+    # Resolving the copy reads it, as one rule.
     reads = grafana.copy().call_count
     assert resolve(client, COPY).json()["schema"] == "v2"
-    assert grafana.copy().call_count == reads
+    assert grafana.copy().call_count == reads + 1
 
 
 def test_another_folder(
@@ -524,7 +530,7 @@ def test_title_exists_nothing_changes(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
 ) -> None:
     existing = {**original_rule(), "uid": f"{PREFIX}other", "title": "Checkout latency-v2"}
-    grafana.list.respond(json=[original_rule(), existing])
+    grafana.serve(original_rule(), existing)
 
     response = migrate(client, team_id)
 
@@ -541,7 +547,7 @@ def test_same_title_in_another_folder_is_no_conflict(
     client: TestClient, grafana: Grafana, team_id: str
 ) -> None:
     elsewhere = {**original_rule(), "uid": f"{PREFIX}other", "title": "Checkout latency-v2"}
-    grafana.list.respond(json=[original_rule(), {**elsewhere, "folderUID": DST}])
+    grafana.serve(original_rule(), {**elsewhere, "folderUID": DST})
 
     assert migrate(client, team_id).status_code == 200
 

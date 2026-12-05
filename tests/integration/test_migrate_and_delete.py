@@ -122,7 +122,7 @@ def test_deleted_after_copy_and_record(
     team_id: str,
     audited: Callable[[], list[dict[str, Any]]],
 ) -> None:
-    assert resolve(client, ORIGINAL).status_code == 200  # the rule list is cached
+    assert resolve(client, ORIGINAL).status_code == 200
     seen: list[list[dict[str, Any]]] = []
 
     def deleting(request: httpx.Request) -> httpx.Response:
@@ -269,7 +269,7 @@ def test_delete_fails_warning(
     status: int,
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    assert resolve(client, ORIGINAL).status_code == 200  # the rule list is cached
+    assert resolve(client, ORIGINAL).status_code == 200
     grafana.delete(ORIGINAL).respond(status, json={"message": SECRET_LABEL})
 
     response = migrate(client, team_id, **TO_DST)
@@ -289,10 +289,12 @@ def test_delete_fails_warning(
         False,
     )
     assert audited() == []
-    # The rule is migrated once (GR-4), and the original stays in the cache: Grafana's 404 is not read.
+    # The rule is migrated once (GR-4). A paste reads the one rule: once Grafana has it no more,
+    # it is deleted.
     assert error(migrate(client, team_id, **TO_DST))[1] == "already_migrated"
-    grafana.original.respond(404)
     assert error(resolve(client, ORIGINAL))[1] == "already_migrated"
+    grafana.original.respond(404)
+    assert error(resolve(client, ORIGINAL))[1] == "rule_deleted"
 
 
 @pytest.mark.parametrize("failure", [httpx.ReadTimeout("slow"), httpx.ConnectError("down")])
@@ -411,7 +413,7 @@ def test_original_shows_migrated_and_keeps_rule(
     assert response.json()["original_deleted"] is True
     # Grafana now lists the copy and not the original, so a refresh of the list would agree.
     grafana.original.respond(404)
-    grafana.list.respond(json=grafana.posted)
+    grafana.serve(*grafana.posted)
     shown = client.get(page, params={"team": team_id})
 
     assert shown.status_code == 200, shown.text  # not 404 `rule_deleted`

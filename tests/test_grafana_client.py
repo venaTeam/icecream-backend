@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -13,9 +15,18 @@ from fastapi.testclient import TestClient
 
 from icecream.config import Settings
 from icecream.grafana.client import ALERT_RULES_PATH, GrafanaClient
-from icecream.grafana.errors import GrafanaAPIError
+from icecream.grafana.errors import GrafanaAdminAuthError, GrafanaAPIError
+from icecream.grafana.rule_cache import _live_rule
 from icecream.main import create_app
-from tests.conftest import ADMIN_TOKEN, GRAFANA, RULES, login, mock_login, mock_permissions
+from tests.conftest import (
+    ADMIN_TOKEN,
+    GRAFANA,
+    RULER,
+    RULES,
+    login,
+    mock_login,
+    mock_permissions,
+)
 
 SECRET_BODY = "sk-SECRET rule payload"
 TEAM_VIEW = [{"teamId": 7, "permission": "View"}]
@@ -196,3 +207,55 @@ def test_get_folder_fails_on_anything_else() -> None:
         with pytest.raises(GrafanaAPIError) as raised:
             asyncio.run(run())
     assert SECRET_BODY not in str(raised.value)
+
+
+# The ruler read of one folder (the team cache's), from a recorded Grafana 12.3 answer.
+RULER_ANSWER = json.loads((Path(__file__).parent / "fixtures" / "ruler_kafka_ops.json").read_text())
+
+
+def folder_rules(mock: respx.MockRouter, folder: str = "kafka-ops") -> list[dict[str, Any]]:
+    async def run() -> list[dict[str, Any]]:
+        async with httpx.AsyncClient() as http:
+            admin = GrafanaClient(http, GRAFANA, token=ADMIN_TOKEN, admin=True)
+            return await admin.get_folder_rules(folder)
+
+    return asyncio.run(run())
+
+
+def test_ruler_answer_maps_to_the_provisioning_shape(mock: respx.MockRouter) -> None:
+    route = mock.get(f"{RULER}/kafka-ops").respond(202, json=RULER_ANSWER)
+
+    found = folder_rules(mock)
+
+    assert route.call_count == 1
+    broker, lag = found
+    assert {key: broker[key] for key in broker if key != "data"} == {
+        "uid": "kafka-broker-down",
+        "title": "Kafka broker down",
+        "folderUID": "kafka-ops",
+        "ruleGroup": "kafka-ops",
+        "labels": {"application": "payments-api", "object": "broker", "severity": "critical"},
+        "annotations": {"message": "Broker down on {{ $labels.instance }}"},
+        "for": "5m",
+        "updated": "2026-12-04T02:57:04Z",
+        "condition": "C",
+        "noDataState": "OK",
+        "execErrState": "OK",
+    }
+    assert [query["refId"] for query in broker["data"]] == ["A", "B", "C"]
+    # What the team cache keeps of it: the schema from the routing, the query read.
+    assert (_live_rule(broker).schema, _live_rule(lag).schema) == ("v1", "v2")
+    assert _live_rule(lag).labels["component"] == "consumer"
+
+
+def test_a_folder_grafana_does_not_have_has_no_rules(mock: respx.MockRouter) -> None:
+    """404, or Grafana 12.3's 403 for a folder it doesn't have; a 403 for one it has is an error."""
+    mock.get(f"{RULER}/gone").respond(404)
+    mock.get(f"{RULER}/missing").respond(403, json={"message": "Access denied"})
+    mock.get(f"{GRAFANA}/api/folders/missing").respond(404)
+    mock.get(f"{RULER}/kept").respond(403, json={"message": "Access denied"})
+    mock.get(f"{GRAFANA}/api/folders/kept").respond(200, json={"uid": "kept", "title": "Kept"})
+
+    assert folder_rules(mock, "gone") == [] and folder_rules(mock, "missing") == []
+    with pytest.raises(GrafanaAdminAuthError):
+        folder_rules(mock, "kept")

@@ -9,10 +9,9 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 
 from icecream.contract.models import Loudest, Overview, Panel
-from icecream.grafana.access import FolderViews
 from icecream.overview import build_overview
 from icecream.registry.live import live_migrations
-from icecream.rules import TeamRules, listed, rule_count, state_counts, viewable_uids
+from icecream.rules import TeamRules, listed, rule_count, state_counts
 from icecream.states import Bit
 from icecream.weekly import RuleGroup, Week
 from tests.fixtures.mock_checkout import RULES
@@ -127,8 +126,8 @@ def test_old_week_today_state() -> None:
 def test_v2_deleted_rule_keeps_category() -> None:
     """WK-10: the V2 alerts of a deleted v2 rule stay in their category; a v1 alert of a deleted
     v1 rule is Rule deleted, with no rules now. Both stay in the numbers."""
-    snap = snapshot(without=(RULES["cpu"].uid, RULES["lat"].uid))
-    rules = build(snap)
+    gone = (RULES["cpu"].uid, RULES["lat"].uid)
+    rules = build(snapshot(without=gone), deleted=gone)
     assert rules.state(RULES["cpu"].uid) == rules.state(RULES["lat"].uid) == "deleted"
 
     result = overview(rules)
@@ -187,7 +186,7 @@ def test_a_v1_alert_of_a_rule_that_is_v2_now_is_migrated() -> None:
 def test_a_v1_alert_of_a_deleted_v2_rule_is_rule_deleted() -> None:
     """The ST-1 clause is for a v2 rule that lives: a gone one is Deleted (WK-10, RS-6)."""
     cpu = RULES["cpu"].uid
-    rules = build(snapshot(without=(cpu,)), latest=groups(only=("cpu",)))
+    rules = build(snapshot(without=(cpu,)), latest=groups(only=("cpu",)), deleted=(cpu,))
     assert rules.state(cpu) == "deleted" and rules.facts(cpu).schema == "v2"  # type: ignore[union-attr]
     old_alert = [RuleGroup(cpu, "v1", int(Bit.HEARTBEAT), True, 3, 6, 30)]
 
@@ -226,26 +225,6 @@ def test_cycles_are_none_when_an_alert_has_none() -> None:
 def test_an_older_week_is_not_the_latest() -> None:
     assert overview(latest=False).week is not None
     assert overview(latest=False).week.latest is False  # type: ignore[union-attr]
-
-
-def test_the_loudest_alert_is_for_rules_the_caller_may_view() -> None:
-    """GR-2: an allow-list. A folder that is unknown, unasked or refused leaves its rules out of
-    the loudest read; an org Admin may View every folder."""
-    rules = build()
-    every = viewable_uids(
-        rules,
-        FolderViews(
-            dict.fromkeys(["ckt-api", "ckt-db", "ckt-workers", "shared-infra"], True), admin=False
-        ),
-    )
-    only_api = viewable_uids(rules, FolderViews({"ckt-api": True, "ckt-db": False}, admin=False))
-    admin = viewable_uids(rules, FolderViews({}, admin=True))
-
-    assert set(admin) == set(every) == {view.uid for view in rules.views()}
-    assert RULES["lat"].uid in only_api and RULES["disk"].uid not in only_api  # ckt-db: refused
-    assert RULES["queue"].uid not in only_api  # ckt-workers: not asked
-    assert RULES["nodemem"].uid not in only_api  # shared-infra: not asked
-    assert viewable_uids(rules, FolderViews({}, admin=False)) == []
 
 
 def test_state_counts_and_rule_count_are_the_rules_page_numbers() -> None:

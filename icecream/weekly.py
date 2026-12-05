@@ -8,10 +8,9 @@ log line has the exception's class only: SQL Server's own text can quote a value
 
 from __future__ import annotations
 
-import json
 import re
 from collections import Counter
-from collections.abc import Collection, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -121,6 +120,23 @@ class AlertFilters:
 
 
 @dataclass(frozen=True)
+class RuleLabel:
+    """What the week's newest alert of a rule says of it: how a rule outside the team's folders is
+    named, with no read of Grafana. The message can quote what the rule fired on (not in `repr`)."""
+
+    rule_uid: str
+    application: str
+    component: str
+    message: str = field(repr=False)
+    alert_schema: str
+
+
+def label_of(label: RuleLabel) -> str:
+    """A rule's name from its alert: the message, else its uid."""
+    return label.message.strip() or label.rule_uid
+
+
+@dataclass(frozen=True)
 class FiredRule:
     """A rule's alerts in the whole week and its loudest alert's events: AL-4's letters."""
 
@@ -138,11 +154,9 @@ _LOWER_LIKE = "COLLATE Latin1_General_100_BIN2 LIKE LOWER(:pattern) ESCAPE '\\'"
 
 # One statement (NF-3): the keys of the week's alerts within every filter but search (`week`),
 # then the bucket (`filtered`), the totals, and the page, whose columns are read for its 25 rows
-# only. `shown` is an allow-list (GR-2): a row is shown when it has no rule or its rule is in
-# `:visible`. `found` counts every shown row search finds and every hidden row whatever the search,
-# so its numbers can't tell what a hidden alert says, and the rule filter only ever matches a shown
-# rule. The LEFT JOIN keeps the totals on a page beyond the end. The OPENJSON joins are HASH (see
-# FACTS_JOIN); `:visible` and `:title_uids` list each rule once (a repeat would repeat its alerts).
+# only. A list has no View filter: every alert of the week is shown. The LEFT JOIN keeps the
+# totals on a page beyond the end. The OPENJSON join is HASH (see FACTS_JOIN); `:title_uids` lists
+# each rule once (a repeat would repeat its alerts).
 # Measured on a week of 50,000 alerts and 2,500 rules, only as far as the table of
 # docs/performance/icecream-reads.md goes (no search, and searches that 0, 20, 600 and 2,500 titles
 # have; page 1,000 and past the end for some): no run over 0.4 s. The titles as `rule_uid IN
@@ -151,7 +165,6 @@ _LOWER_LIKE = "COLLATE Latin1_General_100_BIN2 LIKE LOWER(:pattern) ESCAPE '\\'"
 ALERTS_SQL = f"""WITH week AS (
     SELECT a.alert_id, a.cycles, a.events,
            {BUCKET_SQL} AS bucket,
-           CASE WHEN a.rule_uid IS NULL OR v.uid IS NOT NULL THEN 1 ELSE 0 END AS shown,
            CASE WHEN :pattern IS NULL
                   OR LOWER(a.message) {_LOWER_LIKE}
                   OR LOWER(a.application) {_LOWER_LIKE}
@@ -161,8 +174,6 @@ ALERTS_SQL = f"""WITH week AS (
                 THEN 1 ELSE 0 END AS hit
     FROM icecream_alerts AS a
     {FACTS_JOIN}
-    LEFT HASH JOIN OPENJSON(:visible)
-        WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS v ON v.uid = a.rule_uid
     LEFT HASH JOIN OPENJSON(:title_uids)
         WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS tm ON tm.uid = a.rule_uid
     WHERE a.run_id = :run_id
@@ -170,19 +181,18 @@ ALERTS_SQL = f"""WITH week AS (
       AND (:schema IS NULL OR a.alert_schema = :schema)
       AND (:fix = 0 OR {TO_FIX_SQL} = 1)
       AND (:problem = 0 OR (a.problem_mask & ~ISNULL(f.fixed_mask, 0) & :problem) <> 0)
-      AND (:rule IS NULL OR (a.rule_uid = :rule AND v.uid IS NOT NULL))
+      AND (:rule IS NULL OR a.rule_uid = :rule)
 ),
 filtered AS (SELECT * FROM week WHERE :bucket IS NULL OR bucket = :bucket),
 totals AS (
     SELECT COUNT(*) AS found_alerts,
            CASE WHEN COUNT(cycles) = COUNT(*) THEN ISNULL(SUM(CAST(cycles AS BIGINT)), 0) END
                AS found_cycles,
-           ISNULL(SUM(CAST(events AS BIGINT)), 0) AS found_events,
-           ISNULL(SUM(shown * hit), 0) AS visible
-    FROM filtered WHERE shown = 0 OR hit = 1
+           ISNULL(SUM(CAST(events AS BIGINT)), 0) AS found_events
+    FROM filtered WHERE hit = 1
 ),
 page AS (
-    SELECT alert_id, bucket FROM filtered WHERE shown = 1 AND hit = 1
+    SELECT alert_id, bucket FROM filtered WHERE hit = 1
     ORDER BY ISNULL(cycles, -1) DESC, events DESC, alert_id
     OFFSET :offset ROWS FETCH NEXT {PAGE_ALERTS} ROWS ONLY
 )
@@ -195,13 +205,10 @@ LEFT JOIN (page AS p JOIN icecream_alerts AS a ON a.run_id = :run_id AND a.alert
     ON 1 = 1
 ORDER BY ISNULL(a.cycles, -1) DESC, a.events DESC, a.alert_id"""
 
-# The alerts of the week the caller may see (`shown`, as in ALERTS_SQL) under the application filter
-# only: the Alerts screen tells a week with none from filters that match none.
-WEEK_ALERTS_SQL = """SELECT COUNT(*) AS alerts FROM icecream_alerts AS a
-LEFT HASH JOIN OPENJSON(:visible)
-    WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS v ON v.uid = a.rule_uid
-WHERE a.run_id = :run_id AND (:app IS NULL OR a.application = :app)
-  AND (a.rule_uid IS NULL OR v.uid IS NOT NULL)"""
+# The alerts of the week under the application filter only: the Alerts screen tells a week with
+# none from filters that match none.
+WEEK_ALERTS_SQL = """SELECT COUNT(*) AS alerts FROM icecream_alerts
+WHERE run_id = :run_id AND (:app IS NULL OR application = :app)"""
 
 # AL-4: each rule's alerts in the whole week, whatever the filters, and its loudest alert.
 LETTERS_SQL = """SELECT rule_uid, COUNT(*) AS alerts, MAX(events) AS loudest FROM icecream_alerts
@@ -282,24 +289,24 @@ GROUP BY rule_uid, alert_schema, problem_mask, checked"""
 RULE_UIDS_SQL = """SELECT DISTINCT rule_uid FROM icecream_alerts
 WHERE run_id = :run_id AND rule_uid IS NOT NULL"""
 
+# Each rule's newest alert of the week: how a rule outside the team's folders is named.
+RULE_LABELS_SQL = """SELECT rule_uid, application, component, message, alert_schema FROM (
+    SELECT rule_uid, application, component, message, alert_schema,
+           ROW_NUMBER() OVER (PARTITION BY rule_uid ORDER BY last_seen DESC, alert_id DESC) AS n
+    FROM icecream_alerts WHERE run_id = :run_id AND rule_uid IS NOT NULL
+) AS newest WHERE n = 1"""
+
 APPLICATIONS_SQL = """SELECT DISTINCT application FROM icecream_alerts WHERE run_id = :run_id
 ORDER BY application"""
 
 PHASE_SQL = """SELECT phase_derived AS phase FROM portal_reviews
 WHERE team_id = :team_id AND run_id = :run_id"""
 
-# OV-5: the loudest alert among those with no rule and those of the rules in `:visible`, the
-# `visible_uids` of ALERTS_SQL (the rules the caller may View, and the Deleted ones). A HASH join,
-# as in ALERTS_SQL: as `rule_uid IN (SELECT ... FROM OPENJSON(:visible))` SQL Server parses the
-# JSON again for each alert, 36 s for a week of 50,000 alerts and 2,500 rules and more with more
-# rules (docs/performance/icecream-reads.md). A rule listed twice is no matter: one row is read.
-LOUDEST_SQL = """SELECT TOP 1 a.alert_id, a.application, a.component, a.events, a.message
-FROM icecream_alerts AS a
-LEFT HASH JOIN OPENJSON(:visible)
-    WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS v ON v.uid = a.rule_uid
-WHERE a.run_id = :run_id AND (:app IS NULL OR a.application = :app)
-  AND (a.rule_uid IS NULL OR v.uid IS NOT NULL)
-ORDER BY a.events DESC, a.first_seen, a.alert_id"""
+# OV-5: the loudest alert of the week, every alert counted (a list has no View filter).
+LOUDEST_SQL = """SELECT TOP 1 alert_id, application, component, events, message
+FROM icecream_alerts
+WHERE run_id = :run_id AND (:app IS NULL OR application = :app)
+ORDER BY events DESC, first_seen, alert_id"""
 
 # RP-2: the alerts of one rule in one week, most events first.
 RULE_ALERTS_SQL = """SELECT window_start, window_end, run_id, alert_id, alert_schema, application,
@@ -462,6 +469,21 @@ class WeeklyReader:
             rows = db.query(RULE_UIDS_SQL, {"run_id": run_id})
         return [row["rule_uid"] for row in rows]
 
+    def rule_labels(self, run_id: str) -> dict[str, RuleLabel]:
+        """Each rule of the week with its newest alert's application, component and message."""
+        with self._db() as db:
+            rows = db.query(RULE_LABELS_SQL, {"run_id": run_id})
+        return {
+            row["rule_uid"]: RuleLabel(
+                row["rule_uid"],
+                row["application"],
+                row["component"] or "",
+                row["message"] or "",
+                row["alert_schema"],
+            )
+            for row in rows
+        }
+
     def applications(self, run_id: str) -> list[str]:
         """The week's distinct applications, sorted: the filter's choices."""
         with self._db() as db:
@@ -474,15 +496,11 @@ class WeeklyReader:
             row = db.query_one(PHASE_SQL, {"team_id": team_id, "run_id": run_id})
         return "no_data" if row is None else row["phase"]
 
-    def loudest(self, run_id: str, app: str | None, visible: Collection[str]) -> Loudest | None:
-        """The alert with the most events (OV-5), among those with no rule and those of the
-        rules in `visible`: an allow-list, so a rule the caller may not View never answers (GR-2).
-        Ties go to the earliest seen, then the lowest id."""
+    def loudest(self, run_id: str, app: str | None) -> Loudest | None:
+        """The alert with the most events (OV-5). Ties go to the earliest seen, then the lowest
+        id."""
         with self._db() as db:
-            row = db.query_one(
-                LOUDEST_SQL,
-                {"run_id": run_id, "app": app, "visible": json.dumps(list(visible))},
-            )
+            row = db.query_one(LOUDEST_SQL, {"run_id": run_id, "app": app})
         if row is None:
             return None
         return Loudest(
@@ -498,22 +516,19 @@ class WeeklyReader:
         run_id: str,
         filters: AlertFilters,
         facts: str,
-        visible_rules: str,
         title_uids: str,
         problem_bits: int,
     ) -> tuple[list[tuple[AlertRecord, str]], int, Totals, list[FiredRule], int]:
         """One page of the week's alerts (AL-1, AL-2), each with its `BUCKET_SQL` value; how many
-        shown alerts the filters find; the totals of `found`, hidden alerts too (GR-2); every
-        rule of the week with its count and loudest alert, for the letters (AL-4); and how many
-        shown alerts the week has under the application filter alone.
+        alerts the filters find; their totals; every rule of the week with its count and loudest
+        alert, for the letters (AL-4); and how many alerts the week has under the application
+        filter alone.
 
-        `facts` is `facts_json(rules)`, `visible_rules` the JSON list of the rules the caller may
-        View (an allow-list), `title_uids` the JSON list of those whose shown title has `q`, and
-        `problem_bits` the problems whose tag has it."""
+        `facts` is `facts_json(rules)`, `title_uids` the JSON list of the rules whose shown title
+        has `q`, and `problem_bits` the problems whose tag has it."""
         params = {
             "run_id": run_id,
             "facts": facts,
-            "visible": visible_rules,
             "title_uids": title_uids,
             "problem_bits": problem_bits,
             "pattern": None if filters.q is None else _like(filters.q),
@@ -530,9 +545,7 @@ class WeeklyReader:
         with self._db() as db:
             rows = db.query(ALERTS_SQL, params)
             fired = db.query(LETTERS_SQL, {"run_id": run_id})
-            whole = db.query_one(
-                WEEK_ALERTS_SQL, {"run_id": run_id, "visible": visible_rules, "app": filters.app}
-            )
+            whole = db.query_one(WEEK_ALERTS_SQL, {"run_id": run_id, "app": filters.app})
         first = rows[0]  # the totals come with every row, and alone on a page beyond the end
         found = Totals(
             alerts=first["found_alerts"],
@@ -540,7 +553,7 @@ class WeeklyReader:
             events=int(first["found_events"]),
         )
         page = [(_record(row), row["bucket"]) for row in rows if row["alert_id"] is not None]
-        return page, first["visible"], found, _fired(fired), 0 if whole is None else whole["alerts"]
+        return page, found.alerts, found, _fired(fired), 0 if whole is None else whole["alerts"]
 
     def alert(self, run_id: str, alert_id: str, facts: str) -> tuple[AlertRecord, str] | None:
         """One alert of the week with its `BUCKET_SQL` value; None for one the week doesn't have,

@@ -2,9 +2,9 @@
 `SQL_TEST_DATABASE`), with Grafana faked over HTTP.
 
 Each sample team is read for its latest and an older week, with every application and with two of
-its own, as an org Admin and as a Viewer who may not View some folders. The Overview, the Action
-plan, the Rules screen, the tabs and the Alerts screen answer, and their numbers are compared
-(OV-4, AP-2, FR-5, GR-2): what the Overview and the plan count is what Alerts finds, and what Rules
+its own, as an org Admin and as a Viewer who may not View some folders (a list has no View filter,
+so both read the same). The Overview, the Action plan, the Rules screen, the tabs and the Alerts
+screen answer, and their numbers are compared (OV-4, AP-2, FR-5): what the Overview and the plan count is what Alerts finds, and what Rules
 says is the rules' state is what the Overview's boxes say. Every disagreement of one read is
 reported together.
 
@@ -50,12 +50,15 @@ from tests.integration.test_plan_route import (
     v2_rule,
 )
 from tests.integration.test_rules_route import (
+    PREFIX,
+    RUN,
     WEEK_1,
     WEEK_2,
     Grafana,
     alert,
     clock,  # noqa: F401 (a fixture)
     grafana,  # noqa: F401 (a fixture)
+    icecream_deleted,
     sign_in,  # noqa: F401 (a fixture)
     sql_settings,  # noqa: F401 (a fixture)
 )
@@ -63,6 +66,7 @@ from tests.integration.test_rules_route import (
 pytestmark = pytest.mark.integration
 
 STATES = (*STATE_ORDER, "deleted")
+LOST, V2GONE = f"lost-{RUN}", f"v2gone-{RUN}"  # rules Icecream deleted
 PROBLEMS = tuple(PROBLEM_OF.values())
 G, H, S, F, R = (
     Bit.GENERIC_MESSAGE,
@@ -92,7 +96,7 @@ def checkout() -> Sample:
             *alert(rule("noise"), S, n=2, app="cart"),
             *alert(rule("orig"), H, app="shop"),  # migrated since: it counts in Already migrated
             *alert(rule("disk"), 0, app="cart"),
-            *alert(rule("lost"), H, app="shop"),
+            *alert(rule(LOST), H, app="shop"),
             *alert(rule("cpu"), G, schema="v2", app="shop"),
             *alert(None, 0, app="cart"),
         ],
@@ -104,10 +108,10 @@ def checkout() -> Sample:
             *alert(rule("rev"), R, app="shop"),
             *alert(rule("quiet"), 0, n=2, app="shop"),
             *alert(rule("hid"), Bit.HIDDEN_IN_PANEL | G, app="cart"),
-            *alert(rule("disk"), H, n=3, app="cart"),  # DB: hidden from the Viewer
+            *alert(rule("disk"), H, n=3, app="cart"),  # DB: the Viewer may not View it
             *alert(rule("orig"), 0, app="shop"),
             *alert(rule("sw"), 0, app="shop"),
-            *alert(rule("lost"), H, n=2, events=50, app="shop"),  # Deleted, and the loudest
+            *alert(rule(LOST), H, n=2, events=50, app="shop"),  # Deleted, and the loudest
             *alert(rule("cpu"), 0, schema="v2", app="shop"),
             *alert(rule("cpu"), 0, schema="v2", checked=False, app="cart"),
             *alert(rule("cpu"), G, schema="v2", app="cart"),
@@ -153,7 +157,7 @@ def pipelines() -> Sample:
             *alert(rule("v2a"), G, schema="v2", n=2, app="cart"),
             *alert(rule("v2a"), H | Bit.HIDDEN_IN_PANEL, schema="v2", app="shop"),
             *alert(rule("v2a"), 0, schema="v2", checked=False, app="cart"),
-            *alert(rule("v2gone"), G, schema="v2", app="shop"),
+            *alert(rule(V2GONE), G, schema="v2", app="shop"),
             *alert(None, G, app="shop"),
         ],
     }
@@ -178,7 +182,6 @@ class World:
     older: str
     apps: list[str | None]  # None: every application
     name: str = ""
-    hides: bool = False  # the Viewer may not View a folder of the team: his reads must show it
 
 
 SAMPLES = {"checkout": checkout, "pipelines": pipelines}
@@ -206,6 +209,7 @@ def synthetic_world(request: pytest.FixtureRequest, name: str) -> World:
     request.getfixturevalue("grafana").serve(sample.rules)
     for original, copy in sample.migrations:
         migrate(pool, original, copy, team_id)
+    icecream_deleted(pool, *(f"{PREFIX}{rule(name)}" for name in (LOST, V2GONE)))
     publish(pool, team_id, "counts-old", WEEK_1, sample.weeks["old"])
     publish(pool, team_id, "counts-latest", WEEK_2, sample.weeks["latest"])
     mock_permissions(request.getfixturevalue("mock"), VIEWABLE, API)
@@ -216,7 +220,6 @@ def synthetic_world(request: pytest.FixtureRequest, name: str) -> World:
         str(WEEK_1.date()),
         [None, "shop", "cart"],
         name,
-        hides=True,
     )
 
 
@@ -254,9 +257,6 @@ def stack_world(request: pytest.FixtureRequest, team_id: str) -> World:
     grafana: Grafana = request.getfixturevalue("grafana")
     grafana.serve(
         [live(o, uid, schema) for (o, uid), schema in rules.items() if zlib.crc32(uid.encode()) % 7]
-    )
-    grafana.folders.respond(
-        json=[{"uid": f, "title": f, "type": "dash-folder"} for f in every_folder]
     )
     mock = request.getfixturevalue("mock")
     for position, uid in enumerate(every_folder):  # every other folder is out of the Viewer's reach
@@ -323,9 +323,9 @@ def found(caller: TestClient, team_id: str, **query: str | None) -> int:
 def test_counts_agree_across_screens(world: World, age: str, which: int) -> None:
     team_id, app = world.team_id, world.apps[which]
     week = world.older if age == "older" else None  # None: the latest
-    # The totals count what the caller may not View (GR-2). The Viewer is first: the app keeps what
-    # a login may View for 30 s, and an Admin's answers, all yes, would be the Viewer's after them.
-    seen: dict[str, dict[str, Any]] = {}  # what each role reads, to compare them (GR-2)
+    # A list has no View filter: the Viewer reads what the Admin reads. The Viewer is first, so
+    # that no answer of the Admin's is in a cache when he reads.
+    seen: dict[str, dict[str, Any]] = {}  # what each role reads, to compare them
     open_loudest = False  # the Admin's loudest alert has no rule or a Deleted rule
     for role in ("Viewer", "Admin"):
         caller = world.sign_in(role)
@@ -343,14 +343,7 @@ def test_counts_agree_across_screens(world: World, age: str, which: int) -> None
             # in `found`, not here), so for an Admin all of them.
             "alerts of the week": (everything["week_alerts"], everything["visible"]),
         }
-        if role == "Admin":
-            agree["nothing hidden"] = (everything["visible"], everything["found"]["alerts"])
-        if role == "Viewer" and world.name == "checkout":  # `disk`, in DB, fired in cart only
-            hidden = 0 if app == "shop" else (3 if age == "latest" else 1)
-            agree["viewer hides disk"] = (
-                everything["found"]["alerts"] - everything["visible"],
-                hidden,
-            )
+        agree["nothing hidden"] = (everything["visible"], everything["found"]["alerts"])
 
         # Alerts of the four lanes, with their rows: the plan's lanes, and the alerts with no rule,
         # which it has no card for.
@@ -382,14 +375,13 @@ def test_counts_agree_across_screens(world: World, age: str, which: int) -> None
         agree["lane alerts"] = (plan["lane_alerts"] + no_rule, sum(lane_found.values()))
         totals = {column["lane"]: column["total"] for column in plan["lanes"]}
         agree["lane rules"] = (plan["lane_rules"], sum(totals.values()))
-        if role == "Admin":  # Alerts lists no rule the caller may not View
-            # A lane's rules are the rules Alerts finds in the four lanes whose state today is the
-            # lane: a rule with alerts in two lanes counts once, in the first (AP-2), and a week's
-            # rules are in the lanes of today (RS-6).
-            state_of = {r["uid"]: r["state"] for s in rules["sections"] for r in s["rules"]}
-            fired = {r["rule"]["uid"] for lane in LANES for r in lane_rows[lane] if r["rule"]}
-            for lane in LANES:
-                agree[f"lane {lane}"] = (totals[lane], sum(state_of[uid] == lane for uid in fired))
+        # A lane's rules are the rules Alerts finds in the four lanes whose state today is the
+        # lane: a rule with alerts in two lanes counts once, in the first (AP-2), and a week's
+        # rules are in the lanes of today (RS-6).
+        state_of = {r["uid"]: r["state"] for s in rules["sections"] for r in s["rules"]}
+        fired = {r["rule"]["uid"] for lane in LANES for r in lane_rows[lane] if r["rule"]}
+        for lane in LANES:
+            agree[f"lane {lane}"] = (totals[lane], sum(state_of[uid] == lane for uid in fired))
         for lane in LANES:
             # The plan has the rules of the week in a lane, the Rules screen all the rules in it.
             # In the latest week with every application the first three lanes' rules all fired in
@@ -423,13 +415,8 @@ def test_counts_agree_across_screens(world: World, age: str, which: int) -> None
             "loudest": loudest,
         }
 
-    # GR-2: what the caller may not View is left off the cards and the rows, and out of no total,
-    # so the Viewer reads the Admin's numbers. The loudest alert is the one thing his View decides,
-    # and an alert with no rule, or of a Deleted rule, is open to the team (WK-10): the same for both.
     viewer, admin = seen["Viewer"], seen["Admin"]
-    assert [n for n in admin if n != "loudest" and viewer[n] != admin[n]] == []
-    if open_loudest:
-        assert viewer["loudest"] == admin["loudest"]
+    assert [n for n in admin if viewer[n] != admin[n]] == []
     if world.name == "checkout" and age == "latest" and app != "cart":
         assert open_loudest, (
             "the sample's Deleted rule is its loudest alert: the check is not vacuous"

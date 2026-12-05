@@ -24,6 +24,7 @@ from tests.conftest import FakeClock, mock_permissions
 from tests.integration.test_alert_page import (
     API,
     DB,
+    GONE,
     VIEWABLE,
     live,
     pool,  # noqa: F401 (a fixture)
@@ -39,6 +40,7 @@ from tests.integration.test_rules_route import (
     client,  # noqa: F401 (a fixture: an org Admin)
     clock,  # noqa: F401 (a fixture)
     grafana,  # noqa: F401 (a fixture)
+    icecream_deleted,
     sign_in,  # noqa: F401 (a fixture)
     sql_settings,  # noqa: F401 (a fixture)
     v1,
@@ -52,7 +54,7 @@ FACTS = {
     uid("moved"): RuleFacts("v1", migrated=True, deleted=False),
     uid("cpu"): RuleFacts("v2", migrated=False, deleted=False),
     uid("secret"): RuleFacts("v1", migrated=False, deleted=False),
-    uid("gone"): RuleFacts("v1", migrated=False, deleted=True),  # fired, not in Grafana
+    uid(GONE): RuleFacts("v1", migrated=False, deleted=True),  # fired, Icecream deleted it
 }
 # Each kind of alert To fix counts or leaves out (FR-5).
 WORLD = [
@@ -64,7 +66,7 @@ WORLD = [
     *alert(rule("cpu"), Bit.GENERIC_MESSAGE, schema="v2"),  # to fix
     *alert(rule("cpu"), Bit.STUCK, schema="v2"),  # a pattern, not a defect
     *alert(rule("secret"), Bit.HEARTBEAT, n=2),  # to fix, in a folder some may not View
-    *alert(rule("gone"), Bit.HEARTBEAT),  # a Deleted rule is never To fix
+    *alert(rule(GONE), Bit.HEARTBEAT),  # a Deleted rule is never To fix
     *alert(None, 0),  # to fix: a v1 alert with no rule
     *alert(None, 0, schema="v2"),
 ]
@@ -101,6 +103,7 @@ def world(pool: WebDatabasePool, grafana: Grafana) -> World:
         migrated_by="alice",
         team_id=team_id,
     )
+    icecream_deleted(pool, uid(GONE))
     return World(team_id, publish(pool, team_id, "tabs", WORLD))
 
 
@@ -139,18 +142,17 @@ def test_tabs_equal_alerts_and_rules(client: TestClient, world: World) -> None:
     assert rule_count(client, world.team_id) == RULES
 
 
-def test_tabs_count_what_a_viewer_cannot_see(
+def test_a_viewer_reads_the_same_tabs_and_rows(
     sign_in: Callable[[str], TestClient], mock: respx.MockRouter, world: World
 ) -> None:
-    """GR-2: the totals stay whole while the rows leave a folder out, so the tab still equals the
-    list's `found`, not what the viewer sees of it."""
+    """A list has no View filter: `secret`'s folder is not the Viewer's, and its alerts are
+    shown and counted, as for an Admin."""
     mock_permissions(mock, VIEWABLE, API)
     mock_permissions(mock, [], DB)
     viewer = sign_in("Viewer")
 
     assert tabs(viewer, world.team_id) == {"to_fix": TO_FIX, "rules": RULES}
-    # `secret`'s two alerts are not shown, and counted.
-    assert found(viewer, world.team_id) == (TO_FIX - 2, TO_FIX)
+    assert found(viewer, world.team_id) == (TO_FIX, TO_FIX)
     assert rule_count(viewer, world.team_id) == RULES
 
 

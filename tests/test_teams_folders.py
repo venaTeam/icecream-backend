@@ -15,10 +15,9 @@ from fastapi.testclient import TestClient
 from icecream.contract.models import FolderRef, TeamIn
 from icecream.grafana.client import GRAFANA_UNREACHABLE
 from icecream.teams import NO_FOLDER_ACCESS, VERSION_CHANGED, TeamRecord
-from tests.conftest import GRAFANA, RULES, FakeClock, login, mock_login, mock_permissions
+from tests.conftest import GRAFANA, FakeClock, login, mock_login, mock_permissions, mock_ruler
 from tests.test_permissions import grant
 
-SEARCH = f"{GRAFANA}/api/search"
 TITLES = {"a": "Checkout API", "b": "Checkout DB", "c": "Platform"}
 VIEWABLE = [grant("View", builtInRole="Viewer")]
 HIDDEN = [grant("Edit", teamId=99, team="other")]
@@ -71,12 +70,15 @@ def teams(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> FakeTeams:
 
 
 @pytest.fixture
-def folders(mock: respx.MockRouter) -> dict[str, respx.Route]:
-    """Grafana lists a and b by title (not c); `a` may be viewed, `b` and `c` may not."""
-    mock.get(RULES).respond(json=[])
-    mock.get(SEARCH).respond(
-        json=[{"uid": u, "title": t, "type": "dash-folder"} for u, t in list(TITLES.items())[:2]]
-    )
+def known() -> dict[str, str]:
+    """The folders Grafana has, by title; a test may add one."""
+    return dict(list(TITLES.items())[:2])
+
+
+@pytest.fixture
+def folders(mock: respx.MockRouter, known: dict[str, str]) -> dict[str, respx.Route]:
+    """Grafana has a and b, by title (not c); `a` may be viewed, `b` and `c` may not."""
+    mock_ruler(mock, [], known)
     return {
         "a": mock_permissions(mock, VIEWABLE, "a"),
         "b": mock_permissions(mock, HIDDEN, "b"),
@@ -206,9 +208,9 @@ PERMISSIONS = f"{GRAFANA}/api/access-control/folders/c"
 
 
 @pytest.fixture
-def new_folder(mock: respx.MockRouter) -> respx.Route:
+def new_folder(mock: respx.MockRouter, known: dict[str, str]) -> respx.Route:
     """`c` as Grafana answers it when its permissions can't be read (set per test); it exists."""
-    mock.get(f"{GRAFANA}/api/folders/c").respond(200, json={})
+    known["c"] = TITLES["c"]
     return mock.get(PERMISSIONS)
 
 

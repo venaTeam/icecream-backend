@@ -180,7 +180,7 @@ def test_a_rule_the_team_does_not_have_fails_closed() -> None:
 
 
 def test_an_alert_of_a_deleted_rule_opens_without_its_rule_or_siblings() -> None:
-    gone = build(snapshot(without=(LAT,)))
+    gone = build(snapshot(without=(LAT,)), deleted=(LAT,))  # Icecream deleted it
 
     seen: list[str] = []
     page = open_page(record(LAT), gone, viewable=(), seen=seen)

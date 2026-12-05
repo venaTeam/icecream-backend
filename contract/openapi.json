@@ -1099,7 +1099,7 @@
     "/api/teams/{team_id}/plan": {
       "get": {
         "summary": "Plan",
-        "description": "What to do first, every v1 rule that fired in its lane, the v2 rules that need work (AP-1\nto AP-5): the chosen week's alerts, the rules' states of today. The cards leave out the rules\nthe caller may not View (GR-2); the totals count them. No week and no key is the empty form\n(`week` None); an unknown key is 404 `week_not_found`.",
+        "description": "What to do first, every v1 rule that fired in its lane, the v2 rules that need work (AP-1\nto AP-5): the chosen week's alerts, the rules' states of today. No week and no key is the\nempty form (`week` None); an unknown key is 404 `week_not_found`.",
         "operationId": "plan_api_teams__team_id__plan_get",
         "parameters": [
           {
@@ -1222,7 +1222,7 @@
     "/api/teams/{team_id}/alerts": {
       "get": {
         "summary": "Alerts",
-        "description": "The week's alerts, 25 a page, filtered and searched in SQL (AL-1 to AL-4). The rows leave\nout the rules the caller may not View; `found` counts them (GR-2). No week and no key is the\nempty form (`week` None); an unknown key is 404 `week_not_found`.",
+        "description": "The week's alerts, 25 a page, filtered and searched in SQL (AL-1 to AL-4). No week and no\nkey is the empty form (`week` None); an unknown key is 404 `week_not_found`.",
         "operationId": "alerts_api_teams__team_id__alerts_get",
         "parameters": [
           {
@@ -1564,7 +1564,7 @@
     "/api/teams/{team_id}/tabs": {
       "get": {
         "summary": "Tabs",
-        "description": "The numbers of the Alerts and Rules tabs (FR-5): the week's alerts in To fix, every\napplication, and the listed rules but the copies. Both count what the caller may not View\n(GR-2), so no folder check is made. A team with no week has nothing in To fix and still its\nrules; an unknown key is 404 `week_not_found`.",
+        "description": "The numbers of the Alerts and Rules tabs (FR-5): the week's alerts in To fix, every\napplication, and the listed rules but the copies. A team with no week has nothing in To fix\nand still its rules; an unknown key is 404 `week_not_found`.",
         "operationId": "tabs_api_teams__team_id__tabs_get",
         "parameters": [
           {

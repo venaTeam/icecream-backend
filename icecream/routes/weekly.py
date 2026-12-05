@@ -15,7 +15,6 @@ from icecream.contract import errors
 from icecream.contract.models import (
     AlertPage,
     AlertsPage,
-    Loudest,
     Overview,
     Plan,
     Problem,
@@ -27,11 +26,10 @@ from icecream.contract.models import (
 )
 from icecream.deps import CallerDep, ServicesDep, require_session
 from icecream.errors import ApiError
-from icecream.grafana.access import FolderAccess
 from icecream.lane_sql import facts_json
 from icecream.overview import build_overview
 from icecream.plan import build_plan
-from icecream.rules import load_team_rules, rule_count, visible_uids
+from icecream.rules import load_team_rules, rule_count
 from icecream.teams import TEAM_NOT_FOUND
 from icecream.weekly import AlertFilters
 
@@ -51,7 +49,6 @@ async def weeks(team_id: str, services: ServicesDep) -> Weeks:
 @router.get("/overview", responses=errors(404))
 async def overview(
     team_id: str,
-    caller: CallerDep,
     services: ServicesDep,
     week: date | None = None,
     app: str | None = None,
@@ -66,18 +63,10 @@ async def overview(
     if chosen is None:
         return build_overview(team, rules, None, [], "no_data", None, False)
     weekly = services.weekly
-    access = FolderAccess(services.admin, caller, services.view_cache)
-
-    async def loudest() -> Loudest | None:
-        # Only the loudest alert needs the caller's View; every total counts every alert (GR-2).
-        viewable = await access.can_view_all(rules.folders)
-        visible = visible_uids(rules, viewable)
-        return await run_in_threadpool(weekly.loudest, chosen.run_id, app, visible)
-
     applications, phase, found = await asyncio.gather(
         run_in_threadpool(weekly.applications, chosen.run_id),
         run_in_threadpool(weekly.phase, team_id, chosen.run_id),
-        loudest(),
+        run_in_threadpool(weekly.loudest, chosen.run_id, app),
     )
     answer = build_overview(team, rules, chosen, groups, phase, found, chosen.latest, applications)
     log.info("[overview] team %s, week %s: %d alert(s)", team_id, chosen.key, answer.alerts)
@@ -87,27 +76,21 @@ async def overview(
 @router.get("/plan", responses=errors(404))
 async def plan(
     team_id: str,
-    caller: CallerDep,
     services: ServicesDep,
     week: date | None = None,
     app: str | None = None,
 ) -> Plan:
     """What to do first, every v1 rule that fired in its lane, the v2 rules that need work (AP-1
-    to AP-5): the chosen week's alerts, the rules' states of today. The cards leave out the rules
-    the caller may not View (GR-2); the totals count them. No week and no key is the empty form
-    (`week` None); an unknown key is 404 `week_not_found`."""
+    to AP-5): the chosen week's alerts, the rules' states of today. No week and no key is the
+    empty form (`week` None); an unknown key is 404 `week_not_found`."""
     team = await run_in_threadpool(services.teams.get, team_id)
     if team is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
     rules, _, groups, chosen = await load_team_rules(services, team, week, app)
     if chosen is None:
-        return build_plan(rules, None, [], False, {})
-    access = FolderAccess(services.admin, caller, services.view_cache)
-    applications, viewable = await asyncio.gather(
-        run_in_threadpool(services.weekly.applications, chosen.run_id),
-        access.can_view_all(rules.folders),
-    )
-    answer = build_plan(rules, chosen, groups, chosen.latest, viewable, applications, app)
+        return build_plan(rules, None, [], False)
+    applications = await run_in_threadpool(services.weekly.applications, chosen.run_id)
+    answer = build_plan(rules, chosen, groups, chosen.latest, applications, app)
     log.info("[plan] team %s, week %s: %d alert(s)", team_id, chosen.key, answer.alerts)
     return answer
 
@@ -115,7 +98,6 @@ async def plan(
 @router.get("/alerts", responses=errors(404))
 async def alerts(
     team_id: str,
-    caller: CallerDep,
     services: ServicesDep,
     week: date | None = None,
     app: str | None = None,
@@ -127,9 +109,8 @@ async def alerts(
     q: Annotated[str | None, Query(max_length=200)] = None,
     page: Annotated[int, Query(ge=1, le=100_000)] = 1,
 ) -> AlertsPage:
-    """The week's alerts, 25 a page, filtered and searched in SQL (AL-1 to AL-4). The rows leave
-    out the rules the caller may not View; `found` counts them (GR-2). No week and no key is the
-    empty form (`week` None); an unknown key is 404 `week_not_found`."""
+    """The week's alerts, 25 a page, filtered and searched in SQL (AL-1 to AL-4). No week and no
+    key is the empty form (`week` None); an unknown key is 404 `week_not_found`."""
     team = await run_in_threadpool(services.teams.get, team_id)
     if team is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
@@ -148,13 +129,9 @@ async def alerts(
     filters = AlertFilters(
         app=app, fix=fix, schema=schema, bucket=bucket, problem=problem, rule=rule, q=q, page=page
     )
-    access = FolderAccess(services.admin, caller, services.view_cache)
-    applications, viewable = await asyncio.gather(
-        run_in_threadpool(services.weekly.applications, chosen.run_id),
-        access.can_view_all(rules.folders),
-    )
+    applications = await run_in_threadpool(services.weekly.applications, chosen.run_id)
     answer = await run_in_threadpool(
-        alerts_page, services.weekly, rules, chosen, filters, viewable, applications
+        alerts_page, services.weekly, rules, chosen, filters, applications
     )
     log.info("[alerts] team %s, week %s: %d shown", team_id, chosen.key, answer.visible)
     return answer
@@ -180,9 +157,8 @@ async def alert(
 @router.get("/tabs", responses=errors(404))
 async def tabs(team_id: str, services: ServicesDep, week: date | None = None) -> TabCounts:
     """The numbers of the Alerts and Rules tabs (FR-5): the week's alerts in To fix, every
-    application, and the listed rules but the copies. Both count what the caller may not View
-    (GR-2), so no folder check is made. A team with no week has nothing in To fix and still its
-    rules; an unknown key is 404 `week_not_found`."""
+    application, and the listed rules but the copies. A team with no week has nothing in To fix
+    and still its rules; an unknown key is 404 `week_not_found`."""
     team = await run_in_threadpool(services.teams.get, team_id)
     if team is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)

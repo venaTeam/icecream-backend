@@ -159,6 +159,45 @@ queueing above), `LETTERS_SQL` 571, `ALERTS_SQL` 334, `LOUDEST_SQL` 97, `APPLICA
 `RULE_GROUPS_SQL` 631, `LETTERS_SQL` 152, `PHASE_SQL` 95, `APPLICATIONS_SQL` 92, `FIND_WEEK_SQL` 56.
 In run 2 after: none over 135 ms p95 (`ALERTS_SQL` 134, `RULE_GROUPS_SQL` 50, `LOUDEST_SQL` 49).
 
+## Run 4: team screens read the team's folders (thin MVP, Task 2), 2026-12-05
+
+The app no longer reads Grafana's full rule list. A team screen reads the team's own folders (one
+ruler GET and one `get_folder` each), kept 60 s for the team, and adds two reads: the chosen week's
+newest alert of each rule (`RULE_LABELS_SQL`) and Icecream's deletes of the rules the team's folders
+don't hold (`RuleChanges.deleted_uids`). Lists no longer read folder permissions. The benchmark's
+Grafana mock answers each folder's ruler GET and title. The clock stands still, so each team's
+folders are read once, in the timed part for every team but the heavy one. Same data as above, re-seeded with
+admin's `--resume-seed --icecream --seed-only --heavy-teams 1 --heavy-identities 50000` (1,732 s).
+
+| Run | Route | p50 ms | p95 ms | max ms | Target | Met | Failed |
+|---|---|---:|---:|---:|---:|---|---:|
+| **4a. The brief's command** (`--requests 400 --concurrency 8`, heavy share 0.2) | Overview | 167.2 | 6,476.6 | 7,280.4 | 500 | no | 0 |
+| | Action plan | 106.0 | 6,253.2 | 7,090.3 | 500 | no | 0 |
+| | Alerts | 168.3 | 7,401.8 | 8,094.9 | 750 | no | 0 |
+| | Rules | 148.1 | 6,313.5 | 6,748.2 | 750 | no | 0 |
+| **4b. No extra share for the heavy team** (`--heavy-share 0`) | Overview | 125.8 | 276.0 | 1,699.9 | 500 | yes | 0 |
+| | Action plan | 109.4 | 267.9 | 2,090.9 | 500 | yes | 0 |
+| | Alerts | 147.3 | 330.5 | 3,152.8 | 750 | yes | 0 |
+| | Rules | 95.2 | 314.0 | 2,467.7 | 750 | yes | 0 |
+| **4c. The heavy team alone, one at a time** (`--heavy-share 1 --concurrency 1 --requests 40`) | Overview | 523.3 | 672.7 | 672.7 | 500 | no | 0 |
+| | Action plan | 531.6 | 605.4 | 605.4 | 500 | no | 0 |
+| | Alerts | 678.2 | 918.5 | 918.5 | 750 | no | 0 |
+| | Rules | 500.5 | 652.0 | 652.0 | 750 | yes | 0 |
+
+- **4a** is as run 1 after: the p95 is the heavy team's queue (its own p50 is 6.0 to 6.9 s). It took 73 s
+  (run 1 after: 68 s).
+- **4b** meets NF-1, as run 2 did. Its max (1.7 to 3.2 s) is the first open of a team, which in this
+  benchmark reads the mock's folders inside the timed part.
+- **4c** misses three routes that run 3 met (Overview 366 → 523 ms p50, Action plan 346 → 532,
+  Alerts 480 → 678, Rules 298 → 501). The new cost is `RULE_LABELS_SQL`: 164 ms p50 on the
+  50,000-alert week (2,500 rules and their messages). It runs beside the registry's reads, not
+  after them, which took about 30 ms off each route. For the other teams it is 5 to 6 ms p50.
+  `deleted_uids` is not called here: every seeded rule is in its team's folder, and it reads
+  only the uids the folders don't hold.
+- **To meet 4c**, one option is to label only the rules the team's folders don't hold (each row's
+  `application` and `component` would then come only for those), or to precompute the label in
+  admin's run. Both are a product call: the rows carry the BI meta today.
+
 ## Environment
 
 | | |

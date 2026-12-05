@@ -4,17 +4,17 @@ never fire, `cant_fire.py`) in its lane, and the v2 rules that need work.
 Pure: `build_plan` takes what the route reads. The alerts are the chosen week's, filtered by
 application (AP-5); a rule's lane, To do and state are today's (RS-6), so a rule that fired in an
 old week sits in the lane it is in now. Only Start here orders by the lane the week's own alerts
-call for (`review_lane`), which is the same until ICE-19. The caller's View (GR-2) decides the
-cards only: every total counts every rule, as the Rules screen does.
+call for (`review_lane`), which is the same until ICE-19. A list has no View filter: every card
+shows.
 """
 
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
 from icecream.contract.models import LaneColumn, Plan, PlanRow, State, Todo
-from icecream.rules import TeamRules, listed, viewable_uids
+from icecream.rules import NO_VIEW_CHECK, TeamRules, listed
 from icecream.states import (
     LANES,
     PlanCandidate,
@@ -41,13 +41,11 @@ def build_plan(
     week: Week | None,
     groups: Sequence[RuleGroup],
     latest: bool,
-    may_view: Mapping[str, bool],
     applications: Sequence[str] = (),
     app: str | None = None,
 ) -> Plan:
     """`groups` are the chosen week's (already filtered by `app`, the application), `week` None
-    the empty form for a team with no week, `may_view` has an answer for each of
-    `rules.folders`."""
+    the empty form for a team with no week."""
     alerts = v2_alerts = v2_meeting = 0
     fired: defaultdict[str, list[RuleGroup]] = defaultdict(list)  # one pass, not one a rule
     for group in groups:
@@ -68,9 +66,8 @@ def build_plan(
         if dead.facts.cant_fire and (app is None or application == app):
             fired.setdefault(dead.uid, [])
 
-    visible = set(viewable_uids(rules, may_view))
-    total: Counter[State] = Counter()  # rules in each lane or v2 state, the hidden ones too
-    lane_alerts = 0  # their v1 alerts (a v2 alert is in its category's bucket), hidden rules' too
+    total: Counter[State] = Counter()  # rules in each lane or v2 state
+    lane_alerts = 0  # their v1 alerts (a v2 alert is in its category's bucket)
     cards: defaultdict[State, list[PlanRow]] = defaultdict(list)
     review: list[PlanCandidate] = []
     for uid, mine in fired.items():
@@ -81,13 +78,11 @@ def build_plan(
         total[view.state] += 1
         if view.state in LANES:
             lane_alerts += sum(group.alerts for group in mine if group.schema == "v1")
-        if uid not in visible:
-            continue
         open_bits = view.facts.bits
         for group in mine:
             open_bits |= group.mask & ~view.facts.fixed_mask
         row = PlanRow(
-            rule=rules.row(uid, mine, may_view=may_view),
+            rule=rules.row(uid, mine, may_view=NO_VIEW_CHECK),
             # A fix is verified only once Check fixed exists (ICE-19).
             todo=V2_TODO.get(view.state) or todo(open_bits, view.state, verified=False),
             cycles=None

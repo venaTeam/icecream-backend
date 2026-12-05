@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Literal
 
 from alerts_bi_shared.db.connection import WebDatabasePool
@@ -21,11 +21,29 @@ from icecream.sql import utc_naive
 
 type AuditAction = Literal["edit_v1", "edit_v2", "delete", "delete_original"]
 
+# Which of the uids Icecream deleted. The uids come in as one JSON parameter, in the column's own
+# binary collation, and the join seeks `ix_rule_changes_rule` for each, a hint so that the table
+# is never scanned, however few its rows (test_query_plans.py).
+DELETED_UIDS_SQL = """SELECT DISTINCT c.rule_uid FROM OPENJSON(:uids)
+    WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS w
+JOIN rule_changes AS c WITH (FORCESEEK (ix_rule_changes_rule (rule_uid))) ON c.rule_uid = w.uid
+WHERE c.action = N'delete'"""
+
 
 class RuleChanges:
     def __init__(self, pool: WebDatabasePool, clock: Callable[[], float] = time.time) -> None:
         self._pool = pool
         self._clock = clock
+
+    def deleted_uids(self, uids: Collection[str]) -> set[str]:
+        """The uids Icecream deleted (a `delete` row), or raise `DatabaseUnavailableError`."""
+        try:
+            with self._pool.connect() as db:
+                rows = db.query(DELETED_UIDS_SQL, {"uids": json.dumps(list(uids))})
+        except Exception as exc:
+            log.warn("audit.sql", "A read of the deleted rules failed", exc=exc)
+            raise DatabaseUnavailableError from None
+        return {row["rule_uid"] for row in rows}
 
     def record(
         self,

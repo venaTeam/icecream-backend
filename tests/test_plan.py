@@ -11,7 +11,6 @@ import dataclasses
 from datetime import UTC, date, datetime, timedelta
 
 from icecream.contract.models import Plan, PlanRow
-from icecream.grafana.access import FolderViews
 from icecream.overview import build_overview
 from icecream.plan import build_plan
 from icecream.rules import TeamRules, rule_page, rules_page, team_uids
@@ -35,14 +34,13 @@ WEEK = Week("run-1", END - timedelta(days=7), END, date(2026, 11, 30))
 APPS = ["api-gw", "payments-db"]
 
 
-def plan(rules=None, week_groups=None, may_view=MAY, **kw) -> Plan:  # type: ignore[no-untyped-def]
+def plan(rules=None, week_groups=None, **kw) -> Plan:  # type: ignore[no-untyped-def]
     args = {"week": WEEK, "latest": True, "applications": APPS, **kw}
     return build_plan(
         rules or build(),
         args.pop("week"),
         groups() if week_groups is None else week_groups,
         args.pop("latest"),
-        may_view,
         **args,
     )
 
@@ -214,8 +212,9 @@ def test_the_lane_is_the_state_of_today() -> None:
 
 
 def test_a_deleted_or_migrated_rule_is_in_no_lane() -> None:
-    """AP-2: not migrated, not deleted. `lat` is gone from Grafana; `err` was migrated."""
-    result = plan(build(snapshot(without=(RULES["lat"].uid,))))
+    """AP-2: not migrated, not deleted. Icecream deleted `lat`; `err` was migrated."""
+    lat = RULES["lat"].uid
+    result = plan(build(snapshot(without=(lat,)), deleted=(lat,)))
 
     names = [name for rows in lane_titles(result).values() for name in rows]
     assert title("lat") not in names and title("err") not in names
@@ -225,7 +224,7 @@ def test_a_deleted_or_migrated_rule_is_in_no_lane() -> None:
 
 def test_the_section_head_counts_every_rule_and_alert_of_the_lanes() -> None:
     """AP-2: the head says how many rules fired in the four lanes and their alerts: the cards past
-    the eighth, the rules the caller may not View, and the other applications' filter (the groups
+    the eighth and the other applications' filter (the groups
     given are the chosen application's) all count; v2 rules and alerts with no rule do not."""
     rows = [
         ("a", 3),
@@ -244,12 +243,10 @@ def test_the_section_head_counts_every_rule_and_alert_of_the_lanes() -> None:
     rules = build(snapshot(*extra), latest=fired)
 
     result = plan(rules, fired)
-    hidden = plan(rules, fired, may_view={})
 
     assert sum(c.total for c in result.lanes) == result.lane_rules == 9
     assert len(result.lanes[2].rules) == 8  # the ninth card is not shown, and is counted
     assert result.lane_alerts == 16 + 4  # not the 7 of no rule
-    assert (hidden.lane_rules, hidden.lane_alerts) == (9, 20)  # View decides the cards only
     assert plan(rules, []).lane_rules == plan(rules, []).lane_alerts == 0
 
 
@@ -327,36 +324,16 @@ def test_a_team_with_no_week_is_the_empty_form() -> None:
     assert result.start == [] and [c.total for c in result.lanes] == [0, 0, 0, 0]
 
 
-def test_the_cards_leave_out_a_rule_the_caller_cannot_view() -> None:
-    """GR-2, W4: `disk` is in a folder the caller may not View: it is on no card and not in Start
-    here, but the lane's total counts it, and nothing of it is in the answer."""
-    result = plan(may_view={**MAY, "ckt-db": False})
+def test_a_card_shows_whoever_reads() -> None:
+    """A list has no View filter (Yarin, 2026-12-05): every rule of a lane is on a card."""
+    result = plan()
 
     assert [(c.lane, c.total, len(c.rules)) for c in result.lanes] == [
-        ("delete_first", 1, 0),
+        ("delete_first", 1, 1),
         ("fix_noise_first", 2, 2),
         ("review_first", 2, 2),
         ("ready_to_migrate", 1, 1),
     ]
-    assert titles(result.start) == [
-        title("restarts"),
-        "Worker crash loop",
-        title("lat"),
-        title("queue"),
-        title("nodemem"),
-    ]
-    assert "Postgres" not in result.model_dump_json() and RULES["disk"].uid not in str(result)
-    assert result.alerts == 13
-
-
-def test_a_folder_that_is_unknown_or_unasked_hides_its_rules_but_not_from_an_admin() -> None:
-    nobody = plan(may_view={})
-    admin = plan(may_view=FolderViews({}, admin=True))
-
-    assert [(c.total, len(c.rules)) for c in nobody.lanes] == [(1, 0), (2, 0), (2, 0), (1, 0)]
-    assert nobody.start == [] and nobody.alerts == 13
-    assert [(c.total, len(c.rules)) for c in admin.lanes] == [(1, 1), (2, 2), (2, 2), (1, 1)]
-    assert len(admin.start) == 5
 
 
 def test_an_alert_with_no_rule_is_in_the_total_and_on_no_card() -> None:
@@ -379,7 +356,7 @@ def test_a_rule_that_cant_fire_is_in_the_delete_lane_on_every_screen() -> None:
     card = next(row for row in column.rules if row.rule.uid == "dead")
     assert (card.todo, card.rule.problems, card.rule.alerts) == ("delete_rule", ["cant_fire"], 0)
     assert column.total == 2  # `disk` and the dead rule
-    page = rules_page(team(*TEAM_FOLDERS), rules, groups(), snapshot(dead), MAY)
+    page = rules_page(team(*TEAM_FOLDERS), rules, groups(), snapshot(dead))
     assert page.counts["delete_first"] == 2
     row = next(r for s in page.sections for r in s.rules if r.uid == "dead")
     assert (row.state, row.problems) == ("delete_first", ["cant_fire"])
@@ -410,5 +387,5 @@ def test_the_application_filter_applies_to_a_rule_that_cant_fire() -> None:
 
 def test_with_no_week_the_lane_totals_and_cards_agree() -> None:
     """The empty form (a team with no week): no card, so no rule counted either."""
-    result = plan(_dead("coupons"), week=None, week_groups=[], may_view={})
+    result = plan(_dead("coupons"), week=None, week_groups=[])
     assert all((column.total, column.rules) == (0, []) for column in result.lanes)

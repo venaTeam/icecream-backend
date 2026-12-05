@@ -193,7 +193,7 @@ def test_delete_v2(
 ) -> None:
     rule = original_rule(labels=v2_labels(), title="Checkout latency-v2")
     grafana.original.respond(json=rule)
-    grafana.list.respond(json=[rule])
+    grafana.serve(rule)
     deleting = grafana.delete(ORIGINAL)
     assert listed(client, team_id)[ORIGINAL]["schema"] == "v2"
 
@@ -305,7 +305,7 @@ def test_reopened_original_without_view_is_its_uid(
 ) -> None:
     """A21: the title of the original only for a caller who may View its folder."""
     copy = original_rule(uid=COPY, title="Checkout latency-v2", folderUID=DST, labels=v2_labels())
-    grafana.list.respond(json=[original_rule(), copy])
+    grafana.serve(original_rule(), copy)
     grafana.copy().respond(json=copy)
     grafana.delete(COPY)
     mock_permissions(mock, [grant("Edit", builtInRole="Editor")], DST)
@@ -567,18 +567,23 @@ def test_shared_rule_two_teams(
         ),
         "alice",
     )
-    publish(pool, team_id, "a", ORIGINAL, 3)
-    publish(pool, other.team_id, "b", ORIGINAL, 2)
-    grafana.delete(ORIGINAL)
+    # A uid of its own: `rule_changes` keeps every delete of this run's other tests.
+    shared = f"{ORIGINAL}-shared"
+    rule = original_rule(uid=shared)
+    grafana.serve(rule)
+    grafana.copy(shared).respond(json=rule)
+    publish(pool, team_id, "a", shared, 3)
+    publish(pool, other.team_id, "b", shared, 2)
+    grafana.delete(shared)
     for team in (team_id, other.team_id):  # the rule is in the list of both
-        assert ORIGINAL in listed(client, team)
-        assert page(client, team).status_code == 200
+        assert shared in listed(client, team)
+        assert page(client, team, shared).status_code == 200
 
-    response = delete(client, other.team_id)  # a team whose folders do not hold the rule
+    response = delete(client, other.team_id, shared)  # a team whose folders do not hold the rule
 
     assert response.status_code == 200, response.text
     assert response.json()["alerts"] == 2  # the team's own alerts of it
     for team in (team_id, other.team_id):
-        assert ORIGINAL not in listed(client, team)
-        gone = page(client, team)
+        assert shared not in listed(client, team)
+        gone = page(client, team, shared)
         assert error(gone) == (404, "rule_deleted", DELETED)

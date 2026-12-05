@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 import httpx
@@ -25,10 +26,36 @@ log = logging.getLogger(__name__)
 
 GRAFANA_TIMEOUT_SECONDS = 15.0
 ALERT_RULES_PATH = "/api/v1/provisioning/alert-rules"
+RULER_PATH = "/api/ruler/grafana/api/v1/rules"
 PAGE_SIZE = 1000
 FOLDER = "dash-folder"  # the `type` of a folder in a search hit
 GRAFANA_UNREACHABLE = "Grafana can't be reached. Try again."
 _JSON = "application/json"
+
+
+def ruler_rules(answer: Mapping[str, Any], folder_uid: str) -> list[dict[str, Any]]:
+    """Each rule of a ruler answer (`{folder title: [group, ...]}`) in the provisioning API's
+    shape, the one `rule_cache._live_rule` reads."""
+    return [
+        {
+            "uid": alert["uid"],
+            "title": alert["title"],
+            "folderUID": folder_uid,
+            "ruleGroup": group["name"],
+            "labels": rule.get("labels") or {},
+            "annotations": rule.get("annotations") or {},
+            "for": rule.get("for"),
+            "updated": alert.get("updated"),
+            "data": alert.get("data") or [],
+            "condition": alert.get("condition"),
+            "noDataState": alert.get("no_data_state"),
+            "execErrState": alert.get("exec_err_state"),
+        }
+        for groups in answer.values()
+        for group in groups
+        for rule in group.get("rules") or []
+        if (alert := rule.get("grafana_alert"))
+    ]
 
 
 class GrafanaClient:
@@ -126,6 +153,17 @@ class GrafanaClient:
         if not isinstance(rules, list):
             raise TypeError("Grafana returned a non-list for the alert rules")
         return rules
+
+    async def get_folder_rules(self, folder_uid: str) -> list[dict[str, Any]]:
+        """The folder's rules, in the provisioning API's shape: one ruler request. A folder
+        Grafana doesn't have has none."""
+        path = f"{RULER_PATH}/{quote_component(folder_uid)}"
+        status, body = await self._request(path)
+        # Grafana 12.3 answers a folder it doesn't have with 403 here.
+        if status == 404 or (status == 403 and not await self._folder_exists(folder_uid)):
+            return []
+        self._check(status, path, "fetch folder rules")
+        return ruler_rules(json.loads(body), folder_uid)
 
     async def list_rules_in_folder(self, folder_uid: str) -> list[dict[str, Any]]:
         return [rule for rule in await self.list_rules() if rule.get("folderUID") == folder_uid]

@@ -15,8 +15,9 @@ Then here:
         --output out/icecream-reads.json
 
 The app runs in this process behind httpx.ASGITransport, on a real session (login and the sessions
-table). Grafana is a respx mock that lists 5,000 rules (generic titles), and the clock stands
-still, so the rule list is read once and Grafana's own time stays out of the numbers, as NF-1 asks.
+table). Grafana is a respx mock of 5,000 rules (generic titles) that answers each team folder's
+ruler GET and title, and the clock stands still, so each team's folders are read once (the 60 s
+team cache) and Grafana's own time stays out of the numbers, as NF-1 asks.
 SQL_HOST, SQL_USER, SQL_PASSWORD and SQL_TEST_DATABASE name the server, as for the integration tests.
 """
 
@@ -29,6 +30,7 @@ import math
 import os
 import platform
 import random
+import re
 import subprocess
 import sys
 import time
@@ -196,6 +198,35 @@ def grafana_rules(teams: list[Team], folders: dict[str, str]) -> list[dict[str, 
     return rules
 
 
+def ruler_answer(rules: list[dict[str, Any]]) -> dict[str, Any]:
+    """Grafana 12's ruler answer for one folder's rules, in one group."""
+    return {
+        "bench": [
+            {
+                "name": "g",
+                "interval": "1m",
+                "rules": [
+                    {
+                        "for": "5m",
+                        "labels": rule["labels"],
+                        "annotations": rule["annotations"],
+                        "grafana_alert": {
+                            "uid": rule["uid"],
+                            "title": rule["title"],
+                            "namespace_uid": rule["folderUID"],
+                            "rule_group": "g",
+                            "condition": rule["condition"],
+                            "data": rule["data"],
+                            "updated": rule["updated"],
+                        },
+                    }
+                    for rule in rules
+                ],
+            }
+        ]
+    }
+
+
 def mock_grafana(mock: respx.MockRouter, rules: list[dict[str, Any]], folders: list[str]) -> None:
     mock.get(f"{GRAFANA}/api/org").respond(json={"id": 1, "name": "Main"})
     mock.get(f"{GRAFANA}/api/user").respond(
@@ -205,9 +236,17 @@ def mock_grafana(mock: respx.MockRouter, rules: list[dict[str, Any]], folders: l
     mock.get(f"{GRAFANA}/api/user/orgs").respond(
         json=[{"orgId": 1, "name": "Main", "role": "Admin"}]  # an org Admin may View every folder
     )
-    mock.get(f"{GRAFANA}/api/v1/provisioning/alert-rules").respond(json=rules)
-    mock.get(f"{GRAFANA}/api/search").respond(
-        json=[{"uid": uid, "title": uid, "type": "dash-folder"} for uid in folders]
+    # A team screen reads each team folder: its rules (the ruler), then its title.
+    answers: dict[str, dict[str, Any]] = {uid: ruler_answer([]) for uid in folders}
+    for rule in rules:
+        answers.setdefault(rule["folderUID"], ruler_answer([]))["bench"][0]["rules"].extend(
+            ruler_answer([rule])["bench"][0]["rules"]
+        )
+    mock.get(
+        url__regex=rf"^{re.escape(GRAFANA)}/api/ruler/grafana/api/v1/rules/(?P<uid>[^/?]+)$"
+    ).mock(side_effect=lambda _request, uid: httpx.Response(202, json=answers.get(uid, {})))
+    mock.get(url__regex=rf"^{re.escape(GRAFANA)}/api/folders/(?P<uid>[^/?]+)$").mock(
+        side_effect=lambda _request, uid: httpx.Response(200, json={"uid": uid, "title": uid})
     )
 
 

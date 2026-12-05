@@ -289,7 +289,7 @@ class IcecreamBackend:
         folder = await self._folder(folder_url)
         services = self._services
         try:
-            snapshot = await services.rule_cache.snapshot()
+            snapshot = await services.list_cache.snapshot()
             rules = [rule for rule in snapshot.rules.values() if rule.folder_uid == folder]
             # Not in the folder list, which may be 10 minutes old: ask Grafana, once.
             if (
@@ -349,7 +349,7 @@ class IcecreamBackend:
         rule with no folder."""
         if self._viewable is None:
             try:
-                snapshot = await self._services.rule_cache.snapshot()
+                snapshot = await self._services.list_cache.snapshot()
             except Exception as exc:
                 raise _tool_error(exc) from exc
             rules = [rule for rule in snapshot.rules.values() if rule.folder_uid]

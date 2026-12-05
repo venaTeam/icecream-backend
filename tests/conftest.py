@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -30,6 +31,7 @@ USER_ID = 42
 ADMIN_TOKEN = "glsa_admin"
 STATUS_TOKEN = "status-token-0123"
 RULES = f"{GRAFANA}/api/v1/provisioning/alert-rules"
+RULER = f"{GRAFANA}/api/ruler/grafana/api/v1/rules"
 DAY = 86400.0
 
 # Same shape as the real schema: an exact-value label, the operator label, a
@@ -82,7 +84,7 @@ class FakeDb:
         self.missing = missing
         self.sql: list[str] = []
 
-    def query(self, sql: str) -> list[dict[str, object]]:
+    def query(self, sql: str, params: object = None) -> list[dict[str, object]]:
         self.sql.append(sql)
         if any(f"FROM [{table}]" in sql for table in self.missing):
             raise ProgrammingError(sql, None, Exception("Invalid object name"))
@@ -263,3 +265,56 @@ def grafana_rule(
         "provenance": "",
         "updated": "2026-01-01T00:00:00Z",
     }
+
+
+def ruler_answer(rules: list[dict[str, Any]], folder: str) -> dict[str, Any]:
+    """Grafana 12's ruler answer for one folder: its rules (`grafana_rule`'s shape) in one group."""
+    mine = [
+        {
+            "for": rule.get("for", "5m"),
+            "labels": rule.get("labels") or {},
+            "annotations": rule.get("annotations") or {},
+            "grafana_alert": {
+                "uid": rule["uid"],
+                "title": rule["title"],
+                "namespace_uid": folder,
+                "rule_group": rule.get("ruleGroup", "g"),
+                "condition": rule.get("condition", "A"),
+                "data": rule.get("data") or [],
+                "updated": rule.get("updated", ""),
+                "no_data_state": "NoData",
+                "exec_err_state": "Error",
+            },
+        }
+        for rule in rules
+        if rule["folderUID"] == folder
+    ]
+    return {folder: [{"name": "g", "interval": "1m", "rules": mine}]} if mine else {}
+
+
+def mock_ruler(
+    mock: respx.MockRouter,
+    rules: list[dict[str, Any]],
+    titles: dict[str, str],
+    *,
+    others_404: bool = True,
+) -> tuple[respx.Route, respx.Route | None]:
+    """Grafana as a team read sees it: each folder's ruler answer, read from `rules` (a list the
+    test may change), and its title from `titles` (a folder not there is 404). With `others_404`
+    False the titles are one route each, so a test may still mock another folder itself."""
+
+    def ruler(_request: httpx.Request, folder: str) -> httpx.Response:
+        return httpx.Response(202, json=ruler_answer(rules, folder))
+
+    def folder_of(_request: httpx.Request, folder: str) -> httpx.Response:
+        if folder not in titles:
+            return httpx.Response(404, json={"message": "folder not found"})
+        return httpx.Response(200, json={"uid": folder, "title": titles[folder]})
+
+    ruled = mock.get(url__regex=rf"^{re.escape(RULER)}/(?P<folder>[^/?]+)$").mock(side_effect=ruler)
+    if not others_404:
+        for uid, title in titles.items():
+            mock.get(f"{GRAFANA}/api/folders/{uid}").respond(json={"uid": uid, "title": title})
+        return ruled, None
+    folders = mock.get(url__regex=rf"^{re.escape(GRAFANA)}/api/folders/(?P<folder>[^/?]+)$")
+    return ruled, folders.mock(side_effect=folder_of)

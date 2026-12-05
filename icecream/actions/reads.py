@@ -22,6 +22,7 @@ from icecream.contract.models import (
     RuleRow,
 )
 from icecream.errors import ADMIN_ERROR, COMPLIANCE_FAILED, ApiError
+from icecream.grafana import rule_cache
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.client import GRAFANA_UNREACHABLE, GrafanaClient
 from icecream.grafana.errors import GrafanaAdminAuthError, RuleNotFoundError, failure
@@ -109,11 +110,9 @@ async def _may_view(access: FolderAccess, folder_uid: str) -> bool:
         raise unavailable(exc) from exc
 
 
-async def _live_rule(services: Services, uid: str, *, fresh: bool) -> LiveRule:
-    """The rule from the cache; from Grafana when it is not there or `fresh`, and then it goes
-    into the cache (NF-2). 404 `rule_deleted` when Grafana has none."""
-    if not fresh and (cached := (await services.rule_cache.snapshot()).rules.get(uid)):
-        return cached
+async def _live_rule(services: Services, uid: str) -> LiveRule:
+    """The rule from Grafana, fresh; it goes into the cache (NF-2). 404 `rule_deleted` when
+    Grafana has none."""
     try:
         raw = await services.admin.get_rule(uid)
     except RuleNotFoundError:
@@ -156,7 +155,7 @@ async def resolve(services: Services, caller: Caller, url: str) -> Resolved:
     uid = None if folder_shaped else parse_rule_uid(value)
     if uid is None:
         raise ApiError(400, "not_grafana", NOT_GRAFANA)
-    rule = await _live_rule(services, uid, fresh=False)
+    rule = await _live_rule(services, uid)
     if not await _may_view(access, rule.folder_uid):
         raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
     if rule.schema == "v1" and (copy := await live_copy(services, uid)) is not None:
@@ -168,28 +167,32 @@ async def folder_rules(
     services: Services, caller: Caller, team_id: str, folder_uid: str
 ) -> FolderRules:
     """MG-9: the folder's rules in two lanes, with the team's states. The folder may be any
-    folder, not only the team's."""
+    folder, not only the team's: a team folder is read from the team's snapshot, another with one
+    `get_folder_rules` and one `get_folder`."""
     team = await get_team(services, team_id)
     # The View check first: for a caller who may not, an unknown folder and a hidden one answer
     # alike (no hint which UIDs exist).
     access = FolderAccess(services.admin, caller, services.view_cache)
     if not await _may_view(access, folder_uid):
         raise ApiError(403, "folder_access", FOLDER_NEEDS_ACCESS)
-    snapshot = await services.rule_cache.snapshot()
-    in_folder = [uid for uid, rule in snapshot.rules.items() if rule.folder_uid == folder_uid]
-    title = snapshot.folders.get(folder_uid)
-    if title is None and not in_folder:
-        # Not in the folder list, which may be 10 minutes old: ask Grafana, once.
+    others: list[LiveRule] = []
+    title: str | None = None
+    if folder_uid not in team.folder_uids:
         try:
+            others = [
+                rule_cache._live_rule(raw)
+                for raw in await services.admin.get_folder_rules(folder_uid)
+            ]
             title = await services.admin.get_folder(folder_uid)
         except Exception as exc:
             raise unavailable(exc) from exc
-        if title is None:
-            raise ApiError(404, "not_found", FOLDER_NOT_FOUND)
-
-    rules, snapshot, latest, _week = await load_team_rules(services, team, None, extra=in_folder)
-    # A rule deleted between the two snapshot reads is gone from the page, not a 500.
-    in_folder = [uid for uid in in_folder if uid in snapshot.rules]
+    rules, snapshot, latest, _week = await load_team_rules(
+        services, team, None, opened_folder=others
+    )
+    in_folder = [uid for uid, rule in snapshot.rules.items() if rule.folder_uid == folder_uid]
+    title = title or snapshot.folders.get(folder_uid)
+    if title is None and not in_folder:
+        raise ApiError(404, "not_found", FOLDER_NOT_FOUND)
     may_view = await access.can_view_all(
         {folder_uid}.union(*(rules.folders_of(uid) for uid in in_folder))
     )
@@ -252,13 +255,13 @@ async def rule_form(services: Services, caller: Caller, team_id: str, uid: str) 
     Grafana's now), the week's alerts of the rule (MG-4) and the operator the server will use
     (MG-5)."""
     team = await get_team(services, team_id)
-    rule = await _live_rule(services, uid, fresh=True)
+    rule = await _live_rule(services, uid)
     access = FolderAccess(services.admin, caller, services.view_cache)
     if not await _may_view(access, rule.folder_uid):
         raise ApiError(403, "folder_access", RULE_NEEDS_ACCESS)
 
     schema = await get_standard(services)
-    rules, _snapshot, groups, week = await load_team_rules(services, team, None, extra=[uid])
+    rules, _snapshot, groups, week = await load_team_rules(services, team, None, opened=rule)
     may_view = await access.can_view_all({rule.folder_uid, *rules.folders_of(uid)})
     alerts = (
         []

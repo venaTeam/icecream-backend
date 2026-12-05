@@ -308,7 +308,7 @@ async def context_search(
         return error_response(400, "bad_request", bad_query)
     if not runtime.may_search(caller.login, time.monotonic()):
         return error_response(429, "busy", BUSY_MESSAGE)
-    snapshot = await services.rule_cache.snapshot()
+    snapshot = await services.list_cache.snapshot()
     titles = snapshot.folders
     needle = text.casefold()
 

@@ -21,6 +21,8 @@ class LiveMigrations:
     copy_of: Mapping[str, MigrationRow]
     # Live copies made with New v2 rule, from no original.
     created_new: frozenset[str]
+    # Each of those -> the record that made it (its title, when Grafana's isn't read).
+    made: Mapping[str, MigrationRow]
 
 
 def live_migrations(rows: Iterable[MigrationRow], live_uids: Collection[str]) -> LiveMigrations:
@@ -29,7 +31,7 @@ def live_migrations(rows: Iterable[MigrationRow], live_uids: Collection[str]) ->
     live = frozenset(live_uids)
     migrated: dict[str, MigrationRow] = {}
     copy_of: dict[str, MigrationRow] = {}
-    created_new: set[str] = set()
+    made: dict[str, MigrationRow] = {}
     # A later record replaces an earlier one: by date, then id (an imported row's id says nothing).
     for row in sorted(rows, key=lambda row: (row.migrated_at, row.id)):
         copy = row.created_uid
@@ -39,8 +41,8 @@ def live_migrations(rows: Iterable[MigrationRow], live_uids: Collection[str]) ->
             migrated[row.original_uid] = row
             copy_of[copy] = row
         if row.created_via == "create":
-            created_new.add(copy)
-    return LiveMigrations(migrated, copy_of, frozenset(created_new))
+            made[copy] = row
+    return LiveMigrations(migrated, copy_of, frozenset(made), made)
 
 
 def migration_ref(row: MigrationRow, title: str | None = None) -> MigrationRef:

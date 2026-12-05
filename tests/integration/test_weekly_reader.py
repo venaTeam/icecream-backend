@@ -11,7 +11,7 @@ import pytest
 from alerts_bi_shared.db.connection import WebDatabasePool
 
 from icecream.states import Bit
-from icecream.weekly import RuleGroup, WeeklyReader, WeekNotFound
+from icecream.weekly import RuleGroup, WeeklyReader, WeekNotFound, label_of
 from tests.integration.test_rules_route import (
     PREFIX,
     WEEK_1,
@@ -156,3 +156,60 @@ def test_a_rules_alerts_most_events_first(pool: WebDatabasePool, reader: WeeklyR
     assert "sk-MESSAGE" not in repr(second)  # a message never reaches a log by its repr
     assert reader.rule_alerts(f"{PREFIX}a-run", f"{PREFIX}nothing") == []
     assert reader.rule_alerts(f"{PREFIX}a-gone", f"{PREFIX}a") == []  # withdrawn
+
+
+def _at(rows: list[dict[str, object]], day: int) -> list[dict[str, object]]:
+    return [{**row, "last_seen": datetime(2026, 11, day, 9, 0)} for row in rows]
+
+
+def test_rule_with_two_applications_sits_under_its_newest_alert(
+    pool: WebDatabasePool,  # noqa: F811
+    reader: WeeklyReader,
+) -> None:
+    """A rule is labelled once, by the message, application and component of its newest alert."""
+    team_id = make_team(pool, "Icecream IT W-labels")
+    publish(
+        pool,
+        team_id,
+        "labels",
+        WEEK_2,
+        [
+            *_at(alert("kafka-broker-down", app="orders-consumer", message="Old text"), 24),
+            *_at(
+                alert(
+                    "kafka-broker-down",
+                    app="payments-api",
+                    component="broker",
+                    message="Broker down",
+                ),
+                28,
+            ),
+            *_at(alert("orders-consumer-lag", schema="v2", component="consumer"), 26),
+            *alert(None, message="no rule"),
+        ],
+    )
+    run_id = f"{PREFIX}labels"
+
+    labels = reader.rule_labels(run_id)
+
+    broker = labels[f"{PREFIX}kafka-broker-down"]
+    assert (broker.application, broker.component, broker.message, broker.alert_schema) == (
+        "payments-api",
+        "broker",
+        "Broker down",
+        "v1",
+    )
+    assert set(labels) == {f"{PREFIX}kafka-broker-down", f"{PREFIX}orders-consumer-lag"}
+    assert reader.rule_labels(f"{PREFIX}no-such-run") == {}
+
+
+def test_empty_message_labels_the_rule_by_uid(
+    pool: WebDatabasePool,  # noqa: F811
+    reader: WeeklyReader,
+) -> None:
+    team_id = make_team(pool, "Icecream IT W-blank")
+    publish(pool, team_id, "blank", WEEK_2, alert("orders-consumer-lag", message="  "))
+
+    label = reader.rule_labels(f"{PREFIX}blank")[f"{PREFIX}orders-consumer-lag"]
+
+    assert label_of(label) == f"{PREFIX}orders-consumer-lag"

@@ -25,16 +25,16 @@ from fastapi.testclient import TestClient
 
 from icecream.config import Settings
 from icecream.contract.models import Plan
-from icecream.grafana.access import FolderViews
 from icecream.plan import build_plan
 from icecream.registry.store import SqlRegistry
 from icecream.sql import open_pool
 from icecream.states import LANES, Bit
-from tests.conftest import GRAFANA, FakeClock, mock_permissions
+from tests.conftest import FakeClock, mock_permissions
 from tests.fixtures.mock_checkout import RULES
 from tests.integration.test_overview_route import local_pool, stack_rules
 from tests.integration.test_rules_route import (
     PREFIX,
+    RUN,
     WEEK_1,
     WEEK_2,
     Grafana,
@@ -42,6 +42,7 @@ from tests.integration.test_rules_route import (
     client,  # noqa: F401 (a fixture: an org Admin)
     clock,  # noqa: F401 (a fixture)
     grafana,  # noqa: F401 (a fixture)
+    icecream_deleted,
     make_team,
     sign_in,  # noqa: F401 (a fixture)
     sql_settings,  # noqa: F401 (a fixture)
@@ -60,6 +61,11 @@ pytestmark = pytest.mark.integration
 PL = f"{PREFIX}pl-"
 API, DB = f"{PL}api", f"{PL}db"
 VIEWABLE = [grant("View", builtInRole="Viewer")]
+LOST = f"lost-{RUN}"  # a rule Icecream deleted
+
+
+def lost(pool: WebDatabasePool) -> None:
+    icecream_deleted(pool, f"{PREFIX}{rule(LOST)}")
 
 
 def clean(pool: WebDatabasePool) -> None:
@@ -218,10 +224,11 @@ def test_lane_totals_equal_alerts(
         *alert(rule("lat"), Bit.HEARTBEAT),  # a rule in two lanes counts once, in the first
         *alert(rule("disk"), Bit.HIDDEN_IN_PANEL),
         *alert(rule("orig"), 0),
-        *alert(rule("lost"), Bit.HEARTBEAT, n=2),  # fired once and was deleted from Grafana
+        *alert(rule(LOST), Bit.HEARTBEAT, n=2),  # fired once, and Icecream deleted it
         *[row for name in quiet for row in alert(rule(name), 0, events=len(name))],
     ]
     publish(pool, team_id, "totals", WEEK_2, rows)
+    lost(pool)
 
     plan = read(client, team_id).json()
     states = {
@@ -276,15 +283,16 @@ def test_the_section_head_equals_what_alerts_finds_in_the_four_lanes(
         [
             *alert(rule("lat"), Bit.GENERIC_MESSAGE, n=2, app="shop"),
             *alert(rule("lat"), Bit.HEARTBEAT, app="cart"),
-            *alert(rule("disk"), Bit.HEARTBEAT, n=3, app="cart"),  # in DB: hidden from the viewer
+            *alert(rule("disk"), Bit.HEARTBEAT, n=3, app="cart"),  # in DB: the viewer may not View
             *alert(rule("noise"), Bit.STUCK, app="shop"),
             *alert(rule("quiet"), 0, n=2, app="shop"),
             *alert(rule("orig"), 0, app="shop"),  # migrated: in no lane
-            *alert(rule("lost"), Bit.HEARTBEAT, app="shop"),  # deleted: in no lane
+            *alert(rule(LOST), Bit.HEARTBEAT, app="shop"),  # deleted: in no lane
             *alert(rule("msg"), Bit.GENERIC_MESSAGE, schema="v2", app="shop"),
             *alert(None, Bit.STUCK, n=2, app="shop"),
         ],
     )
+    lost(pool)
     mock_permissions(mock, VIEWABLE, API)
     mock_permissions(mock, [], DB)
 
@@ -306,23 +314,20 @@ def test_the_section_head_equals_what_alerts_finds_in_the_four_lanes(
         body = response.json()
         return int(body["found"]["alerts"] - body["visible"])
 
-    # The head counts every rule, hidden or not. The Viewer is first: the app keeps what a login
-    # may View for 30 s, and an Admin's answers, all yes, would be the Viewer's after them.
+    # The head counts every rule; a list has no View filter, so the Viewer reads the Admin's.
     for role in ("Viewer", "Admin"):
         caller = sign_in(role)
-        for app, rules_in_lanes, alerts_in_lanes, no_rule, disk in (
-            (None, 4, 9, 2, 3),  # lat, disk, noise, quiet; 3 + 3 + 1 + 2
-            ("shop", 3, 5, 2, 0),  # lat's two, noise's, quiet's two
-            ("cart", 2, 4, 0, 3),  # lat's one, disk's three
-            ("nobody", 0, 0, 0, 0),
+        for app, rules_in_lanes, alerts_in_lanes, no_rule in (
+            (None, 4, 9, 2),  # lat, disk, noise, quiet; 3 + 3 + 1 + 2
+            ("shop", 3, 5, 2),  # lat's two, noise's, quiet's two
+            ("cart", 2, 4, 0),  # lat's one, disk's three
+            ("nobody", 0, 0, 0),
         ):
             body = read(caller, team_id, "" if app is None else f"?app={app}").json()
             assert sum(c["total"] for c in body["lanes"]) == body["lane_rules"] == rules_in_lanes
             assert body["lane_alerts"] == alerts_in_lanes, app
             assert in_lanes(caller, app) == body["lane_alerts"] + no_rule, app
-            # The Viewer is really one: disk's alerts are not shown to him. If a login's cached
-            # answers made him an Admin the loop would prove nothing about hidden rules.
-            assert hidden(caller, app) == (disk if role == "Viewer" else 0), (role, app)
+            assert hidden(caller, app) == 0, (role, app)
 
 
 def test_the_application_filter_counts_only_that_app(
@@ -390,10 +395,11 @@ def test_an_old_week_is_planned_in_the_lanes_of_today(
         WEEK_1,
         [
             *alert(rule("lat"), Bit.HEARTBEAT, n=3),
-            *alert(rule("lost"), Bit.HEARTBEAT),
+            *alert(rule(LOST), Bit.HEARTBEAT),
             *alert(rule("moved"), 0),
         ],
     )
+    lost(pool)
     publish(pool, team_id, "old-2", WEEK_2, alert(rule("lat"), 0))
 
     old = read(client, team_id, f"?week={WEEK_1.date()}").json()
@@ -463,46 +469,22 @@ def hidden_team(pool: WebDatabasePool, grafana: Grafana) -> str:
     return team_id
 
 
-def test_the_cards_leave_out_a_rule_the_caller_cannot_view(
+def test_a_viewer_sees_every_card_with_no_permission_read(
     sign_in: Callable[[str], TestClient],
     mock: respx.MockRouter,
     pool: WebDatabasePool,
     grafana: Grafana,
 ) -> None:
-    """GR-2, W4: a rule in a folder the caller may not View is on no card, in no list, and its
-    title is nowhere; the lane totals and `alerts` still count it."""
+    """A list has no View filter (Yarin, 2026-12-05): `secret` and `hush`, in a folder the Viewer
+    may not View, are on their cards as for an Admin, and no permission is read."""
     team_id = hidden_team(pool, grafana)
-    mock_permissions(mock, VIEWABLE, API)
-    mock_permissions(mock, [], DB)
-
-    viewer = read(sign_in("Viewer"), team_id)
-
-    body = viewer.json()
-    assert lanes(body) == {
-        "delete_first": (1, []),
-        "fix_noise_first": (0, []),
-        "review_first": (1, ["lat"]),
-        "ready_to_migrate": (0, []),
-    }
-    assert titles(body["start"]) == ["lat"] and body["v2"] == []
-    assert body["alerts"] == 4 and (body["v2_alerts"], body["v2_meeting"]) == (1, 0)
-    assert "secret" not in viewer.text and "hush" not in viewer.text
-
-
-def test_a_folder_that_cannot_be_checked_hides_its_rules(
-    sign_in: Callable[[str], TestClient],
-    mock: respx.MockRouter,
-    pool: WebDatabasePool,
-    grafana: Grafana,
-) -> None:
-    team_id = hidden_team(pool, grafana)
-    for folder in (API, DB):
-        mock.get(f"{GRAFANA}/api/access-control/folders/{folder}").respond(500)
+    permissions = [mock_permissions(mock, VIEWABLE, API), mock_permissions(mock, [], DB)]
 
     body = read(sign_in("Viewer"), team_id).json()
 
-    assert [(c["total"], c["rules"]) for c in body["lanes"]] == [(1, []), (0, []), (1, []), (0, [])]
-    assert body["start"] == [] and body["v2"] == [] and body["alerts"] == 4
+    assert lanes(body)["delete_first"] == (1, ["secret"])
+    assert titles(body["start"]) == ["secret", "lat"] and titles(body["v2"]) == ["hush"]
+    assert [route.call_count for route in permissions] == [0, 0]
 
 
 def test_an_org_admin_sees_every_card(
@@ -640,7 +622,6 @@ def test_plan_route_equals_mock() -> None:
                 week,
                 groups,
                 True,
-                FolderViews({}, admin=True),
                 weekly.applications(week.run_id),
             )
     finally:

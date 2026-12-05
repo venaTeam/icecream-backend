@@ -1,18 +1,22 @@
-"""The rule and folder cache: one Grafana request at a time, the last list kept when it fails."""
+"""The rule caches: the team cache (a team's folders, read on open, 60 s per team) and the full
+list the assistant still reads until it reads the team's folders too. One Grafana read at a time,
+the last answer kept when one fails."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
 import respx
 
 from icecream.errors import ApiError
+from icecream.grafana import rule_cache
 from icecream.grafana.client import GrafanaClient
-from icecream.grafana.rule_cache import GrafanaUnavailable, RuleCache
+from icecream.grafana.rule_cache import GrafanaUnavailable, RuleCache, TeamRuleCache
+from icecream.teams import TeamRecord
 from tests.conftest import ADMIN_TOKEN, GRAFANA, RULES, FakeClock, grafana_rule
 
 FOLDERS = f"{GRAFANA}/api/search"  # nested folders too; /api/folders lists the root only
@@ -147,7 +151,7 @@ def test_put_and_drop_during_a_failed_refresh_survive(
     asyncio.run(scenario())
 
 
-def test_no_list_yet_is_502(cache: RuleCache, rules: respx.Route) -> None:
+def test_no_list_yet_is_503(cache: RuleCache, rules: respx.Route) -> None:
     async def slow_failure(_request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(0.01)
         return httpx.Response(500, text=SECRET_BODY)
@@ -163,7 +167,7 @@ def test_no_list_yet_is_502(cache: RuleCache, rules: respx.Route) -> None:
     error = results[0]
     assert isinstance(error, ApiError)
     assert (error.status, error.error, error.message) == (
-        502,
+        503,
         "grafana_unavailable",
         "Grafana can't be reached. Try again.",
     )
@@ -331,3 +335,202 @@ def test_a_rule_whose_query_can_never_fire_is_marked(cache: RuleCache, rules: re
         assert (snap.rules["r3"].cant_fire, snap.rules["r4"].cant_fire) == (True, False)
 
     asyncio.run(scenario())
+
+
+# The team cache: each team's folders, read when a screen opens, kept 60 s for the team.
+
+
+class FakeAdmin:
+    """`get_folder_rules` and `get_folder` of a Grafana whose folders are `rules` (folder -> its
+    rules); each call is recorded. `gate`, when set, holds every rule read until it is set."""
+
+    def __init__(self, rules: dict[str, list[dict[str, Any]]]) -> None:
+        self.rules, self.calls, self.failing = rules, [], set[str]()
+        self.gate: asyncio.Event | None = None
+
+    async def get_folder_rules(self, folder: str) -> list[dict[str, Any]]:
+        self.calls.append(("rules", folder))
+        if self.gate is not None:
+            await self.gate.wait()
+        if folder in self.failing:
+            raise httpx.ConnectError("refused")
+        return self.rules.get(folder, [])
+
+    async def get_folder(self, folder: str) -> str | None:
+        self.calls.append(("folder", folder))
+        return folder.upper() if folder in self.rules else None
+
+
+def kafka_team(*folders: str, team_id: str = "kafka") -> TeamRecord:
+    return TeamRecord(
+        team_id=team_id,
+        name=team_id,
+        v1_operators=[],
+        v2_operators=[],
+        folders=[],
+        version=1,
+        folder_uids=list(folders),
+    )
+
+
+@pytest.fixture
+def admin() -> FakeAdmin:
+    return FakeAdmin(
+        {
+            "kafka-ops": [
+                grafana_rule("kafka-broker-down", "Kafka broker down", folder="kafka-ops")
+            ],
+            "orders": [grafana_rule("orders-consumer-lag", "Orders consumer lag", folder="orders")],
+        }
+    )
+
+
+@pytest.fixture
+def team_cache(admin: FakeAdmin, clock: FakeClock) -> TeamRuleCache:
+    return TeamRuleCache(cast(GrafanaClient, admin), clock)
+
+
+def test_a_team_reads_its_folders_one_after_another_then_nothing_for_60_s(
+    team_cache: TeamRuleCache, admin: FakeAdmin, clock: FakeClock
+) -> None:
+    team = kafka_team("kafka-ops", "orders", "gone")
+
+    async def scenario() -> None:
+        first = await team_cache.snapshot(team)
+        assert set(first.rules) == {"kafka-broker-down", "orders-consumer-lag"}
+        assert first.folders == {"kafka-ops": "KAFKA-OPS", "orders": "ORDERS"}  # `gone`: no title
+        clock.advance(59)
+        assert await team_cache.snapshot(kafka_team("kafka-ops", "orders", "gone")) is first
+        clock.advance(1)
+        assert await team_cache.snapshot(team) is not first
+
+    asyncio.run(scenario())
+
+    one_read = [(kind, f) for f in ("kafka-ops", "orders", "gone") for kind in ("rules", "folder")]
+    assert admin.calls == one_read * 2
+
+
+def test_teams_are_kept_apart_and_new_folders_are_read_at_once(
+    team_cache: TeamRuleCache, admin: FakeAdmin
+) -> None:
+    async def scenario() -> None:
+        kafka = await team_cache.snapshot(kafka_team("kafka-ops"))
+        orders = await team_cache.snapshot(kafka_team("orders", team_id="orders"))
+        assert (set(kafka.rules), set(orders.rules)) == (
+            {"kafka-broker-down"},
+            {"orders-consumer-lag"},
+        )
+        both = await team_cache.snapshot(kafka_team("kafka-ops", "orders"))  # a folder added
+        assert set(both.rules) == {"kafka-broker-down", "orders-consumer-lag"}
+
+    asyncio.run(scenario())
+
+    assert len(admin.calls) == 2 + 2 + 4
+
+
+def test_concurrent_opens_of_a_team_wait_for_one_read(
+    team_cache: TeamRuleCache, admin: FakeAdmin
+) -> None:
+    async def scenario() -> list[Any]:
+        admin.gate = asyncio.Event()
+        opens = [
+            asyncio.create_task(team_cache.snapshot(kafka_team("kafka-ops"))) for _ in range(5)
+        ]
+        await asyncio.sleep(0)
+        admin.gate.set()
+        return await asyncio.gather(*opens)
+
+    snapshots = asyncio.run(scenario())
+
+    assert admin.calls == [("rules", "kafka-ops"), ("folder", "kafka-ops")]
+    assert all(s is snapshots[0] for s in snapshots)
+
+
+def test_a_failed_read_keeps_nothing_and_serves_the_last_snapshot_stale_for_one_ttl(
+    team_cache: TeamRuleCache, admin: FakeAdmin, clock: FakeClock
+) -> None:
+    team = kafka_team("kafka-ops", "orders")
+
+    async def scenario() -> None:
+        first = await team_cache.snapshot(team)
+        admin.rules["kafka-ops"] = []  # a change that must not be half-kept
+        admin.failing.add("orders")
+        clock.advance(61)
+        stale = await team_cache.snapshot(team)
+        assert stale.stale and stale.as_of == first.as_of and stale.rules == first.rules
+        calls = len(admin.calls)
+        clock.advance(59)
+        assert await team_cache.snapshot(team) is stale and len(admin.calls) == calls
+        admin.failing.clear()
+        clock.advance(1)
+        fresh = await team_cache.snapshot(team)
+        assert not fresh.stale and set(fresh.rules) == {"orders-consumer-lag"}
+
+    asyncio.run(scenario())
+
+
+def test_a_team_never_read_is_503_and_waiting_opens_share_the_failure(
+    team_cache: TeamRuleCache, admin: FakeAdmin
+) -> None:
+    admin.failing.add("orders")
+
+    async def scenario() -> list[Any]:
+        admin.gate = asyncio.Event()
+        team = kafka_team("kafka-ops", "orders")
+        opens = [asyncio.create_task(team_cache.snapshot(team)) for _ in range(3)]
+        await asyncio.sleep(0)
+        admin.gate.set()
+        return await asyncio.gather(*opens, return_exceptions=True)
+
+    answers = asyncio.run(scenario())
+
+    assert all(isinstance(a, GrafanaUnavailable) and a.status == 503 for a in answers)
+    assert admin.calls.count(("rules", "orders")) == 1
+
+
+def test_put_and_drop_change_every_team_holding_the_folder(
+    team_cache: TeamRuleCache, clock: FakeClock
+) -> None:
+    async def scenario() -> None:
+        kafka = kafka_team("kafka-ops")
+        both = kafka_team("kafka-ops", "orders", team_id="both")
+        orders = kafka_team("orders", team_id="orders")
+        for team in (kafka, both, orders):
+            await team_cache.snapshot(team)
+        team_cache.put(grafana_rule("kafka-broker-down-v2", "Broker down v2", folder="kafka-ops"))
+        team_cache.drop("orders-consumer-lag")
+        held = {t.team_id: set((await team_cache.snapshot(t)).rules) for t in (kafka, both, orders)}
+        assert held == {
+            "kafka": {"kafka-broker-down", "kafka-broker-down-v2"},
+            "both": {"kafka-broker-down", "kafka-broker-down-v2"},
+            "orders": set(),
+        }
+
+    asyncio.run(scenario())
+
+
+def test_a_put_during_a_read_is_kept(team_cache: TeamRuleCache, admin: FakeAdmin) -> None:
+    async def scenario() -> set[str]:
+        admin.gate = asyncio.Event()
+        reading = asyncio.create_task(team_cache.snapshot(kafka_team("kafka-ops")))
+        await asyncio.sleep(0)
+        team_cache.put(grafana_rule("kafka-new", "New", folder="kafka-ops"))
+        team_cache.drop("kafka-broker-down")
+        admin.gate.set()
+        return set((await reading).rules)
+
+    assert asyncio.run(scenario()) == {"kafka-new"}
+
+
+def test_at_most_max_teams_are_kept(
+    team_cache: TeamRuleCache, admin: FakeAdmin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rule_cache, "_MAX_TEAMS", 2)
+
+    async def scenario() -> None:
+        for team_id in ("a", "b", "a", "c", "a"):  # `b` is the least recently opened
+            await team_cache.snapshot(kafka_team("kafka-ops", team_id=team_id))
+
+    asyncio.run(scenario())
+
+    assert len(admin.calls) == 2 * 3  # a, b, c read once each: `a` was kept throughout

@@ -30,6 +30,7 @@ from tests.conftest import FakeClock, mock_permissions
 from tests.integration.test_alerts_route import alert_id
 from tests.integration.test_rules_route import (
     PREFIX,
+    RUN,
     WEEK_1,
     WEEK_2,
     Grafana,
@@ -37,6 +38,7 @@ from tests.integration.test_rules_route import (
     client,  # noqa: F401 (a fixture: an org Admin)
     clock,  # noqa: F401 (a fixture)
     grafana,  # noqa: F401 (a fixture)
+    icecream_deleted,
     make_team,
     sign_in,  # noqa: F401 (a fixture)
     sql_settings,  # noqa: F401 (a fixture)
@@ -94,6 +96,9 @@ def rule(name: str) -> str:
 
 def uid(name: str) -> str:
     return f"{PREFIX}{rule(name)}"
+
+
+GONE, GONE_V2 = f"gone-{RUN}", f"gone-v2-{RUN}"  # rules Icecream deleted
 
 
 def live(
@@ -339,7 +344,7 @@ def test_deleted_rule_alert_page(
     pool: WebDatabasePool,
     grafana: Grafana,
 ) -> None:
-    """WK-10, PG-2: `gone` fired and is no longer in Grafana, `gone-v2` is a v2 rule gone the same
+    """WK-10, PG-2: `gone` fired and Icecream deleted it, `gone-v2` is a v2 rule deleted the same
     way. Their alerts open for the team, even one with no View on any folder, without a rule,
     siblings or live fields."""
     team_id = team(pool, "Deleted", API)
@@ -349,12 +354,13 @@ def test_deleted_rule_alert_page(
         team_id,
         "deleted",
         [
-            *alert(rule("gone"), 0, n=2, message="lost disk"),
-            *alert(rule("gone-v2"), Bit.GENERIC_MESSAGE, schema="v2", n=2, message="lost cpu"),
+            *alert(rule(GONE), 0, n=2, message="lost disk"),
+            *alert(rule(GONE_V2), Bit.GENERIC_MESSAGE, schema="v2", n=2, message="lost cpu"),
             *alert(rule("lat"), 0, message="slow"),
         ],
         amend={0: {"severity": "warning"}},
     )
+    icecream_deleted(pool, uid(GONE), uid(GONE_V2))
     mock_permissions(mock, [], API)
     viewer = sign_in("Viewer")
 
@@ -524,10 +530,11 @@ def hidden(pool: WebDatabasePool, grafana: Grafana) -> Run:
                 rule("secret"), Bit.HEARTBEAT, n=2, events=99, message="classified", app="vault"
             ),
             *alert(rule("lat"), 0, n=2, events=5, message="slow"),
-            *alert(rule("gone"), 0, message="lost disk"),
+            *alert(rule(GONE), 0, message="lost disk"),
             *alert(None, 0, message="orphan"),
         ],
     )
+    icecream_deleted(pool, uid(GONE))
     return Run(team_id, run_id)
 
 
@@ -547,8 +554,8 @@ def test_hidden_folder_alert_403(
         assert text not in refused.text
     lat = get(viewer, hidden.team_id, hidden.run_id, 2)
     assert values(lat)["environment"] == "production" and lat["rule"]["title"] == "Latency"
-    # The letters are over the rules the viewer may View, so `secret` shifts nothing: `lat` is A.
-    assert lat["alert"]["letter"] == "A"
+    # The letters are over every rule of the list (no View filter there): `secret` is A.
+    assert lat["alert"]["letter"] == "B"
     assert get(viewer, hidden.team_id, hidden.run_id, 4)["alert"]["rule_deleted"] is True
     assert get(viewer, hidden.team_id, hidden.run_id, 5)["alert"]["no_rule"] is True
 

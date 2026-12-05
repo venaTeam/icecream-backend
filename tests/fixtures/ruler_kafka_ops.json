@@ -1,0 +1,208 @@
+{
+  "Kafka Ops": [
+    {
+      "name": "kafka-ops",
+      "interval": "1m",
+      "rules": [
+        {
+          "expr": "",
+          "for": "5m",
+          "keep_firing_for": "0s",
+          "labels": {
+            "application": "payments-api",
+            "object": "broker",
+            "severity": "critical"
+          },
+          "annotations": {
+            "message": "Broker down on {{ $labels.instance }}"
+          },
+          "grafana_alert": {
+            "title": "Kafka broker down",
+            "condition": "C",
+            "data": [
+              {
+                "refId": "A",
+                "queryType": "",
+                "relativeTimeRange": {
+                  "from": 600,
+                  "to": 0
+                },
+                "datasourceUid": "local-prom",
+                "model": {
+                  "expr": "sum by (instance) (kafka_server_replicamanager_underreplicatedpartitions)",
+                  "instant": true,
+                  "intervalMs": 1000,
+                  "maxDataPoints": 43200,
+                  "refId": "A"
+                }
+              },
+              {
+                "refId": "B",
+                "queryType": "",
+                "relativeTimeRange": {
+                  "from": 0,
+                  "to": 0
+                },
+                "datasourceUid": "__expr__",
+                "model": {
+                  "expression": "A",
+                  "intervalMs": 1000,
+                  "maxDataPoints": 43200,
+                  "reducer": "last",
+                  "refId": "B",
+                  "type": "reduce"
+                }
+              },
+              {
+                "refId": "C",
+                "queryType": "",
+                "relativeTimeRange": {
+                  "from": 0,
+                  "to": 0
+                },
+                "datasourceUid": "__expr__",
+                "model": {
+                  "conditions": [
+                    {
+                      "evaluator": {
+                        "params": [
+                          0
+                        ],
+                        "type": "gt"
+                      }
+                    }
+                  ],
+                  "expression": "B",
+                  "intervalMs": 1000,
+                  "maxDataPoints": 43200,
+                  "refId": "C",
+                  "type": "threshold"
+                }
+              }
+            ],
+            "updated": "2026-12-04T02:57:04Z",
+            "updated_by": {
+              "uid": "admin",
+              "name": "admin"
+            },
+            "intervalSeconds": 60,
+            "version": 1,
+            "uid": "kafka-broker-down",
+            "namespace_uid": "kafka-ops",
+            "rule_group": "kafka-ops",
+            "no_data_state": "OK",
+            "exec_err_state": "OK",
+            "is_paused": false,
+            "metadata": {
+              "editor_settings": {
+                "simplified_query_and_expressions_section": false,
+                "simplified_notifications_section": false
+              }
+            },
+            "guid": "00000000-0000-0000-0000-000000000001"
+          }
+        },
+        {
+          "expr": "",
+          "for": "5m",
+          "keep_firing_for": "0s",
+          "labels": {
+            "Appchi - Kafka-Ops": "true",
+            "Send-Alert": "true",
+            "application": "orders-consumer",
+            "component": "consumer",
+            "severity": "warning"
+          },
+          "annotations": {
+            "message": "Consumer lag on {{ $labels.group }}"
+          },
+          "grafana_alert": {
+            "title": "Orders consumer lag",
+            "condition": "C",
+            "data": [
+              {
+                "refId": "A",
+                "queryType": "",
+                "relativeTimeRange": {
+                  "from": 600,
+                  "to": 0
+                },
+                "datasourceUid": "local-prom",
+                "model": {
+                  "expr": "sum by (consumergroup) (kafka_consumergroup_lag)",
+                  "instant": true,
+                  "intervalMs": 1000,
+                  "maxDataPoints": 43200,
+                  "refId": "A"
+                }
+              },
+              {
+                "refId": "B",
+                "queryType": "",
+                "relativeTimeRange": {
+                  "from": 0,
+                  "to": 0
+                },
+                "datasourceUid": "__expr__",
+                "model": {
+                  "expression": "A",
+                  "intervalMs": 1000,
+                  "maxDataPoints": 43200,
+                  "reducer": "last",
+                  "refId": "B",
+                  "type": "reduce"
+                }
+              },
+              {
+                "refId": "C",
+                "queryType": "",
+                "relativeTimeRange": {
+                  "from": 0,
+                  "to": 0
+                },
+                "datasourceUid": "__expr__",
+                "model": {
+                  "conditions": [
+                    {
+                      "evaluator": {
+                        "params": [
+                          50000
+                        ],
+                        "type": "gt"
+                      }
+                    }
+                  ],
+                  "expression": "B",
+                  "intervalMs": 1000,
+                  "maxDataPoints": 43200,
+                  "refId": "C",
+                  "type": "threshold"
+                }
+              }
+            ],
+            "updated": "2026-12-04T02:57:04Z",
+            "updated_by": {
+              "uid": "admin",
+              "name": "admin"
+            },
+            "intervalSeconds": 60,
+            "version": 1,
+            "uid": "orders-consumer-lag",
+            "namespace_uid": "kafka-ops",
+            "rule_group": "kafka-ops",
+            "no_data_state": "OK",
+            "exec_err_state": "OK",
+            "is_paused": false,
+            "metadata": {
+              "editor_settings": {
+                "simplified_query_and_expressions_section": false,
+                "simplified_notifications_section": false
+              }
+            },
+            "guid": "00000000-0000-0000-0000-000000000002"
+          }
+        }
+      ]
+    }
+  ]
+}

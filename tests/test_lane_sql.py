@@ -35,7 +35,7 @@ def rules_of_the_week() -> TeamRules:
         UIDS[name]: RuleView(None, UIDS[name], facts, rule_state(facts, []), True)
         for name, facts in RULE_FACTS.items()
     }
-    return TeamRules(views, team(), snapshot(), live_of(snapshot()), GRAFANA)
+    return TeamRules(views, team(), snapshot(), live_of(snapshot()), GRAFANA, {})
 
 
 def test_facts_json_leaves_out_default_rules() -> None:

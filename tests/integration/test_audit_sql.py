@@ -162,3 +162,21 @@ def test_a_failed_write_raises_and_leaves_no_row(
     # Nothing at the uid as given, and nothing at the first 64 characters, where a silent cut
     # would have stored it.
     assert rows_of(pool, call["rule_uid"]) == rows_of(pool, call["rule_uid"][:64]) == []
+
+
+def test_deleted_uids_are_the_ones_icecream_deleted(changes: RuleChanges) -> None:
+    """Only a `delete` row counts; an edited rule, an unknown one and a case variant don't."""
+    deleted, edited, unknown = fresh_uid("gone"), fresh_uid("kept"), fresh_uid("never")
+    for uid, action in ((deleted, "delete"), (deleted, "delete"), (edited, "edit_v2")):
+        changes.record(
+            rule_uid=uid,
+            rule_title="Kafka broker down",
+            folder_uid=fresh_uid("folder"),
+            team_id=None,
+            action=action,
+            fields=None,
+            by="alice",
+        )
+
+    assert changes.deleted_uids([deleted, edited, unknown, deleted.upper()]) == {deleted}
+    assert changes.deleted_uids([]) == set()

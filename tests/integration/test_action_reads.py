@@ -40,6 +40,7 @@ from tests.conftest import (
     login,
     mock_login,
     mock_permissions,
+    mock_ruler,
 )
 from tests.fakes import MemorySessionStore
 from tests.test_permissions import grant
@@ -57,7 +58,6 @@ FOLDER_TITLES = {
 }
 API, DB, EMPTY, OTHER, SECRET = FOLDER_TITLES
 SCHEMA_URL = f"{COMPLIANCE}/api/v1/standard/schema"
-SEARCH = f"{GRAFANA}/api/search"
 WEEK_1 = datetime(2026, 11, 23)  # window_end of the older week
 WEEK_2 = datetime(2026, 11, 30)
 VIEWABLE = [grant("View", builtInRole="Viewer")]
@@ -121,20 +121,15 @@ def pool(sql_settings: Settings) -> Iterator[WebDatabasePool]:
 
 
 class Grafana:
-    """The rule list, the rules one by one, the folders and the compliance service."""
+    """Each folder's rules, the rules one by one, the folders and the compliance service."""
 
     def __init__(self, mock: respx.MockRouter) -> None:
         self.mock = mock
-        self.list = mock.get(RULES)
+        self.listed: list[dict[str, Any]] = []
+        self.list, _ = mock_ruler(mock, self.listed, FOLDER_TITLES, others_404=False)
         self.rules: dict[str, respx.Route] = {}
         self.schema = mock.get(SCHEMA_URL)
-        self.serve()
         self.schema.respond(json=REAL_SCHEMA)
-        mock.get(SEARCH).respond(
-            json=[
-                {"uid": uid, "title": t, "type": "dash-folder"} for uid, t in FOLDER_TITLES.items()
-            ]
-        )
 
     def route(self, uid: str) -> respx.Route:
         """The route of one rule's own read (short name)."""
@@ -143,8 +138,9 @@ class Grafana:
         return self.rules[uid]
 
     def serve(self, *listed: dict[str, Any], only_read: tuple[dict[str, Any], ...] = ()) -> None:
-        """`listed` are in the list and can be read; `only_read` can be read but are not listed."""
-        self.list.respond(json=list(listed))
+        """`listed` are in their folders and can be read; `only_read` can be read but are in no
+        folder's answer."""
+        self.listed[:] = listed
         for rule in (*listed, *only_read):
             self.route(rule["uid"].removeprefix(PREFIX)).respond(json=rule)
 
@@ -415,7 +411,8 @@ def test_anything_else_is_not_a_grafana_url(client: TestClient, text: str) -> No
     )
 
 
-def test_a_rule_only_in_grafana_is_read_and_cached(client: TestClient, grafana: Grafana) -> None:
+def test_each_paste_reads_its_one_rule(client: TestClient, grafana: Grafana) -> None:
+    """A rule in no team folder is read by itself, once a paste, as Grafana's UI would."""
     grafana.serve(rule("lat", "Listed"), only_read=(rule("new", "Made a moment ago"),))
 
     first = resolve(client, f"{PREFIX}new")
@@ -423,7 +420,7 @@ def test_a_rule_only_in_grafana_is_read_and_cached(client: TestClient, grafana: 
 
     assert (first.status_code, first.json()["uid"]) == (200, f"{PREFIX}new")
     assert second.status_code == 200
-    assert grafana.route("new").call_count == 1  # the second answer came from the cache
+    assert grafana.route("new").call_count == 2
 
 
 def test_a_rule_grafana_does_not_have_was_deleted(client: TestClient, grafana: Grafana) -> None:
@@ -556,7 +553,7 @@ def test_a_copy_that_cannot_be_confirmed_blocks(
 
 
 @pytest.mark.parametrize("read", ["resolve", "folder", "form"])
-def test_grafana_down_is_502_grafana_unavailable(
+def test_grafana_down_is_grafana_unavailable(
     client: TestClient,
     pool: WebDatabasePool,
     grafana: Grafana,
@@ -572,7 +569,13 @@ def test_grafana_down_is_502_grafana_unavailable(
         "form": lambda: form(client, team_id, "lat"),
     }[read]()
 
-    assert error(response) == (502, "grafana_unavailable", "Grafana can't be reached. Try again.")
+    # A team's folders not read is 503 (`GrafanaUnavailable`); one rule not read is 502.
+    status = 503 if read == "folder" else 502
+    assert error(response) == (
+        status,
+        "grafana_unavailable",
+        "Grafana can't be reached. Try again.",
+    )
 
 
 # The folder page.

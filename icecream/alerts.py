@@ -2,11 +2,10 @@
 searched and paged in SQL (`WeeklyReader.alerts_page`), with today's lanes (`lane_sql.py`), and the
 alert page (PG-1 to PG-4), which opens one of them.
 
-Visibility is an allow-list: only the rules the caller may View (`named_uids`) are named
-anywhere, as a row's rule, a letter, a search hit on a title, or a choice of the Rule filter. The
-letters are given over those rules only, so their sequence doesn't tell a hidden rule is there.
-An alert whose rule is Deleted is shown to everyone, like one with no rule, and without its rule
-(WK-10): the Overview's "Rule deleted" box has rows behind it whatever the caller may View.
+A list has no View filter: every listed rule (`named_rules`) is named, as a row's rule, a letter, a
+search hit on a title, or a choice of the Rule filter. An alert whose rule is Deleted is shown
+like one with no rule, and without its rule (WK-10). The alert page keeps the View check on its
+rule's folder (GR-2).
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.rule_cache import LiveRule
 from icecream.lane_sql import facts_json
-from icecream.rules import FOLDER_ACCESS, TeamRules, named_uids, visible_uids
+from icecream.rules import FOLDER_ACCESS, TeamRules, listed, viewable
 from icecream.states import PROBLEM_OF, PROBLEM_ORDER, PROBLEM_TAG, group_letters, shown_rule
 from icecream.weekly import AlertFilters, AlertRecord, FiredRule, RuleGroup, Week, WeeklyReader
 
@@ -43,6 +42,11 @@ if TYPE_CHECKING:
     from icecream.deps import Caller, Services
 
 ALERT_NOT_FOUND = "Alert not found."
+
+
+def named_rules(rules: TeamRules) -> set[str]:
+    """The rules a row, a letter, a filter choice or a title search may name: the listed ones."""
+    return {view.uid for view in listed(rules)}
 
 
 def _letters(
@@ -58,7 +62,7 @@ def _letters(
 def _row(
     alert: AlertRecord, bucket: str, rules: TeamRules, letters: Mapping[str, tuple[str, int]]
 ) -> AlertRow:
-    """A row the SQL let through: its rule, if any, is one the caller may View."""
+    """A row of the week; a rule that is not listed (Deleted) is not named."""
     uid = alert.rule_uid
     facts = rules.facts(uid) if uid is not None else None
     named = uid is not None and shown_rule(facts)  # a Deleted rule is shown without it (WK-10)
@@ -99,32 +103,28 @@ def alerts_page(
     rules: TeamRules,
     week: Week,
     filters: AlertFilters,
-    may_view: Mapping[str, bool],
     applications: Sequence[str] = (),
 ) -> AlertsPage:
-    """The page of the week's alerts. `may_view` has an answer for each of `rules.folders`;
-    `filters.q` is trimmed here."""
-    named = named_uids(rules, may_view)
-    visible = visible_uids(rules, may_view)  # the rows shown: of the rules named and Deleted ones
+    """The page of the week's alerts. `filters.q` is trimmed here."""
+    names = named_rules(rules)
     filters = replace(
         filters,
         q=(filters.q or "").strip() or None,
-        # A rule not named (hidden, Deleted or unknown) is no choice: it matches no alert. A uid
-        # is never empty (WK-11: an alert without one has no rule), so "" matches nothing.
-        rule=filters.rule if filters.rule is None or filters.rule in named else "",
+        # A rule not named (Deleted or unknown) is no choice: it matches no alert. A uid is never
+        # empty (WK-11: an alert without one has no rule), so "" matches nothing.
+        rule=filters.rule if filters.rule is None or filters.rule in names else "",
     )
     q = (filters.q or "").casefold()
-    title_uids = [uid for uid in named if q and q in rules.title(uid).casefold()]
+    title_uids = [uid for uid in names if q and q in rules.title(uid).casefold()]
     problem_bits = sum(int(bit) for bit, tag in PROBLEM_TAG.items() if q and q in tag.casefold())
     rows, shown, found, fired, week_alerts = weekly.alerts_page(
         week.run_id,
         filters,
         facts_json(rules),
-        json.dumps(visible),
         json.dumps(title_uids),
         problem_bits,
     )
-    lettered, letters = _letters(fired, named)
+    lettered, letters = _letters(fired, names)
     fired_uids = {r.uid for r in lettered}
     choices = sorted(
         (
@@ -196,25 +196,24 @@ async def alert_page(
     view = None if uid is None else rules.view(uid)
     if uid is not None and view is None:
         raise ApiError(403, "folder_access", FOLDER_ACCESS)
-    named: set[str] = set()
+    names: set[str] = set()
     siblings: list[AlertRef] = []
     fired: list[FiredRule] = []
     rule_row: RuleRow | None = None
     live: LiveRule | None = None
     if uid is not None and view is not None and shown_rule(view.facts):
-        # Every folder, not just the rule's: the letter is over the rules this caller may View.
         may_view = await FolderAccess(services.admin, caller, services.view_cache).can_view_all(
-            rules.folders
+            rules.folders_of(uid)
         )
-        named = named_uids(rules, may_view)
-        if uid not in named:
+        if not viewable(may_view, view.folder_uid):
             raise ApiError(403, "folder_access", FOLDER_ACCESS)
+        names = named_rules(rules)
         siblings, fired = await asyncio.gather(
             run_in_threadpool(weekly.siblings, week.run_id, record.alert_id, uid),
             run_in_threadpool(weekly.fired, week.run_id),
         )
         rule_row, live = rules.row(uid, groups, may_view=may_view), view.rule
-    row = _row(record, bucket, rules, _letters(fired, named)[1])
+    row = _row(record, bucket, rules, _letters(fired, names)[1])
     return AlertPage(
         week=week.ref(week.latest),
         alert=row,
