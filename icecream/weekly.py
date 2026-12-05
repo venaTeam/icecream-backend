@@ -8,9 +8,10 @@ log line has the exception's class only: SQL Server's own text can quote a value
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -289,12 +290,15 @@ GROUP BY rule_uid, alert_schema, problem_mask, checked"""
 RULE_UIDS_SQL = """SELECT DISTINCT rule_uid FROM icecream_alerts
 WHERE run_id = :run_id AND rule_uid IS NOT NULL"""
 
-# Each rule's newest alert of the week: how a rule outside the team's folders is named.
-RULE_LABELS_SQL = """SELECT rule_uid, application, component, message, alert_schema FROM (
-    SELECT rule_uid, application, component, message, alert_schema,
-           ROW_NUMBER() OVER (PARTITION BY rule_uid ORDER BY last_seen DESC, alert_id DESC) AS n
-    FROM icecream_alerts WHERE run_id = :run_id AND rule_uid IS NOT NULL
-) AS newest WHERE n = 1"""
+# The newest alert of the week of each of `:uids`: how a rule outside the team's folders is
+# named. One seek of `ix_run_icecream_alerts_rule` (run_id, rule_uid) per uid, in the column's own
+# binary collation; the width is the registry's, more than the column's, so a longer uid matches
+# nothing rather than its first 64 characters.
+RULE_LABELS_SQL = """SELECT a.rule_uid, a.application, a.component, a.message, a.alert_schema
+FROM OPENJSON(:uids) WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS w
+CROSS APPLY (SELECT TOP 1 rule_uid, application, component, message, alert_schema
+             FROM icecream_alerts WHERE run_id = :run_id AND rule_uid = w.uid
+             ORDER BY last_seen DESC, alert_id DESC) AS a"""
 
 APPLICATIONS_SQL = """SELECT DISTINCT application FROM icecream_alerts WHERE run_id = :run_id
 ORDER BY application"""
@@ -469,10 +473,13 @@ class WeeklyReader:
             rows = db.query(RULE_UIDS_SQL, {"run_id": run_id})
         return [row["rule_uid"] for row in rows]
 
-    def rule_labels(self, run_id: str) -> dict[str, RuleLabel]:
-        """Each rule of the week with its newest alert's application, component and message."""
+    def rule_labels(self, run_id: str, uids: Collection[str]) -> dict[str, RuleLabel]:
+        """Each of `uids` that fired in the week, with its newest alert's application, component
+        and message."""
+        if not uids:
+            return {}
         with self._db() as db:
-            rows = db.query(RULE_LABELS_SQL, {"run_id": run_id})
+            rows = db.query(RULE_LABELS_SQL, {"run_id": run_id, "uids": json.dumps(sorted(uids))})
         return {
             row["rule_uid"]: RuleLabel(
                 row["rule_uid"],

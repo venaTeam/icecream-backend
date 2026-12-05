@@ -235,6 +235,11 @@ def _run(world: World) -> dict[str, Any]:
     return {"run_id": world.run_id}
 
 
+def _labels(world: World) -> dict[str, Any]:
+    """Every rule of the week, as if the team's folders held none of them: the most it asks."""
+    return {"run_id": world.run_id, "uids": json.dumps(list(world.rule_uids))}
+
+
 def _phase(world: World) -> dict[str, Any]:
     return {"team_id": world.team_id, "run_id": world.run_id}
 
@@ -257,7 +262,7 @@ SCREENS: dict[str, list[Case]] = {
     "overview": [
         (FIND_WEEK_SQL, _week),
         (RULE_GROUPS_SQL, _groups),
-        (RULE_LABELS_SQL, _run),
+        (RULE_LABELS_SQL, _labels),
         (APPLICATIONS_SQL, _run),
         (PHASE_SQL, _phase),
         (LOUDEST_SQL, _loudest),
@@ -265,7 +270,7 @@ SCREENS: dict[str, list[Case]] = {
     "plan": [
         (FIND_WEEK_SQL, _week),
         (RULE_GROUPS_SQL, _groups),
-        (RULE_LABELS_SQL, _run),
+        (RULE_LABELS_SQL, _labels),
         (APPLICATIONS_SQL, _run),
     ],
     "alerts": [
@@ -370,8 +375,10 @@ def test_deleted_uids_seeks_the_rule_index(world: World, db: Database) -> None:
     assert unbounded_reads(plan, "[rule_changes]", "rule_uid") == []
 
 
-def test_rule_labels_seeks_run_id(world: World, db: Database) -> None:
-    """`WeeklyReader.rule_labels`: the newest alert of each rule of one week, read by `run_id`."""
-    plan = plan_of(db, RULE_LABELS_SQL, {"run_id": world.run_id})
+def test_rule_labels_seeks_run_id_and_rule_uid(world: World, db: Database) -> None:
+    """`WeeklyReader.rule_labels`: the newest alert of each rule asked for, by a seek of
+    `ix_run_icecream_alerts_rule` on `run_id` and `rule_uid`, never the whole week."""
+    plan = plan_of(db, RULE_LABELS_SQL, _labels(world))
 
-    assert TABLE in plan and unbounded_reads(plan) == []
+    assert TABLE in plan and "[ix_run_icecream_alerts_rule]" in plan
+    assert unbounded_reads(plan) == [] and unbounded_reads(plan, TABLE, "rule_uid") == []

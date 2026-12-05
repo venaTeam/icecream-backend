@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
@@ -263,6 +264,7 @@ def kafka(
     rows: list[MigrationRow] = (),  # type: ignore[assignment]
     deleted: tuple[str, ...] = (),
     labels: dict[str, RuleLabel] | None = None,
+    made_here: tuple[str, ...] = (),
 ) -> TeamRules:
     """As `load_team_rules` builds it from what it read."""
     kafka_team = team(*KAFKA_FOLDERS)
@@ -273,7 +275,7 @@ def kafka(
         snap,
         live_migrations(rows, {row.created_uid for row in rows if row.created_uid} - gone),
         latest,
-        (),
+        made_here,
         grafana_url=GRAFANA,
         gone=gone,
         labels=labels,
@@ -333,6 +335,26 @@ def test_recorded_copy_outside_the_folders_is_migrated_unless_icecream_deleted_i
     deleted = kafka(original, latest=[], rows=outside, deleted=("kafka-broker-down-v2",))
     assert deleted.state(original.uid) == "ready_to_migrate"
     assert kafka(original, latest=[], rows=inside).state(original.uid) == "ready_to_migrate"
+
+
+def test_in_place_copy_deleted_in_grafana_is_deleted_and_its_original_not_migrated() -> None:
+    """I1: a clone-and-delete row records the original's folder, where migrate puts the copy unless
+    another is chosen: a fresh snapshot of that team folder without the copy means it is gone.
+    Recorded outside the team's folders, it still counts unless Icecream deleted it."""
+    original = live_rule("kafka-broker-down", "Kafka broker down", "kafka-ops")
+    copy = "kafka-broker-down-v2"
+    row = record(1, original.uid, copy, folder_uid="kafka-ops", created_via="clone-and-delete")
+
+    kept = kafka(original, latest=[], rows=[row], made_here=(copy,))
+    assert (kept.state(copy), kept.state(original.uid)) == ("deleted", "ready_to_migrate")
+    both = kafka(
+        latest=[], rows=[dataclasses.replace(row, deleted_original=True)], made_here=(copy,)
+    )
+    # The original is the team's only through its copy, gone: not listed, so not Migrated.
+    assert both.state(copy) == "deleted"
+    assert original.uid not in {view.uid for view in both.views()}
+    outside = [dataclasses.replace(row, folder_uid="payments")]
+    assert kafka(original, latest=[], rows=outside).state(original.uid) == "migrated"
 
 
 def test_with_the_snapshot_stale_a_missing_rule_is_not_called_deleted() -> None:
@@ -859,7 +881,7 @@ class FakeWeekly:
         self.week_asked += 1
         return Week("run-newer", AS_OF, AS_OF, AS_OF.date())
 
-    def rule_labels(self, run_id: str) -> dict[str, RuleLabel]:
+    def rule_labels(self, run_id: str, uids: Collection[str]) -> dict[str, RuleLabel]:
         return {}
 
     def rule_alerts(self, run_id: str, rule_uid: str) -> list[AlertRecord]:
@@ -986,7 +1008,7 @@ class TwoWeeks:
         self.uids_of.append(run_id)
         return self.uids
 
-    def rule_labels(self, run_id: str) -> dict[str, RuleLabel]:
+    def rule_labels(self, run_id: str, uids: Collection[str]) -> dict[str, RuleLabel]:
         return {}
 
 

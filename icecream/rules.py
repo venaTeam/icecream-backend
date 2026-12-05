@@ -116,12 +116,17 @@ def gone_uids(
     if not snapshot.stale:
         folders = set(team.folder_uids)
         for row in rows:
-            # The record's folder is its original's for some ways, else its copy's.
-            placed = (
-                row.original_uid if row.created_via in _ORIGINAL_FOLDER_VIA else row.created_uid
-            )
-            if placed and row.folder_uid in folders:
-                gone.add(placed)
+            if row.folder_uid not in folders:
+                continue
+            # The record's folder is its copy's for a clone or a create. For a clone-and-delete
+            # and a seed it is the original's, and the copy's too: a seed pairs one folder's
+            # rules, and migrate's default destination is the original's folder.
+            # shortcut: a clone-and-delete into another chosen folder is placed in its source's
+            # too, as no record keeps its destination; record it if teams choose one.
+            if row.created_uid:
+                gone.add(row.created_uid)
+            if row.created_via in _ORIGINAL_FOLDER_VIA and row.original_uid:
+                gone.add(row.original_uid)
     return gone - snapshot.rules.keys()
 
 
@@ -198,7 +203,7 @@ class TeamRules:
         """`latest` is the latest published week's groups: they decide the state (none: no alerts).
         `grafana_url` makes the rules' and folders' links. `uids` is `team_uids(...)` when the
         caller has it already. `gone` is `gone_uids(...)`, `labels` the chosen week's
-        `rule_labels`."""
+        `rule_labels` of the fired rules the snapshot doesn't hold."""
         fired: defaultdict[str, list[RuleGroup]] = defaultdict(list)
         for group in latest:
             if group.rule_uid is not None:
@@ -468,14 +473,6 @@ async def load_team_rules(
     if shown:
         snapshot = replace(snapshot, rules={**snapshot.rules, **{r.uid: r for r in shown}})
     made = frozenset(made_here)
-    # shortcut: the chosen week's labels only, so on an older week a rule that fired only in the
-    # latest one is named by its uid; read the latest's too if teams open old weeks' Rules screen.
-    # Read beside the registry's reads below: on a 50,000-alert week it is the longest statement.
-    labels_read = asyncio.ensure_future(
-        run_in_threadpool(services.weekly.rule_labels, chosen_week.run_id)
-        if chosen_week is not None
-        else asyncio.sleep(0, {})
-    )
     # The numbers of rules are live (OV-5), so the filter does not decide which rules there are:
     # with one, `chosen` holds one application's rules only, and the week's own are read again.
     fired = (
@@ -484,6 +481,16 @@ async def load_team_rules(
         else [g.rule_uid for g in chosen if g.rule_uid is not None]
     )
     named = {*fired, *(rule.uid for rule in shown)}
+    # Only a fired rule the snapshot doesn't hold is named from its alerts, read beside the
+    # registry's reads below. shortcut: the chosen week's labels only, so on an older week a rule
+    # that fired only in the latest one is named by its uid; read the latest's too if teams open
+    # old weeks' Rules screen.
+    unnamed = {uid for uid in fired if uid not in snapshot.rules}
+    labels_read = asyncio.ensure_future(
+        run_in_threadpool(services.weekly.rule_labels, chosen_week.run_id, unnamed)
+        if chosen_week is not None and unnamed
+        else asyncio.sleep(0, {})
+    )
     # The originals of the team's migrations whose copy may live: Icecream's deletes are read below.
     maybe_gone = gone_uids(team, snapshot, migrations, ())
     originals = {

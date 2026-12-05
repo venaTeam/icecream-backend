@@ -190,7 +190,8 @@ def test_rule_with_two_applications_sits_under_its_newest_alert(
     )
     run_id = f"{PREFIX}labels"
 
-    labels = reader.rule_labels(run_id)
+    broker_uid, lag_uid = f"{PREFIX}kafka-broker-down", f"{PREFIX}orders-consumer-lag"
+    labels = reader.rule_labels(run_id, [broker_uid, lag_uid, f"{PREFIX}quiet", broker_uid.upper()])
 
     broker = labels[f"{PREFIX}kafka-broker-down"]
     assert (broker.application, broker.component, broker.message, broker.alert_schema) == (
@@ -199,8 +200,11 @@ def test_rule_with_two_applications_sits_under_its_newest_alert(
         "Broker down",
         "v1",
     )
-    assert set(labels) == {f"{PREFIX}kafka-broker-down", f"{PREFIX}orders-consumer-lag"}
-    assert reader.rule_labels(f"{PREFIX}no-such-run") == {}
+    # Only the uids asked for that fired, compared in binary: another case is another rule.
+    assert set(labels) == {broker_uid, lag_uid}
+    assert set(reader.rule_labels(run_id, [lag_uid])) == {lag_uid}
+    assert reader.rule_labels(run_id, []) == {}
+    assert reader.rule_labels(f"{PREFIX}no-such-run", [broker_uid]) == {}
 
 
 def test_empty_message_labels_the_rule_by_uid(
@@ -210,6 +214,7 @@ def test_empty_message_labels_the_rule_by_uid(
     team_id = make_team(pool, "Icecream IT W-blank")
     publish(pool, team_id, "blank", WEEK_2, alert("orders-consumer-lag", message="  "))
 
-    label = reader.rule_labels(f"{PREFIX}blank")[f"{PREFIX}orders-consumer-lag"]
+    uid = f"{PREFIX}orders-consumer-lag"
+    label = reader.rule_labels(f"{PREFIX}blank", [uid])[uid]
 
     assert label_of(label) == f"{PREFIX}orders-consumer-lag"
