@@ -7,7 +7,7 @@ import json
 from icecream.lane_sql import facts_json
 from icecream.rules import RuleView, TeamRules
 from icecream.states import RuleFacts, rule_state
-from tests.test_team_rules import GRAFANA, live_of, snapshot, team
+from tests.test_team_rules import GRAFANA, live_of, snapshot
 
 # What an alert's rule is. "default" is a rule that `facts_json` leaves out, as it leaves out no
 # rule at all; the two v2 rules are ST-1 (a live one counts as migrated, a deleted one is deleted).
@@ -35,7 +35,7 @@ def rules_of_the_week() -> TeamRules:
         UIDS[name]: RuleView(None, UIDS[name], facts, rule_state(facts, []), True)
         for name, facts in RULE_FACTS.items()
     }
-    return TeamRules(views, team(), snapshot(), live_of(snapshot()), GRAFANA, {})
+    return TeamRules(views, snapshot(), live_of(snapshot()), GRAFANA, {})
 
 
 def test_facts_json_leaves_out_default_rules() -> None:

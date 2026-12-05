@@ -779,7 +779,7 @@ def test_an_org_admin_opens_a_rule_whose_folder_is_unknown() -> None:
     ]
     rules = build(snap, rows=old_tool)
     for admin, status in ((False, 403), (True, 200)):
-        answers = FolderViews(dict.fromkeys(rules.folders, True), admin=admin)
+        answers = FolderViews(dict.fromkeys(rules.folders_of(gone), True), admin=admin)
         if admin:
             assert rule_page(rules, gone, groups(), [], snap, answers).rule.title
         else:

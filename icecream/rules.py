@@ -173,14 +173,12 @@ class TeamRules:
     def __init__(
         self,
         views: Mapping[str, RuleView],
-        team: TeamRecord,
         snapshot: Snapshot,
         live: LiveMigrations,
         grafana_url: str,
         labels: Mapping[str, RuleLabel],
     ) -> None:
         self._views = views
-        self._team = team
         self._snapshot = snapshot
         self._live = live
         self._grafana_url = grafana_url
@@ -230,7 +228,7 @@ class TeamRules:
                 folder_uid in folders,
                 folder_uid,
             )
-        return cls(views, team, snapshot, live, grafana_url, labels or {})
+        return cls(views, snapshot, live, grafana_url, labels or {})
 
     def facts(self, uid: str) -> RuleFacts | None:
         view = self._views.get(uid)
@@ -307,15 +305,6 @@ class TeamRules:
         if record := self._live.migrated.get(uid):
             found.append(self._copy(record)[2])
         return {folder for folder in found if folder}
-
-    @property
-    def folders(self) -> set[str]:
-        """Every folder whose View decides something in the page: the team's, those of its listed
-        rules, and those of the rules these refer to."""
-        found = set(self._team.folder_uids)
-        for uid in self._views:
-            found |= self.folders_of(uid)
-        return found
 
     def row(
         self, uid: str, groups: Sequence[RuleGroup], *, may_view: Mapping[str, bool]
