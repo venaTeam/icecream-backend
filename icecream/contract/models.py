@@ -164,10 +164,14 @@ class RuleRow(BaseModel):
         "(the mark Not checked by the model)."
     )
     application: str | None = Field(
-        default=None, description="The rule's application, from the week's alerts; None if unknown."
+        default=None,
+        description="For a rule outside the team's folders, its newest alert's application that "
+        "week; None for a rule the folders hold.",
     )
     component: str | None = Field(
-        default=None, description="The rule's component, from the week's alerts; None if unknown."
+        default=None,
+        description="For a rule outside the team's folders, its newest alert's component that "
+        "week; None for a rule the folders hold.",
     )
 
 
