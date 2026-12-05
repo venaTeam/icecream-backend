@@ -278,6 +278,9 @@ class IcecreamBackend:
             "no_data_state": rule.get("noDataState"),
             "exec_err_state": rule.get("execErrState"),
             "is_paused": bool(rule.get("isPaused")),
+            # Before the keys that can be large: the tool keeps only the first characters of a
+            # long result, and the prompt (TX-49) says the review is there.
+            "weekly_review": await self._weekly_review(team, str(rule.get("uid") or "")),
             "labels": rule.get("labels") or {},
             "annotations": rule.get("annotations") or {},
             "queries": [
@@ -289,7 +292,6 @@ class IcecreamBackend:
                 for query in rule.get("data") or []
                 if isinstance(query, dict)
             ],
-            "weekly_review": await self._weekly_review(team, str(rule.get("uid") or "")),
         }
 
     async def _weekly_review(self, team: str | None, uid: str) -> dict[str, Any] | None:

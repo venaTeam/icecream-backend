@@ -22,6 +22,7 @@ from icecream.assistant.backend import (
     ToolError,
 )
 from icecream.assistant.runtime import AssistantRuntime
+from icecream.assistant.tools import Toolbox
 from icecream.deps import Caller, Services
 from icecream.errors import DatabaseUnavailableError
 from icecream.progress import PACE_WEEKS
@@ -34,6 +35,7 @@ from tests.conftest import (
     COMPLIANCE,
     GRAFANA,
     RULES,
+    SCHEMA,
     USERNAME,
     FakeClock,
     grafana_rule,
@@ -338,6 +340,26 @@ async def test_rule_definition_carries_the_weekly_review(
         "problems": {"generic_message": 5, "flapping": 3},
     }
     assert weekly.asked == [("week", "t1"), ("run-9", "o1")]
+
+
+async def test_a_large_rule_keeps_its_weekly_review_when_the_tool_cuts_the_result(
+    backend: IcecreamBackend, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TX-49 tells the model the review is there: the tool keeps the first 12,000 characters of a
+    large definition, so the review comes before the keys that can be large (the queries)."""
+    monkeypatch.setattr(backend._services, "weekly", Verdicts(NEWEST))
+    large = {"refId": "A", "datasourceUid": "prom", "model": {"expr": "up" * 15_000}}
+    mock.get(f"{RULES}/o1").respond(
+        json={**grafana_rule("o1", "Orders consumer lag"), "data": [large]}
+    )
+    mock_permissions(mock, VIEW)
+
+    outcome = await Toolbox(backend, SCHEMA, team="t1").run(
+        "get_rule_definition", '{"rule_url": "o1"}'
+    )
+
+    assert outcome.content["truncated"] is True  # the rule is over the limit
+    assert '"weekly_review": {"week_end": "2026-11-30"' in outcome.content["partial"]
 
 
 async def test_weekly_review_is_none_without_a_team(
