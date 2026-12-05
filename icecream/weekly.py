@@ -32,6 +32,7 @@ from icecream.contract.models import (
     WeekRef,
 )
 from icecream.errors import ApiError, DatabaseUnavailableError
+from icecream.fixes import FOR_STEPS
 from icecream.lane_sql import BUCKET_SQL, FACTS_JOIN, TO_FIX_SQL
 from icecream.states import PROBLEM_OF, V2_STATE_OF, v2_category
 
@@ -326,6 +327,36 @@ RULE_ALERTS_SQL = """SELECT window_start, window_end, run_id, alert_id, alert_sc
 FROM icecream_alerts WHERE run_id = :run_id AND rule_uid = :rule_uid
 ORDER BY events DESC, first_seen, alert_id"""
 
+# V2-3, R-9: one rule's flapping alerts of one week, by their mean episode (`active_seconds /
+# cycles`): how many, the 80th percentile (as PERCENTILE_CONT(0.8)), and how many end within each
+# proposed `for` (`fixes.FOR_STEPS`). A seek on `ix_run_icecream_alerts_rule` (run_id, rule_uid), and
+# a key lookup for `active_seconds` per row of the rule (R-18: no new index); at most one rule's
+# alerts, set-based (G-3). `rule_uid` is a BIN2 column, so its compare is binary. The percentile is
+# two ROW_NUMBERs, not PERCENTILE_CONT ... OVER (), whose window spool doubled the time of 5,000
+# alerts (docs/performance/icecream-reads.md): `k` is a row's rank from the shortest and `k + j`
+# is alerts - 1 on every row (alert_id breaks ties), so the two ranks around 0.8 x (alerts - 1) are
+# `4 (k + j) / 5` and the next, `fifths` the part between.
+_LE = [f"le_{step}" for step in FOR_STEPS]
+_WITHIN = ",\n".join(
+    f"             SUM(CASE WHEN mean_s <= {step} THEN 1 ELSE 0 END) AS le_{step}"
+    for step in FOR_STEPS
+)
+FLAPPING_SQL = f"""WITH m AS (SELECT alert_id, CAST(active_seconds AS FLOAT) / cycles AS mean_s
+           FROM icecream_alerts
+           WHERE run_id = :run_id AND rule_uid = :rule_uid AND (problem_mask & 16) <> 0
+             AND cycles > 0 AND active_seconds IS NOT NULL),
+r AS (SELECT mean_s, ROW_NUMBER() OVER (ORDER BY mean_s, alert_id) - 1 AS k,
+             ROW_NUMBER() OVER (ORDER BY mean_s DESC, alert_id DESC) - 1 AS j
+      FROM m),
+s AS (SELECT COUNT(*) AS alerts,
+             MAX(CASE WHEN k = 4 * (k + j) / 5 THEN mean_s END) AS below,
+             MAX(CASE WHEN k = (4 * (k + j) + 4) / 5 THEN mean_s END) AS above,
+             MAX(4 * (k + j) % 5) AS fifths,
+{_WITHIN}
+      FROM r)
+SELECT alerts, below + (above - below) * fifths / 5.0 AS p80, {", ".join(_LE)}
+FROM s WHERE alerts > 0"""
+
 # An alert id is the hex of a SHA-256: 64 lowercase characters, or it is no alert's.
 ALERT_ID = re.compile(r"[0-9a-f]{64}")
 
@@ -613,3 +644,13 @@ class WeeklyReader:
         with self._db() as db:
             rows = db.query(RULE_ALERTS_SQL, {"run_id": run_id, "rule_uid": rule_uid})
         return [_record(row) for row in rows]
+
+    def flapping(self, run_id: str, rule_uid: str) -> tuple[int, float, dict[int, int]] | None:
+        """(alerts, p80, {step: alerts within it}) of the rule's flapping alerts that week (R-9),
+        or None when it has none with a duration."""
+        with self._db() as db:
+            row = db.query_one(FLAPPING_SQL, {"run_id": run_id, "rule_uid": rule_uid})
+        if row is None:
+            return None
+        within = {step: int(row[f"le_{step}"]) for step in FOR_STEPS}
+        return int(row["alerts"]), float(row["p80"]), within

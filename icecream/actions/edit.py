@@ -1,12 +1,12 @@
 """Save the edit of a rule, v1 or v2 (ED-2, ED-3): every check before the PUT, then the change.
 
 The rule is read fresh, then Edit is asked on its own folder (A6), then the form's `updated` is
-compared with Grafana's (GR-6). The PUT sends that fresh rule with only the labels and annotations
-that changed, so what the form never showed stays byte for byte; values are saved as sent after
-the form's trim (`js_trim`). The audit names the fields, never their values (NF-6). Once Grafana
-has the change the answer is 200 whatever the audit does (A11), and when the answer itself can't
-be built it says the change was saved (GR-5). Logs name uids and outcomes, never a value (NF-5,
-NF-6).
+compared with Grafana's (GR-6). The PUT sends that fresh rule with only the labels, annotations and
+settings (`for`, `noDataState`, `execErrState`, V2-3) that changed, so what the form never showed
+stays byte for byte; values are saved as sent after the form's trim (`js_trim`). The audit names
+the fields, never their values (NF-6). Once Grafana has the change the answer is 200 whatever the
+audit does (A11), and when the answer itself can't be built it says the change was saved (GR-5).
+Logs name uids and outcomes, never a value (NF-5, NF-6).
 
 shortcut: no lock between the read and the PUT, so two saves at the same moment can both pass
 GR-6 (Grafana's PUT checks no version); take the rule's application lock (`icecream.actions.lock`)
@@ -31,8 +31,9 @@ from icecream.actions.write import (
     fresh_rule,
     refuse,
 )
-from icecream.contract.models import EditIn, RuleRow, Saved
+from icecream.contract.models import EditIn, RuleRow, RuleSettings, Saved
 from icecream.errors import ApiError
+from icecream.fixes import ConditionError, parse_for
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.errors import RuleNotFoundError, failure
 from icecream.grafana.rule_cache import LiveRule
@@ -142,6 +143,26 @@ def _edit_v2(
     return changed
 
 
+def _settings(settings: RuleSettings | None, rule: Mapping[str, Any]) -> dict[str, str]:
+    """V2-3: the rule's settings sent that differ from its own, under their Grafana names. A
+    `for` that is no duration is a 400 on `for`."""
+    if settings is None:
+        return {}
+    if settings.for_ is not None:
+        try:
+            parse_for(settings.for_)
+        except ConditionError as exc:
+            raise refuse("for", str(exc)) from None
+    sent = {
+        "for": settings.for_,
+        "noDataState": settings.no_data_state,
+        "execErrState": settings.exec_err_state,
+    }
+    return {
+        name: value for name, value in sent.items() if value is not None and value != rule.get(name)
+    }
+
+
 async def _row(
     services: Services, caller: Caller, team: TeamRecord, rule: LiveRule, folder_uid: str
 ) -> RuleRow:
@@ -167,7 +188,13 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
     old = (original.get("labels") or {}, original.get("annotations") or {})
     labels, annotations = dict(old[0]), dict(old[1])
     v2 = sends_to_v2(old[0])
-    changed = (_edit_v2 if v2 else _edit_v1)(schema, body, old, labels, annotations)
+    # A fix's Apply changes settings only: the rule's labels and annotations go out as its own,
+    # unchecked, so a value the person did not touch never refuses it (V2-3).
+    settings_only = not body.values and body.settings is not None
+    edit = _edit_v2 if v2 else _edit_v1
+    changed = {} if settings_only else edit(schema, body, old, labels, annotations)
+    settings = _settings(body.settings, original)
+    changed.update(settings)
 
     # The rule as Grafana has it now (NF-2): its state before the change is read from that.
     fresh = services.rule_cache.put(original)
@@ -176,8 +203,8 @@ async def edit_rule(services: Services, caller: Caller, uid: str, body: EditIn) 
         return Saved(rule=row, state=row.state, previous=row.state, updated=fresh.updated)
     before = row.state
 
-    # 4. The PUT: the fresh rule with its changed labels and annotations only.
-    sent = {**original, "labels": labels, "annotations": annotations}
+    # 4. The PUT: the fresh rule with its changed labels, annotations and settings only.
+    sent = {**original, "labels": labels, "annotations": annotations, **settings}
     answer: Any = None
     try:
         answer = await services.admin.update_rule(uid, sent)

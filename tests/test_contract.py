@@ -399,7 +399,7 @@ STAGE4_CODES = {
     },
     ("put", "/api/rules/{uid}"): {
         "409": ["changed"],
-        "400": ["unknown_field", "would_be_v2", "message"],
+        "400": ["unknown_field", "would_be_v2", "message", "for"],
         "404": ["rule_deleted"],
         "502": ["save_failed"],
         "503": ["saved_not_shown"],

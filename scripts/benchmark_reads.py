@@ -3,8 +3,8 @@ and Rules, with the statement that took the longest.
 
 It runs on the data alerts-bi-admin's scripts/benchmark_reads.py loads into alerts_bi_test (100
 teams, 27 weeks, the heavy team's weeks of 50,000 alerts), and never writes it but for a `teams`
-row (with its folder) for each seeded team that has none. In the admin repository, with nothing
-else using alerts_bi_test:
+row (with its folder) for each seeded team that has none, and, with `--rule-page`, the rows named
+below (deleted again). In the admin repository, with nothing else using alerts_bi_test:
 
     poetry run python scripts/benchmark_reads.py --seed --icecream --seed-only \\
         --heavy-teams 1 --heavy-identities 50000
@@ -18,6 +18,11 @@ Then here:
 newest alert of those the team's folders don't hold); its per-person rate limit is off for the run.
 `--outside` puts every rule in a folder of no team, so each fired rule is named from its alerts
 (`RULE_LABELS_SQL` for all of them): the most a team screen or the search reads.
+`--rule-page` times the rule page with its fixes (V2-3): the heavy team's rule of 5,000 flapping
+and stuck alerts in the newest week (rows added to that week, one set-based INSERT, and deleted
+again by their rule uid when the run ends or fails) half of the time, and a rule of the seed the
+rest, each with the stuck states in Grafana's answer. One alert-rules GET and one rule-group GET
+of the mock answer each page, as in production.
 
 The app runs in this process behind httpx.ASGITransport, on a real session (login and the sessions
 table). Grafana is a respx mock of 5,000 rules (generic titles) that answers each team folder's
@@ -61,7 +66,7 @@ from icecream.main import create_app
 GRAFANA = "http://grafana.bench"
 RULE_TOTAL = 5_000
 # NF-1: 95% of the answers within these.
-TARGET_MS = {"overview": 500, "plan": 500, "alerts": 750, "rules": 750, "search": 750}
+TARGET_MS = {"overview": 500, "plan": 500, "alerts": 750, "rules": 750, "search": 750, "rule": 750}
 PAGES = ("overview", "plan", "alerts", "rules")
 SEARCH_TEXT = "kafka"  # matches a third of the titles
 # Kafka, PostgreSQL and Redis titles, numbered: generic, and one per rule.
@@ -74,6 +79,19 @@ TITLES = (
     "Redis evicted keys rising",
 )
 SHARED_FOLDER = "bench-f-shared"
+# `--rule-page`: one rule of the heavy team with 5,000 flapping (and stuck) alerts, mean episodes
+# from 30 s to about 10 min, copied from the week's own rows with ids of their own.
+FLAPPING_RULE, FLAPPING_ALERTS = "bench-fix-flapping", 5_000
+FLAP_SQL = """INSERT INTO run_icecream_alerts (run_id, alert_id, alert_schema, application, key_field,
+                                 component, message, rule_uid, problem_mask, checked, cycles,
+                                 events, active_seconds, first_seen, last_seen)
+SELECT TOP (:alerts) run_id, HASHBYTES('SHA2_256', CONCAT(N'bench-fix/', key_field)), alert_schema,
+       application, CONCAT(N'bench-fix-', key_field), component, message, :rule, 24, checked, 2,
+       events, 2 * (30 + ABS(CHECKSUM(alert_id)) % 570), first_seen, last_seen
+FROM run_icecream_alerts WHERE run_id = :run_id AND rule_uid <> :rule ORDER BY alert_id"""
+UNFLAP_SQL = "DELETE FROM run_icecream_alerts WHERE rule_uid = :rule"
+# What Grafana answers for a rule's own read: the settings a fix is proposed for.
+STUCK_STATES = {"for": "0s", "noDataState": "Alerting", "execErrState": "KeepLast"}
 USER, PASSWORD = "bench", "bench-password"  # the mock Grafana's, not a real account
 STATEMENTS: ContextVar[list[tuple[str, float]] | None] = ContextVar("statements", default=None)
 # The statements of icecream/weekly.py by their names; any other is named by its first words.
@@ -172,6 +190,18 @@ def add_missing_teams(db: Database, teams: list[Team]) -> dict[str, str]:
     }
 
 
+def seed_flapping(db: Database, heavy: Team) -> None:
+    """`--rule-page`: the heavy team's newest week gets FLAPPING_ALERTS more alerts, of one rule
+    that `grafana_rules` then lists in the team's folder. `main` deletes them again by the rule."""
+    with db.transaction():
+        db.execute(UNFLAP_SQL, {"rule": FLAPPING_RULE})  # what a crashed run left
+        db.execute(
+            FLAP_SQL, {"run_id": heavy.latest_run, "rule": FLAPPING_RULE, "alerts": FLAPPING_ALERTS}
+        )
+    heavy.rules.append((FLAPPING_RULE, "v1"))
+    heavy.alerts += FLAPPING_ALERTS
+
+
 def grafana_rule(uid: str, title: str, folder: str, schema: str) -> dict[str, Any]:
     return {
         "id": 1,
@@ -255,6 +285,18 @@ def mock_grafana(mock: respx.MockRouter, rules: list[dict[str, Any]], folders: l
     mock.get(url__regex=rf"^{re.escape(GRAFANA)}/api/folders/(?P<uid>[^/?]+)$").mock(
         side_effect=lambda _request, uid: httpx.Response(200, json={"uid": uid, "title": uid})
     )
+    # The rule page: the rule's own read, and its group's interval.
+    by_uid = {rule["uid"]: {**rule, **STUCK_STATES} for rule in rules}
+    mock.get(
+        url__regex=rf"^{re.escape(GRAFANA)}/api/v1/provisioning/alert-rules/(?P<uid>[^/?]+)$"
+    ).mock(
+        side_effect=lambda _request, uid: (
+            httpx.Response(200, json=by_uid[uid]) if uid in by_uid else httpx.Response(404)
+        )
+    )
+    mock.get(
+        url__regex=rf"^{re.escape(GRAFANA)}/api/v1/provisioning/folder/[^/?]+/rule-groups/[^/?]+$"
+    ).respond(json={"interval": 60, "rules": []})
 
 
 def label(sql: str) -> str:
@@ -354,14 +396,18 @@ async def run(
             os.environ.setdefault(name, value)
     frozen = time.time()
     app = create_app(settings, clock=lambda: frozen)
-    routes = ("search",) if args.search else PAGES
+    routes = ("search",) if args.search else ("rule",) if args.rule_page else PAGES
     heavy = max(teams, key=lambda team: team.alerts)
     rng = random.Random(20261203)
     plan = []
     for i in range(args.requests):
         team = heavy if rng.random() < args.heavy_share else rng.choice(teams)
         route = routes[i % len(routes)]
-        plan.append((route, team, rng.choice(team.weeks)))
+        # A rule page is of a rule the newest week fired: the big one half of the heavy team's.
+        uid = FLAPPING_RULE if team is heavy and i % 2 == 0 else rng.choice(team.rules)[0]
+        plan.append(
+            (route, team, team.weeks[0] if route == "rule" else rng.choice(team.weeks), uid)
+        )
 
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -372,7 +418,7 @@ async def run(
             if login.status_code != 200:
                 raise SystemExit(f"Sign-in failed: {login.status_code}")
 
-            async def get(route: str, team: Team, week: date) -> dict[str, Any]:
+            async def get(route: str, team: Team, week: date, uid: str = "") -> dict[str, Any]:
                 statements: list[tuple[str, float]] = []
                 STATEMENTS.set(statements)
                 start = perf_counter()
@@ -381,16 +427,22 @@ async def run(
                         "/api/assistant/context-search",
                         json={"q": SEARCH_TEXT, "team": team.team_id},
                     )
+                elif route == "rule":
+                    response = await client.get(f"/api/rules/{uid}?team={team.team_id}&week={week}")
                 else:
                     response = await client.get(f"/api/teams/{team.team_id}/{route}?week={week}")
                 took = (perf_counter() - start) * 1000
                 return {
                     "route": route,
                     "heavy": team is heavy,
+                    "big": uid == FLAPPING_RULE and route == "rule",
                     "ms": took,
                     "status": response.status_code,
                     "bytes": len(response.content),
                     "statements": statements,
+                    "fixes": [fix["problem"] for fix in response.json()["fixes"]]
+                    if route == "rule" and response.status_code == 200
+                    else [],
                 }
 
             if args.search:
@@ -399,16 +451,18 @@ async def run(
             # The sign-in, the rule list and the connections, once, and a check that the data is
             # there: a page of an empty week would be fast for the wrong reason.
             for route in routes:
-                warm = await get(route, heavy, heavy.weeks[0])
+                warm = await get(route, heavy, heavy.weeks[0], FLAPPING_RULE)
                 if warm["status"] != 200:
                     raise SystemExit(f"{route} answered {warm['status']} for the heavy team")
+                if route == "rule" and warm["fixes"] != ["stuck", "flapping"]:
+                    raise SystemExit(f"The big rule's page has fixes {warm['fixes']}: no fixes")
             sample = (await client.get(f"/api/teams/{heavy.team_id}/alerts")).json()
             if len(sample["rows"]) != weekly.PAGE_ALERTS or sample["found"]["alerts"] < 1000:
                 raise SystemExit("The heavy team's newest week has too few alerts: reload the data")
 
             gate = asyncio.Semaphore(args.concurrency)
 
-            async def timed(item: tuple[str, Team, date]) -> dict[str, Any]:
+            async def timed(item: tuple[str, Team, date, str]) -> dict[str, Any]:
                 async with gate:
                     return await get(*item)
 
@@ -425,6 +479,7 @@ def report(results: list[dict[str, Any]]) -> dict[str, Any]:
         mine = [r for r in results if r["route"] == route]
         times = [r["ms"] for r in mine]
         heavy = [r["ms"] for r in mine if r["heavy"]]
+        big = [r["ms"] for r in mine if r["big"]]
         stats = summary(times)
         by_statement: dict[str, list[float]] = defaultdict(list)
         for r in mine:
@@ -437,6 +492,7 @@ def report(results: list[dict[str, Any]]) -> dict[str, Any]:
             "met": stats["p95_ms"] <= target,
             "failures": sum(r["status"] != 200 for r in mine),
             "heavy_team": summary(heavy) if heavy else None,
+            "big_rule": summary(big) if big else None,  # `--rule-page`: the 5,000-alert rule's page
             "slowest_statement": slowest and {"name": slowest[0], **summary(slowest[1])},
         }
     every: dict[str, list[float]] = defaultdict(list)
@@ -466,9 +522,14 @@ def main() -> None:
     parser.add_argument(
         "--outside", action="store_true", help="no team folder holds any of the team's rules"
     )
+    parser.add_argument(
+        "--rule-page", action="store_true", help="time the rule page with its fixes (V2-3)"
+    )
     args = parser.parse_args()
     if args.requests < 4 or args.concurrency < 1 or not 0 <= args.heavy_share <= 1:
         parser.error("Positive request and concurrency counts, and a share from 0 to 1")
+    if args.search and args.rule_page:
+        parser.error("--search and --rule-page time different routes")
     config = load_sql_config()
     if config.host not in ("localhost", "127.0.0.1") or config.test_database != "alerts_bi_test":
         raise SystemExit("Only local alerts_bi_test is allowed")
@@ -477,9 +538,6 @@ def main() -> None:
         teams = load_teams(db)
         folders = add_missing_teams(db, teams)
         env = environment(db, teams)
-    rules = grafana_rules(teams, folders)
-    if args.outside:  # no team folder holds a rule: every fired one is named from its alerts
-        rules = [{**rule, "folderUID": SHARED_FOLDER} for rule in rules]
 
     original = Database.query
 
@@ -496,11 +554,20 @@ def main() -> None:
 
     Database.query = measured  # type: ignore[method-assign]
     try:
+        if args.rule_page:  # the big rule's rows, deleted below whatever happens
+            with connect(config, config.test_database) as db:
+                seed_flapping(db, max(teams, key=lambda team: team.alerts))
+        rules = grafana_rules(teams, folders)
+        if args.outside:  # no team folder holds a rule: every fired one is named from its alerts
+            rules = [{**rule, "folderUID": SHARED_FOLDER} for rule in rules]
         with respx.mock(assert_all_called=False) as mock:
             mock_grafana(mock, rules, [*folders.values(), SHARED_FOLDER])
             outcome = asyncio.run(run(args, teams, rules))
     finally:
         Database.query = original  # type: ignore[method-assign]
+        if args.rule_page:
+            with connect(config, config.test_database) as db, db.transaction():
+                db.execute(UNFLAP_SQL, {"rule": FLAPPING_RULE})
 
     answer = {
         "environment": env,

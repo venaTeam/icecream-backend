@@ -12,12 +12,15 @@ import copy
 import re
 from typing import Any
 
+# Core's since V2-3 (Icecream may not import the assistant); re-exported for the assistant.
+from icecream.fixes import ConditionError, parse_for
+
+__all__ = ["ConditionError", "apply_condition", "condition_of", "parse_for"]
+
 SINGLE_VALUE_COMPARISONS = ("gt", "lt")
-MAX_FOR_SECONDS = 24 * 3600
 NOT_SAFE = (
     "The threshold can't be changed safely: this rule's condition is not a single simple threshold."
 )
-_FOR = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")
 IN_QUERY = (
     "The threshold can't be changed safely: the comparison is inside the query itself, "
     "so the condition step's threshold is not the real one."
@@ -25,10 +28,6 @@ IN_QUERY = (
 # Label matchers ({job!="x"}), ranges ([5m]) and strings are not comparisons.
 _NOT_COMPARISONS = re.compile(r'\{[^}]*\}|\[[^\]]*\]|"[^"]*"|\'[^\']*\'')
 _COMPARISON = re.compile(r"(>=|<=|==|!=|>|<)|\bbool\b")
-
-
-class ConditionError(ValueError):
-    """A threshold or pending period that can't be applied to this rule."""
 
 
 def _condition_model(rule: dict[str, Any]) -> dict[str, Any] | None:
@@ -87,18 +86,6 @@ def condition_of(rule: dict[str, Any]) -> dict[str, Any]:
         "editable": True,
         "reason": None,
     }
-
-
-def parse_for(value: str) -> int:
-    """Seconds in a Go-style duration ("30s", "5m", "1h30m"), from 0 to 24h."""
-    match = _FOR.match(value) if isinstance(value, str) else None
-    if not value or match is None:
-        raise ConditionError(f"'{value}' is not a duration like 30s, 5m or 1h30m.")
-    hours, minutes, seconds = (int(part or 0) for part in match.groups())
-    total = hours * 3600 + minutes * 60 + seconds
-    if total > MAX_FOR_SECONDS:
-        raise ConditionError("The pending period can be at most 24h.")
-    return total
 
 
 def apply_condition(

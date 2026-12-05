@@ -6,7 +6,10 @@ Every read names the team: states are the team's (RS-6).
 from __future__ import annotations
 
 import asyncio
+import logging
+from collections.abc import Mapping
 from datetime import date
+from typing import Any
 
 from fastapi import APIRouter, Depends
 from starlette.concurrency import run_in_threadpool
@@ -34,13 +37,16 @@ from icecream.contract.models import (
 )
 from icecream.deps import CallerDep, ServicesDep, require_session
 from icecream.errors import ApiError
+from icecream.fixes import rule_fixes
 from icecream.grafana.access import FolderAccess
+from icecream.grafana.errors import failure
 from icecream.grafana.rule_cache import LiveRule
 from icecream.rules import FOLDER_ACCESS, RULE_DELETED, load_team_rules
 from icecream.rules import rule_page as build_page
 from icecream.teams import TEAM_NOT_FOUND
 from icecream.weekly import AlertRecord, Week, WeeklyReader
 
+log = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_session)])
 
 # The `error` codes of each action's answers (ErrorBody.error), by status, for the frontend.
@@ -73,7 +79,7 @@ CREATE_CODES = {
     "exists in Grafana, unrecorded).",
 }
 EDIT_CODES = {
-    400: "`unknown_field`, `message`, `invalid_values` (each with `fields`), "
+    400: "`unknown_field`, `message`, `for`, `invalid_values` (each with `fields`), "
     "`missing_fields`, `would_be_v2`.",
     403: "`folder_access`: no Edit on the rule's folder.",
     404: f"{_TEAM}, `rule_deleted`.",
@@ -107,8 +113,9 @@ async def rule_page(
     # (`live_copy`). One Grafana has no more is 404 `rule_deleted`, but a Migrated original keeps
     # its page, from the registry (WK-10, RS-3).
     rule: LiveRule | None = None
+    raw: Mapping[str, Any] | None = None
     try:
-        rule, _raw = await reads.open_rule(services, caller, uid, refused=FOLDER_ACCESS)
+        rule, raw = await reads.open_rule(services, caller, uid, refused=FOLDER_ACCESS)
     except ApiError as exc:
         if exc.error != "rule_deleted":
             raise
@@ -138,6 +145,12 @@ async def rule_page(
     page = build_page(rules, uid, chosen, alerts, snapshot, viewable)
     if page.rule.folder is not None and title:
         page.rule.folder.title = title  # the caller may View it (`open_rule`)
+    if raw is not None and chosen_week is not None:  # a flapping or stuck problem is of the week
+        try:
+            page.fixes = await rule_fixes(services, raw, page.what_to_fix, chosen_week.run_id)
+        except Exception as exc:
+            # The page never needed the flapping read or the group's interval: it answers without.
+            log.warning("[rules] the fixes of %s were left out: %s", uid, failure(exc))
     return page
 
 

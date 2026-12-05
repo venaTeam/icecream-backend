@@ -245,11 +245,12 @@ def publish(
                 """INSERT INTO run_icecream_alerts (run_id, alert_id, alert_schema, application,
                                                     key_field, component, message, rule_uid,
                                                     problem_mask, checked, cycles, events,
-                                                    first_seen, last_seen)
+                                                    active_seconds, first_seen, last_seen)
                    VALUES (:run_id, :alert_id, :alert_schema, :application, :key, :component,
-                           :message, :rule_uid, :problem_mask, :checked, :cycles, :events, :now,
-                           :last_seen)""",
+                           :message, :rule_uid, :problem_mask, :checked, :cycles, :events,
+                           :active_seconds, :now, :last_seen)""",
                 {
+                    "active_seconds": None,
                     "last_seen": now,
                     **row,
                     "run_id": run_id,

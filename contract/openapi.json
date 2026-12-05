@@ -1820,7 +1820,7 @@
             }
           },
           "400": {
-            "description": "`unknown_field`, `message`, `invalid_values` (each with `fields`), `missing_fields`, `would_be_v2`.",
+            "description": "`unknown_field`, `message`, `for`, `invalid_values` (each with `fields`), `missing_fields`, `would_be_v2`.",
             "content": {
               "application/json": {
                 "schema": {

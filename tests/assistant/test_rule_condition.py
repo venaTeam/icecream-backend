@@ -127,3 +127,12 @@ def test_refuses_comparison_inside_query(expr: str) -> None:
         apply_condition(rule, threshold=90, for_=None)
     # The pending period can still change: it doesn't depend on where the comparison is.
     assert apply_condition(rule, threshold=None, for_="10m")["for"] == "10m"
+
+
+def test_parse_for_is_cores() -> None:
+    """Moved to core for Edit's settings (V2-3; Icecream may not import the assistant)."""
+    from icecream import fixes
+    from icecream.assistant import rule_condition
+
+    assert rule_condition.parse_for is fixes.parse_for
+    assert rule_condition.ConditionError is fixes.ConditionError

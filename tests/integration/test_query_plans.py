@@ -31,6 +31,7 @@ from icecream.weekly import (
     ALERTS_SQL,
     APPLICATIONS_SQL,
     FIND_WEEK_SQL,
+    FLAPPING_SQL,
     HISTORY_MIGRATED_SQL,
     HISTORY_V1_SQL,
     HISTORY_V2_SQL,
@@ -70,6 +71,16 @@ SELECT :run_id, HASHBYTES('SHA2_256', CONCAT(:run_id, N'/', i)),
        CASE WHEN i % 23 = 0 THEN NULL ELSE CONCAT(:rule, i % :rules) END,
        i % 64, i % 3, i % 9, i % 101 + 1, :now, :now
 FROM s"""
+# V2-3: a rule of 20 flapping alerts in the newest week, as a rule of admin's benchmark seed has
+# (50,000 alerts, 2,500 rules). Its rows copy 20 of the week's, with their own ids.
+FEW = f"{PLAN}few"
+FEW_SQL = """INSERT INTO run_icecream_alerts (run_id, alert_id, alert_schema, application, key_field,
+                                 component, message, rule_uid, problem_mask, checked, cycles,
+                                 events, active_seconds, first_seen, last_seen)
+SELECT TOP (20) run_id, HASHBYTES('SHA2_256', CONCAT(N'few/', key_field)), alert_schema,
+       application, CONCAT(N'few-', key_field), component, message, :rule, 16, checked, 2, events,
+       120, first_seen, last_seen
+FROM run_icecream_alerts WHERE run_id = :run_id ORDER BY alert_id"""
 
 
 @dataclass(frozen=True)
@@ -145,6 +156,7 @@ def world() -> Iterator[World]:
                     },
                 )
             # The statistics a plan is made from, the same on any server.
+            db.execute(FEW_SQL, {"run_id": runs[0], "rule": FEW})
             db.execute("UPDATE STATISTICS run_icecream_alerts WITH FULLSCAN")
         yield World(team_id, runs[0], runs[1], rule_uids)
     finally:
@@ -382,6 +394,30 @@ def test_every_read_seeks_on_run_id(
     plan = plan_of(db, sql, params(world))
 
     assert unbounded_reads(plan) == [], f"{screen}:{NAMES[sql]} reads run_icecream_alerts whole"
+
+
+def test_flapping_seeks_run_id(world: World, db: Database) -> None:
+    """V2-3, R-18: a rule's rows of one week by a seek on `ix_run_icecream_alerts_rule` on both
+    its keys (`run_id`, `rule_uid`), then a key lookup of the primary key for `active_seconds`,
+    which the index does not include; never the table. (For a rule with a large share of the
+    week's alerts, as the world's 50 rules have, SQL Server may read the week by the primary key's
+    `run_id` instead: one week either way, which the check holds it to.)"""
+    plan = plan_of(db, FLAPPING_SQL, {"run_id": world.run_id, "rule_uid": FEW})
+
+    assert unbounded_reads(plan) == []
+    reads = {
+        target.get("Index"): access
+        for access in ET.fromstring(plan).iter(f"{SHOWPLAN}IndexScan")
+        if (target := access.find(f"{SHOWPLAN}Object")) is not None and target.get("Table") == TABLE
+    }
+    assert set(reads) == {"[ix_run_icecream_alerts_rule]", "[pk_run_icecream_alerts]"}
+    seek = reads["[ix_run_icecream_alerts_rule]"].find(f"{SHOWPLAN}SeekPredicates")
+    assert seek is not None
+    keys = {column.get("Column") for column in seek.iter(f"{SHOWPLAN}ColumnReference")}
+    assert {"run_id", "rule_uid"} <= keys
+    assert reads["[pk_run_icecream_alerts]"].get("Lookup") == "1"  # the key lookup
+    big = {"run_id": world.run_id, "rule_uid": world.rule_uids[0]}
+    assert unbounded_reads(plan_of(db, FLAPPING_SQL, big)) == []
 
 
 def test_the_check_sees_a_scan(world: World, db: Database) -> None:

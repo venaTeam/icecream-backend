@@ -269,6 +269,39 @@ Direct timings on the heavy week, 9 runs each: 5 uids, median 21 ms (old 84); 2,
   61). The label read adds about 100 to 130 ms to a screen of a team whose folders hold none of its
   2,500 rules.
 
+## Run 8: the rule page with its fixes (thin MVP, Task 6), 2026-12-05
+
+`scripts/benchmark_reads.py --rule-page`. The page of a rule with an open flapping or stuck problem
+adds `rule_fixes` to Run 7's page: no second read of the rule (it uses the one `open_rule` made),
+`FLAPPING_SQL` (R-9) for a flapping problem, and one rule-group GET for the group's interval. The
+run adds one rule to the heavy team's newest week (5,000 flapping and stuck alerts, mean episodes
+30 s to about 10 min; one set-based INSERT, deleted by its rule uid when the run ends, and
+`run_icecream_alerts` is back to 1,957,500 rows), and the mock Grafana answers each rule's own read
+with the stuck states and each group with a 60 s interval. Half of the heavy team's requests are the
+page of that rule, the rest are rules of the seed (about 20 alerts each). Every page of the big rule
+is checked to carry both fixes. The heavy team alone, one at a time (`--heavy-share 1 --concurrency 1
+--requests 80`), four runs, load average 8 to 12 (another project's test run was using a CPU):
+
+| | p50 ms | p95 ms | max ms | Target | Met |
+|---|---:|---:|---:|---:|---|
+| **8a. Rule page, heavy team alone** (4 runs) | 205 to 370 | **409 to 480** | 447 to 664 | 750 | yes |
+| 8a, the 5,000-alert rule's page (2 of the runs) | 363 to 371 | 430 to 441 | 447 to 500 | 750 | yes |
+
+- `FLAPPING_SQL` p50 39 to 56 ms, p95 52 to 110 ms (one run of four is over V2's 100 ms budget for the
+  read, at 109.5 ms, with the machine busy; max 270 ms in that run). `RULE_ALERTS_SQL` (half of its
+  calls read the big rule's 5,000 rows) p95 145 to 164 ms. The fixes add that read and an in-process group GET to the page; no
+  other statement is new.
+- **Under load, missed.** With the default mix (`--requests 400 --concurrency 8`, 20% of the
+  requests for the heavy team, so 12.5% are the 5,000-alert rule's page) the p95 is 7.0 to 8.3 s
+  (four runs); the big rule's page waits about 7 s (p50, in the one run that split it out). It is the queue of Open question 1: one worker,
+  and the Python part of a 5,000-alert page (about 370 ms alone) is what is full, not SQL Server
+  (`FLAPPING_SQL` p95 140 to 168 ms in the same runs). With no request for the heavy team
+  (`--heavy-share 0`) the p95 is 201 ms with 8 in flight (met); the 4 requests of 400 that drew
+  the big rule waited 3.8 to 4.2 s.
+- The plan: `test_flapping_seeks_run_id` (`tests/integration/test_query_plans.py`) proves the seek
+  on `run_id` and `rule_uid` (`ix_run_icecream_alerts_rule`) and the key lookup for a rule of 20
+  alerts, as in V2-3's measurement of the same statement.
+
 ## Environment
 
 | | |
