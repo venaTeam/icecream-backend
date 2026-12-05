@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import ANY
 
 import httpx
 import pytest
@@ -27,12 +29,12 @@ from tests.conftest import (
     memory_app,
     mock_login,
     mock_permissions,
+    mock_ruler,
     mock_schema,
 )
 from tests.test_permissions import grant
 
 LLM = "http://llm.test/v1/chat/completions"
-SEARCH = f"{GRAFANA}/api/search"
 VIEW = [grant("View", teamId=7, team="ops")]
 EVALUATION = {
     "rule_uid": "o1",
@@ -107,11 +109,10 @@ def _standard(mock: respx.MockRouter) -> None:
 
 
 def mock_rule(mock: respx.MockRouter, rule: dict[str, Any] | None = None) -> None:
-    """Rule o1 in folder f1, which the person may View, as one rule, a list and a group."""
+    """Rule o1 in folder f1, which the person may View, as one rule, its folder and a group."""
     rule = rule or grafana_rule("o1", "Broker down")
     mock.get(f"{RULES}/o1").respond(json=rule)
-    mock.get(RULES).respond(json=[rule])
-    mock.get(SEARCH).respond(json=[{"uid": "f1", "title": "Kafka", "type": "dash-folder"}])
+    mock_ruler(mock, [rule], {"f1": "Kafka"})
     mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g").respond(json={"rules": []})
     mock.post(f"{GRAFANA}/api/v1/eval").respond(json={"results": {}})
     mock.get(f"{COMPLIANCE}/api/v1/notification-policies").respond(
@@ -462,18 +463,11 @@ def test_dry_run_is_a_tool_only_when_switched_on(
 # Context search
 
 
-def mock_search(mock: respx.MockRouter, rules: list[dict[str, Any]]) -> None:
-    mock.get(RULES).respond(json=rules)
-    mock.get(SEARCH).respond(
-        json=[
-            {"uid": "f1", "title": "Payments", "type": "dash-folder"},
-            {"uid": "f2", "title": "Payments archive", "type": "dash-folder"},
-            {"uid": "secret", "title": "Payroll", "type": "dash-folder"},
-        ]
-    )
-    mock_permissions(mock, VIEW, "f1")
-    mock_permissions(mock, VIEW, "f2")
-    mock_permissions(mock, [grant("Edit", teamId=99, team="other")], "secret")
+def mock_search(app: FastAPI, mock: respx.MockRouter, rules: list[dict[str, Any]]) -> respx.Route:
+    """Team t1's folders f1 and f2, as a team read sees them. "secret" is another team's."""
+    app.state.services.teams.folders = ["f1", "f2"]
+    ruler, _ = mock_ruler(mock, rules, {"f1": "Payments", "f2": "Payments archive"})
+    return ruler
 
 
 SEARCH_RULES = [
@@ -484,14 +478,18 @@ SEARCH_RULES = [
 PATH = "/api/assistant/context-search"
 
 
-def test_finds_rules_and_folders_the_person_may_view(
-    logged_in: TestClient, mock: respx.MockRouter
+def search(client: TestClient, q: str) -> httpx.Response:
+    return client.post(PATH, json={"q": q, "team": "t1"})
+
+
+def test_finds_the_teams_rules_and_folders(
+    logged_in: TestClient, app: FastAPI, mock: respx.MockRouter
 ) -> None:
-    mock_search(mock, SEARCH_RULES)
-    response = logged_in.post(PATH, json={"q": "pay"})
+    mock_search(app, mock, SEARCH_RULES)
+    response = search(logged_in, "pay")
     assert response.status_code == 200
     body = response.json()
-    # r2 matches by its own title (first), r1 by its folder's name; r3's folder is hidden.
+    # r2 matches by its own title (first), r1 by its folder's name; r3 is no folder of the team's.
     assert [r["uid"] for r in body["rules"]] == ["r2", "r1"]
     assert body["rules"][0] == {
         "uid": "r2",
@@ -508,37 +506,102 @@ def test_finds_rules_and_folders_the_person_may_view(
     ]
 
 
-def test_context_search_shows_only_viewable_folders(
+def test_context_search_reads_only_the_teams_folders(
+    logged_in: TestClient, app: FastAPI, mock: respx.MockRouter
+) -> None:
+    """No full list and no View check: a list of the team's rules, as the screens show it."""
+    ruler = mock_search(app, mock, SEARCH_RULES)
+    assert search(logged_in, "payroll").json() == {"rules": [], "folders": []}
+    assert {c.request.url.path.rsplit("/", 1)[1] for c in ruler.calls} == {"f1", "f2"}
+    assert not any("/access-control/" in c.request.url.path for c in mock.calls)
+
+
+def test_context_search_without_team_is_400(logged_in: TestClient, mock: respx.MockRouter) -> None:
+    response = logged_in.post(PATH, json={"q": "pay"})
+    assert (response.status_code, response.json()["error"]) == (400, "bad_request")
+    assert not any("/api/ruler/" in c.request.url.path for c in mock.calls)
+
+
+def test_context_search_of_an_unknown_team_is_404(
     logged_in: TestClient, mock: respx.MockRouter
 ) -> None:
-    mock_search(mock, SEARCH_RULES)
-    assert logged_in.post(PATH, json={"q": "payroll"}).json() == {"rules": [], "folders": []}
-    assert "Payroll" not in logged_in.post(PATH, json={"q": "r3"}).text
+    response = logged_in.post(PATH, json={"q": "pay", "team": "t2"})
+    assert (response.status_code, response.json()["error"]) == (404, "not_found")
 
 
-def test_a_failed_check_hides_the_folder(logged_in: TestClient, mock: respx.MockRouter) -> None:
-    mock_search(mock, SEARCH_RULES)
-    mock_permissions(mock, [], "f2").mock(return_value=httpx.Response(500))
-    body = logged_in.post(PATH, json={"q": "pay"}).json()
-    assert [r["uid"] for r in body["rules"]] == ["r1"]
-    assert [f["uid"] for f in body["folders"]] == ["f1"]
+def test_context_search_finds_a_fired_rule_outside_the_folders(
+    logged_in: TestClient, app: FastAPI, mock: respx.MockRouter
+) -> None:
+    from icecream.weekly import RuleLabel, Week
 
-
-def test_only_matching_folders_are_checked(logged_in: TestClient, mock: respx.MockRouter) -> None:
-    mock_search(mock, SEARCH_RULES)
-    logged_in.post(PATH, json={"q": "db conn"})
-    checked = {
-        c.request.url.path.rsplit("/", 1)[1]
-        for c in mock.calls
-        if c.request.url.path.startswith("/api/access-control/folders/")
+    mock_search(app, mock, SEARCH_RULES)
+    weekly = app.state.services.weekly
+    now = datetime(2026, 11, 30, tzinfo=UTC)
+    weekly.latest = Week("run-1", now, now, now.date())
+    weekly.labels = {
+        "kafka-broker-down": RuleLabel(
+            "kafka-broker-down", "payments-api", "broker", "Broker down", "v1"
+        ),
+        "r1": RuleLabel("r1", "payments-api", "broker", "Broker of r1's alert", "v1"),
     }
-    assert checked == {"f1"}
+    body = search(logged_in, "broker").json()
+    # r1 is in the team's folders: named by its title, not its alert.
+    assert body["rules"] == [
+        {
+            "uid": "kafka-broker-down",
+            "title": "Broker down",
+            "folder_uid": "",
+            "folder_title": "",
+            "url": ANY,
+            "v2": False,
+        }
+    ]
+    assert body["rules"][0]["url"] == f"{GRAFANA}/alerting/grafana/kafka-broker-down/view"
+
+
+def test_a_pasted_link_opens_the_rule(
+    logged_in: TestClient, app: FastAPI, mock: respx.MockRouter
+) -> None:
+    """A rule of another folder, by its link: one read of it, then the View check (`open_rule`).
+    It has no folder here, as it is none of the team's."""
+    mock_search(app, mock, SEARCH_RULES)
+    mock.get(f"{RULES}/r3").respond(json=SEARCH_RULES[2])
+    mock_permissions(mock, VIEW, "secret")
+    body = search(logged_in, f"{GRAFANA}/alerting/grafana/r3/view").json()
+    assert body["rules"] == [
+        {
+            "uid": "r3",
+            "title": "Payroll export",
+            "folder_uid": "",
+            "folder_title": "",
+            "url": f"{GRAFANA}/alerting/grafana/r3/view",
+            "v2": False,
+        }
+    ]
+    # A bare uid is typed text: never sent to Grafana, whose request URL is logged (EA-4 M2).
+    # A folder link names no rule either.
+    calls = len(mock.calls)
+    for q in ("r3", f"{GRAFANA}/dashboards/f/secret/"):
+        assert search(logged_in, q).json() == {"rules": [], "folders": []}
+    assert not [c for c in mock.calls[calls:] if "/alert-rules/" in c.request.url.path]
+
+
+def test_a_pasted_link_to_a_hidden_or_deleted_rule_finds_nothing(
+    logged_in: TestClient, app: FastAPI, mock: respx.MockRouter
+) -> None:
+    mock_search(app, mock, SEARCH_RULES)
+    mock.get(f"{RULES}/r3").respond(json=SEARCH_RULES[2])
+    mock_permissions(mock, [grant("Edit", teamId=99, team="other")], "secret")
+    mock.get(f"{RULES}/gone").respond(404)
+    for q in (f"{GRAFANA}/alerting/grafana/r3/view", f"{GRAFANA}/alerting/grafana/gone/view"):
+        assert search(logged_in, q).json() == {"rules": [], "folders": []}
 
 
 def test_name_matches_come_before_folder_matches(
-    logged_in: TestClient, mock: respx.MockRouter
+    logged_in: TestClient, app: FastAPI, mock: respx.MockRouter
 ) -> None:
     mock_search(
+        app,
         mock,
         [
             grafana_rule("a", "Broker down", folder="f1"),
@@ -546,24 +609,26 @@ def test_name_matches_come_before_folder_matches(
             grafana_rule("c", "Payment errors", folder="f1"),
         ],
     )
-    body = logged_in.post(PATH, json={"q": "pay"}).json()
+    body = search(logged_in, "pay").json()
     assert [r["uid"] for r in body["rules"]] == ["c", "b", "a"]
 
 
-def test_a_mixed_case_uid_is_found_exactly(logged_in: TestClient, mock: respx.MockRouter) -> None:
-    mock_search(mock, [grafana_rule("AbC123", "Broker down", folder="f1")])
-    body = logged_in.post(PATH, json={"q": "AbC123"}).json()
+def test_a_mixed_case_uid_is_found_exactly(
+    logged_in: TestClient, app: FastAPI, mock: respx.MockRouter
+) -> None:
+    mock_search(app, mock, [grafana_rule("AbC123", "Broker down", folder="f1")])
+    body = search(logged_in, "AbC123").json()
     assert [r["uid"] for r in body["rules"]] == ["AbC123"]
 
 
-def test_caps_each_list_at_ten(logged_in: TestClient, mock: respx.MockRouter) -> None:
-    mock_search(mock, [grafana_rule(f"p{i}", f"Pay {i}", folder="f1") for i in range(15)])
-    assert len(logged_in.post(PATH, json={"q": "pay"}).json()["rules"]) == 10
+def test_caps_each_list_at_ten(logged_in: TestClient, app: FastAPI, mock: respx.MockRouter) -> None:
+    mock_search(app, mock, [grafana_rule(f"p{i}", f"Pay {i}", folder="f1") for i in range(15)])
+    assert len(search(logged_in, "pay").json()["rules"]) == 10
 
 
 @pytest.mark.parametrize("q", ["", "   ", "x" * 101])
 def test_bad_queries_are_400(logged_in: TestClient, q: str) -> None:
-    response = logged_in.post(PATH, json={"q": q})
+    response = logged_in.post(PATH, json={"q": q, "team": "t1"})
     assert (response.status_code, response.json()["error"]) == (400, "bad_request")
 
 
@@ -740,10 +805,10 @@ def test_context_search_is_rate_limited_per_person(
 ) -> None:
     from icecream.assistant.runtime import SEARCH_LIMIT
 
-    mock_search(mock, SEARCH_RULES)
+    mock_search(app, mock, SEARCH_RULES)
     for _ in range(SEARCH_LIMIT):
-        assert logged_in.post(PATH, json={"q": "pay"}).status_code == 200
-    response = logged_in.post(PATH, json={"q": "pay"})
+        assert search(logged_in, "pay").status_code == 200
+    response = search(logged_in, "pay")
     assert (response.status_code, response.json()["error"]) == (429, "busy")
     assert app.state.assistant.may_search("bob", 0.0)  # another person still may
 

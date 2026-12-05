@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from icecream.actions.migrate import migrate
-from icecream.actions.reads import get_standard
+from icecream.actions.reads import get_standard, get_team, open_rule
 from icecream.actions.write import CHANGED
 from icecream.assistant.agent import TurnTimeoutError, run_turn
 from icecream.assistant.backend import BACKTEST_TIMEOUT_S, IcecreamBackend
@@ -33,10 +33,9 @@ from icecream.assistant.usage import Usage, migration_counts
 from icecream.contract.models import MigrateIn
 from icecream.deps import CallerDep, Services, ServicesDep, require_session
 from icecream.errors import ApiError, error_response
-from icecream.grafana.access import FolderAccess, ViewCache
+from icecream.grafana.access import ViewCache
 from icecream.grafana.errors import failure
 from icecream.routes.status import _bearer_token_matches
-from icecream.rules import viewable
 from icecream.urls import (
     folder_url,
     parse_absolute_url,
@@ -46,6 +45,7 @@ from icecream.urls import (
     rule_view_url,
 )
 from icecream.validation import StrictBody, parse_body
+from icecream.weekly import RuleLabel, label_of
 
 log = logging.getLogger(__name__)
 
@@ -291,16 +291,20 @@ def _context_items(grafana_url: str, context: ChatContext | None) -> list[OpenIt
 
 class SearchBody(StrictBody):
     q: str
+    # The team page the chat is open on: its rules are what is searched.
+    team: str = Field(max_length=64)
 
 
 @router.post("/context-search")
 async def context_search(
     request: Request, caller: CallerDep, services: ServicesDep, runtime: RuntimeDep
 ) -> JSONResponse:
-    """Rules and folders the person may View whose name matches `q`, for the panel's
-    + Context picker. Only the folders that match are checked (A15); a check that can't be
-    made hides the folder (fail closed). `q` comes in the body, never the URL, so the typed
-    text stays out of the request log (EA-4 M2)."""
+    """The team's rules and folders whose name matches `q`, for the panel's + Context picker:
+    the rules in its folders (the team's cache) and those that fired from elsewhere, named from
+    their alerts, as the team's screens list them, with no View check. A pasted rule link that
+    names none of them is opened (`open_rule`: its folder's View check); one that is hidden or
+    gone finds nothing. `q` comes in the body, never the URL, so the typed text stays out of
+    the request log (EA-4 M2)."""
     bad_query = f"q must be 1 to {MAX_SEARCH_CHARS} characters."
     body = await parse_body(request, SearchBody, bad_query)
     text = body.q.strip()
@@ -308,7 +312,17 @@ async def context_search(
         return error_response(400, "bad_request", bad_query)
     if not runtime.may_search(caller.login, time.monotonic()):
         return error_response(429, "busy", BUSY_MESSAGE)
-    snapshot = await services.list_cache.snapshot()
+    team = await get_team(services, body.team)
+    snapshot = await services.rule_cache.snapshot(team)
+
+    def fired_elsewhere() -> dict[str, RuleLabel]:
+        week = services.weekly.week(team.team_id, None)
+        if week is None:
+            return {}
+        unheld = set(services.weekly.rule_uids(week.run_id)) - snapshot.rules.keys()
+        return services.weekly.rule_labels(week.run_id, unheld)
+
+    labels = await run_in_threadpool(fired_elsewhere)
     titles = snapshot.folders
     needle = text.casefold()
 
@@ -318,43 +332,54 @@ async def context_search(
     def folder_matches(folder: str) -> bool:
         return needle in title_of(folder).casefold() or text == folder
 
-    matched_rules = [
-        rule
-        for rule in snapshot.rules.values()
-        if rule.folder_uid
-        and (needle in rule.title.casefold() or text == rule.uid or folder_matches(rule.folder_uid))
-    ]
-    matched_folders = [folder for folder in titles if folder_matches(folder)]
-    access = FolderAccess(services.admin, caller, services.view_cache)
-    may_view = await access.can_view_all(
-        [*matched_folders, *(rule.folder_uid for rule in matched_rules)]
-    )
     base = services.settings.grafana_url
+
+    def found(uid: str, title: str, folder: str, v2: bool) -> dict[str, Any]:
+        # A rule outside the team's folders has no folder here.
+        held = folder in team.folder_uids
+        return {
+            "uid": uid,
+            "title": title,
+            "folder_uid": folder if held else "",
+            "folder_title": title_of(folder) if held else "",
+            "url": rule_view_url(base, quote_component(uid)),
+            "v2": v2,
+        }
+
+    rules = [
+        found(rule.uid, rule.title, rule.folder_uid, rule.schema == "v2")
+        for rule in snapshot.rules.values()
+    ] + [
+        found(uid, label_of(label), "", label.alert_schema == "v2") for uid, label in labels.items()
+    ]
     found_rules: list[tuple[int, dict[str, Any]]] = []
-    for rule in matched_rules:
-        if not viewable(may_view, rule.folder_uid):
-            continue
-        name = rule.title.casefold()
-        rank = 0 if name.startswith(needle) else 1 if needle in name else 2
-        found_rules.append(
-            (
-                rank,
-                {
-                    "uid": rule.uid,
-                    "title": rule.title,
-                    "folder_uid": rule.folder_uid,
-                    "folder_title": title_of(rule.folder_uid),
-                    "url": rule_view_url(base, quote_component(rule.uid)),
-                    "v2": rule.schema == "v2",
-                },
-            )
-        )
+    for rule in rules:
+        name = rule["title"].casefold()
+        if (
+            needle in name
+            or text == rule["uid"]
+            or (rule["folder_uid"] and folder_matches(rule["folder_uid"]))
+        ):
+            found_rules.append((0 if name.startswith(needle) else 1 if needle in name else 2, rule))
     found_folders = [
         {"uid": uid, "title": title_of(uid), "url": folder_url(base, quote_component(uid))}
-        for uid in matched_folders
-        if viewable(may_view, uid)
+        for uid in team.folder_uids
+        if folder_matches(uid)
     ][:MAX_SEARCH_RESULTS]
-    # Name matches first (starts with, then contains), then rules found by their folder's name.
+    # Only a rule link: a bare word would reach Grafana's request URL, which is logged (EA-4 M2).
+    pasted = parse_rule_uid(text) if "/" in text and parse_folder_uid(text) is None else None
+    if pasted is not None and not any(rule["uid"] == pasted for _, rule in found_rules):
+        try:
+            live, _raw = await open_rule(services, caller, pasted)
+        except ApiError as exc:
+            if exc.status not in (403, 404):  # hidden and gone answer alike: nothing
+                raise
+        else:
+            found_rules.append(
+                (-1, found(live.uid, live.title, live.folder_uid, live.schema == "v2"))
+            )
+    # The opened rule first, then name matches (starts with, then contains), then rules found by
+    # their folder's name.
     best = [item for _, item in sorted(found_rules, key=lambda pair: pair[0])][:MAX_SEARCH_RESULTS]
     return JSONResponse({"rules": best, "folders": found_folders})
 

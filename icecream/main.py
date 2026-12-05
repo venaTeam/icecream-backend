@@ -26,7 +26,7 @@ from icecream.deps import Services
 from icecream.errors import register_error_handlers
 from icecream.grafana.access import ViewCache
 from icecream.grafana.client import GrafanaClient
-from icecream.grafana.rule_cache import RuleCache, TeamRuleCache
+from icecream.grafana.rule_cache import TeamRuleCache
 from icecream.jsonio import BodyLimitMiddleware
 from icecream.logs import configure
 from icecream.registry.store import RegistryStore, SqlRegistry
@@ -122,7 +122,6 @@ def create_app(
         grafana_http=grafana_http,
         standard_schema=StandardSchemaCache(compliance, clock=clock),
         rule_cache=TeamRuleCache(admin, clock),
-        list_cache=RuleCache(admin, clock=clock),
         view_cache=ViewCache(clock),
         rechecker=rechecker,
         clock=clock,

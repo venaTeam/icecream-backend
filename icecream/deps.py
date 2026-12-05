@@ -16,7 +16,7 @@ from icecream.config import Settings
 from icecream.errors import ApiError
 from icecream.grafana.access import ViewCache
 from icecream.grafana.client import GrafanaClient
-from icecream.grafana.rule_cache import RuleCache, TeamRuleCache
+from icecream.grafana.rule_cache import TeamRuleCache
 from icecream.registry.store import RegistryStore
 from icecream.session.middleware import STATE_KEY, SessionContext
 from icecream.session.recheck import SessionRechecker
@@ -43,8 +43,6 @@ class Services:
     grafana_http: httpx.AsyncClient
     standard_schema: StandardSchemaCache
     rule_cache: TeamRuleCache
-    # shortcut: the full list, for the assistant only, until it reads the team's folders (Task 4)
-    list_cache: RuleCache
     view_cache: ViewCache
     rechecker: SessionRechecker
     clock: Callable[[], float]

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from icecream.config import Settings
 from tests.assistant.test_routes import DRAFT, LLM, ask, llm_text, llm_tool_call, mock_rule
-from tests.conftest import GRAFANA, RULES, grafana_rule, mock_schema
+from tests.conftest import GRAFANA, grafana_rule, mock_schema
 
 MESSAGE = "sk-MESSAGE-canary"
 ANSWER = "sk-ANSWER-canary"
@@ -99,10 +99,12 @@ def test_context_search_text_never_reaches_the_log(
     """M2: the typed text travels in the body, so the request log (which writes the URL, at
     INFO for a 400) never holds it."""
     caplog.set_level(logging.DEBUG)
-    mock.get(RULES).respond(json=[])
-    mock.get(f"{GRAFANA}/api/search").respond(json=[])
-    found = logged_in.post("/api/assistant/context-search", json={"q": "sk-SEARCH-canary"})
-    too_long = logged_in.post("/api/assistant/context-search", json={"q": "sk-SEARCH-canary" * 9})
+    # A word that names none of the team's rules is not asked of Grafana: its URL would be logged.
+    body = {"q": "sk-SEARCH-canary", "team": "t1"}
+    found = logged_in.post("/api/assistant/context-search", json=body)
+    too_long = logged_in.post(
+        "/api/assistant/context-search", json={**body, "q": "sk-SEARCH-canary" * 9}
+    )
     assert (found.status_code, too_long.status_code) == (200, 400)
     text = "\n".join(r.getMessage() for r in caplog.records) + capsys.readouterr().err
     assert "/api/assistant/context-search" in text, "the requests were logged"

@@ -1,8 +1,8 @@
 """Grafana's rules and folder titles as the screens read them.
 
 `TeamRuleCache` reads a team's own folders when one of its screens opens, and keeps them 60 s for
-the whole team. `RuleCache`, the full list, is left only for the assistant and seed-registry until
-they read the team's folders too (the thin-MVP plan's Tasks 4 and 5).
+the whole team. `RuleCache`, the full list, is left only for seed-registry until it reads the
+team's folders too (the thin-MVP plan's Task 5).
 """
 
 from __future__ import annotations

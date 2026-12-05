@@ -415,7 +415,8 @@ class Toolbox:
         return await self._backend.team_operators(self._team) if self._team else []
 
     async def _known_values(self, _args: dict[str, Any]) -> dict[str, Any]:
-        values = await self._backend.known_values()
+        # The open team's rules; with no team page open there are none to read.
+        values = await self._backend.known_values(self._team) if self._team else {}
         self.turn.known_values = {
             field: [str(v["value"]) for v in found if isinstance(v, dict) and "value" in v]
             for field, found in values.items()

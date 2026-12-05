@@ -174,8 +174,8 @@ class FakeBackend:
         self.calls.append(("team_operators", team_id))
         return list(self.team_ops.get(team_id, []))
 
-    async def known_values(self) -> dict[str, list[dict[str, Any]]]:
-        self.calls.append(("known_values", ""))
+    async def known_values(self, team_id: str) -> dict[str, list[dict[str, Any]]]:
+        self.calls.append(("known_values", team_id))
         return {"site": [{"value": "kafka-eu", "count": 3}]}
 
     async def evidence(self, rule_url: str) -> Evidence:

@@ -33,6 +33,7 @@ from tests.conftest import (
     FakeClock,
     grafana_rule,
     mock_permissions,
+    mock_ruler,
     mock_schema,
 )
 from tests.test_permissions import grant
@@ -42,7 +43,6 @@ pytestmark = pytest.mark.anyio
 # The logged-in person is in team 7 (`mock_login`).
 VIEW = [grant("View", teamId=7, team="ops")]
 HIDDEN = [grant("Edit", teamId=99, team="other")]
-SEARCH = f"{GRAFANA}/api/search"
 PERMISSIONS = f"{GRAFANA}/api/access-control/folders"
 EVALUATE = f"{COMPLIANCE}/api/v1/evaluate"
 BACKTEST = f"{GRAFANA}/api/v1/rule/backtest"
@@ -111,10 +111,17 @@ def labelled_rule(uid: str, folder: str, **labels: str) -> dict[str, Any]:
     return {**grafana_rule(uid, uid, folder=folder), "labels": labels}
 
 
-def mock_list(mock: respx.MockRouter, rules: list[dict[str, Any]], *folders: str) -> None:
-    """Grafana's rule and folder lists, as the rule cache reads them."""
-    mock.get(RULES).respond(json=rules)
-    mock.get(SEARCH).respond(json=[{"uid": f, "title": f, "type": "dash-folder"} for f in folders])
+def mock_list(
+    mock: respx.MockRouter, rules: list[dict[str, Any]], *folders: str
+) -> tuple[respx.Route, respx.Route | None]:
+    """Each folder's rules and title, as a folder read sees them. No full list is mocked: a read
+    of it fails the test."""
+    return mock_ruler(mock, rules, {f: f for f in folders})
+
+
+def team_folders(services: Services, *folders: str) -> None:
+    """Team t1's folders."""
+    services.teams.folders = list(folders)  # type: ignore[attr-defined]
 
 
 def record(services: Services, original: str, copy: str, folder: str = "f1") -> None:
@@ -311,6 +318,28 @@ async def test_folder_scan_caps_and_notes(backend: IcecreamBackend, mock: respx.
     assert "migration tool" not in result["note"]
 
 
+async def test_review_folder_reads_one_folder(
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
+) -> None:
+    """One read of the folder's rules: no full list, nor the team's other folders."""
+    team_folders(services, "kafka-ops", "orders")
+    mock_schema(mock)
+    mock_permissions(mock, VIEW, folder="kafka-ops")
+    ruler, titles = mock_list(
+        mock,
+        [
+            grafana_rule("kafka-broker-down", "Broker down", folder="kafka-ops"),
+            grafana_rule("orders-consumer-lag", "Consumer lag", folder="orders"),
+        ],
+        "kafka-ops",
+        "orders",
+    )
+    result = await backend.folder_scan("kafka-ops")
+    assert [rule["title"] for rule in result["v1"]] == ["Broker down"]
+    assert [call.request.url.path.rsplit("/", 1)[1] for call in ruler.calls] == ["kafka-ops"]
+    assert titles is not None and not titles.called
+
+
 async def test_folder_scan_splits_as_the_screens_do(
     backend: IcecreamBackend, mock: respx.MockRouter
 ) -> None:
@@ -344,6 +373,26 @@ async def test_folder_scan_marks_migrated_from_live_copies(
     assert [(r["title"], r["migrated"]) for r in result["v1"]] == [("Gone", False), ("Moved", True)]
     statuses = {item["title"]: item["status"] for item in result["checklist"]["items"]}
     assert statuses == {"Gone": "needs_fields", "Moved": "migrated", "Moved-v2": "v2"}
+
+
+async def test_folder_scan_a_copy_in_another_folder_counts_unless_icecream_deleted_it(
+    backend: IcecreamBackend,
+    services: Services,
+    mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The folder read doesn't hold a copy made elsewhere: it lives, unless Icecream deleted it
+    (as the team screens decide)."""
+    mock_schema(mock)
+    mock_permissions(mock, VIEW)
+    mock_list(mock, [grafana_rule("moved", "Moved"), grafana_rule("dropped", "Dropped")], "f1")
+    record(services, "moved", "copy", folder="elsewhere")
+    record(services, "dropped", "dropped-copy", folder="elsewhere")
+    monkeypatch.setattr(
+        services.rule_changes, "deleted_uids", lambda uids: {"dropped-copy"} & set(uids)
+    )
+    result = await backend.folder_scan("f1")
+    assert {r["title"]: r["migrated"] for r in result["v1"]} == {"Moved": True, "Dropped": False}
 
 
 async def test_folder_scan_reads_the_registry_off_the_event_loop(
@@ -413,39 +462,69 @@ async def test_folder_scan_bad_url(backend: IcecreamBackend) -> None:
         assert (await failure_of(backend.folder_scan(text))).message == NOT_A_FOLDER_URL
 
 
-# Lists: only the rules in folders the person may View.
+# The team's rules: its folders only, and of them those the person may View.
+
+
+async def test_known_values_read_only_the_teams_folders(
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
+) -> None:
+    folders = ("kafka-ops", "orders")
+    team_folders(services, *folders)
+    ruler, titles = mock_list(
+        mock,
+        [
+            labelled_rule("kafka-broker-down", "kafka-ops", site="kafka-eu"),
+            labelled_rule("orders-consumer-lag", "orders", site="kafka-eu"),
+            labelled_rule("elsewhere", "payments", site="not-the-teams"),
+        ],
+        *folders,
+        "payments",
+    )
+    for folder in folders:
+        mock_permissions(mock, VIEW, folder=folder)
+    values = await backend.known_values("t1")
+    assert values["site"] == [{"value": "kafka-eu", "count": 2}]
+    # One rules read and one title read a folder, each of the team's folders only.
+    assert titles is not None
+    assert ruler.call_count == titles.call_count == len(folders)
+    read = {call.request.url.path.rsplit("/", 1)[1] for call in [*ruler.calls, *titles.calls]}
+    assert read == set(folders)
+
+
+async def test_known_values_of_an_unknown_team_are_empty(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    assert (await backend.known_values("t2"))["site"] == []
 
 
 async def test_known_values_come_only_from_viewable_rules(
-    backend: IcecreamBackend, mock: respx.MockRouter
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
 ) -> None:
+    team_folders(services, "f1", "secret")
     mock_list(
         mock,
         [
             labelled_rule("a", "f1", **{"Appchi - ops": "true", "site": "kafka-eu"}),
             labelled_rule("b", "f1", site="kafka-eu", application="checkout-api"),
             labelled_rule("c", "secret", **{"Appchi - other-vendor": "true", "site": "hidden"}),
-            labelled_rule("d", "", **{"Appchi - nofolder": "true", "site": "nowhere"}),
         ],
         "f1",
         "secret",
     )
     mock_permissions(mock, VIEW, folder="f1")
     mock_permissions(mock, HIDDEN, folder="secret")
-    # A rule with no folder grants nothing, and costs no call (A16).
-    stray = mock.get(url__startswith=PERMISSIONS).respond(json=VIEW)
-    assert [rule.uid for rule in await backend.viewable_rules()] == ["a", "b"]
-    assert not stray.called
-    values = await backend.known_values()
+    assert [rule.uid for rule in await backend.viewable_rules("t1")] == ["a", "b"]
+    values = await backend.known_values("t1")
     assert values["site"] == [{"value": "kafka-eu", "count": 2}]
     assert values["application"] == [{"value": "checkout-api", "count": 1}]
     assert values["component"] == []
-    assert [rule.uid for rule in await backend.viewable_rules()] == ["a", "b"]
+    assert [rule.uid for rule in await backend.viewable_rules("t1")] == ["a", "b"]
 
 
 async def test_a_failed_view_check_hides_the_folder(
-    backend: IcecreamBackend, mock: respx.MockRouter
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
 ) -> None:
+    team_folders(services, "f1", "f2")
     mock_list(
         mock,
         [labelled_rule("a", "f1", site="kafka-eu"), labelled_rule("b", "f2", site="hidden-site")],
@@ -454,26 +533,33 @@ async def test_a_failed_view_check_hides_the_folder(
     )
     mock_permissions(mock, VIEW, folder="f1")
     mock_permissions(mock, VIEW, folder="f2").respond(500)
-    mock.get(f"{GRAFANA}/api/folders/f2").respond(json={"uid": "f2", "title": "f2"})
-    values = await backend.known_values()
+    values = await backend.known_values("t1")
     assert [v["value"] for v in values["site"]] == ["kafka-eu"]
 
 
-async def test_caps_and_sorts_values(backend: IcecreamBackend, mock: respx.MockRouter) -> None:
+async def test_caps_and_sorts_values(
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
+) -> None:
+    team_folders(services, "f1")
     rules = [labelled_rule(f"r{i}", "f1", site=f"site-{i:02d}") for i in range(40)]
     rules += [labelled_rule("x1", "f1", site="site-39"), labelled_rule("x2", "f1", site="site-39")]
     mock_list(mock, rules, "f1")
     mock_permissions(mock, VIEW, folder="f1")
-    sites = (await backend.known_values())["site"]
+    sites = (await backend.known_values("t1"))["site"]
     assert len(sites) == 30
     assert sites[0] == {"value": "site-39", "count": 3}
     assert sites[1] == {"value": "site-00", "count": 1}
 
 
 async def test_many_folders_are_checked_once_each(
-    app: FastAPI, backend: IcecreamBackend, caller: Caller, mock: respx.MockRouter
+    app: FastAPI,
+    backend: IcecreamBackend,
+    services: Services,
+    caller: Caller,
+    mock: respx.MockRouter,
 ) -> None:
     folders = [f"f{n:03d}" for n in range(300)]
+    team_folders(services, *folders)
     mock_list(mock, [labelled_rule(f"r{f}", f, site="kafka-eu") for f in folders], *folders)
     calls = {"in_flight": 0, "peak": 0, "total": 0}
 
@@ -486,20 +572,21 @@ async def test_many_folders_are_checked_once_each(
         return httpx.Response(200, json=VIEW)
 
     mock.get(url__startswith=PERMISSIONS).mock(side_effect=answer)
-    assert (await backend.known_values())["site"] == [{"value": "kafka-eu", "count": 300}]
+    assert (await backend.known_values("t1"))["site"] == [{"value": "kafka-eu", "count": 300}]
     # The next turn, inside the View cache's 30 s.
-    assert len(await fresh(app, caller).viewable_rules()) == 300
+    assert len(await fresh(app, caller).viewable_rules("t1")) == 300
     assert calls["peak"] <= 8 and calls["total"] == 300
 
 
 async def test_the_viewable_rules_are_read_once_per_backend(
-    backend: IcecreamBackend, mock: respx.MockRouter, clock: FakeClock
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter, clock: FakeClock
 ) -> None:
+    team_folders(services, "f1")
     mock_list(mock, [labelled_rule("a", "f1", site="kafka-eu")], "f1")
     checks = mock_permissions(mock, VIEW, folder="f1")
-    await backend.known_values()
+    await backend.known_values("t1")
     clock.advance(60)  # past the View cache: the backend still holds its answer
-    await backend.viewable_rules()
+    await backend.viewable_rules("t1")
     assert checks.call_count == 1
 
 
@@ -517,7 +604,7 @@ async def test_team_operators_are_the_admins_mapping(
 async def test_migration_target(backend: IcecreamBackend, mock: respx.MockRouter) -> None:
     mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag"))
     mock.get(f"{RULES}/v2").respond(json=grafana_rule("v2", "Good", compliant=True))
-    mock.get(RULES).respond(json=[grafana_rule("o1", "Kafka lag")])
+    mock_list(mock, [grafana_rule("o1", "Kafka lag")], "f1")
     mock_permissions(mock, VIEW)
     target = await backend.migration_target(f"{GRAFANA}/alerting/grafana/o1/view")
     assert target == {
@@ -540,7 +627,7 @@ async def test_migration_target_is_v2_by_the_operator_label(
     """A rule that already sends to V2 but misses fields is V2: migrate refuses it (A4)."""
     routed = {**grafana_rule("o1", "Kafka lag"), "labels": {"Appchi - ops": "true"}}
     mock.get(f"{RULES}/o1").respond(json=routed)
-    mock.get(RULES).respond(json=[routed])
+    mock_list(mock, [routed], "f1")
     mock_permissions(mock, VIEW)
     assert (await backend.migration_target("o1"))["is_v2"] is True
 
@@ -550,7 +637,7 @@ async def test_migration_target_reports_updated_migrated_and_a_taken_title(
 ) -> None:
     original = {**grafana_rule("o1", "Kafka lag"), "annotations": {"summary": "Lag is high"}}
     mock.get(f"{RULES}/o1").respond(json=original)
-    mock.get(RULES).respond(json=[original, grafana_rule("hand", "Kafka lag-v2")])
+    mock_list(mock, [original, grafana_rule("hand", "Kafka lag-v2")], "f1")
     mock.get(f"{RULES}/copy").respond(json=grafana_rule("copy", "Kafka lag-v2", compliant=True))
     mock_permissions(mock, VIEW)
     record(services, "o1", "copy", folder="elsewhere")
@@ -562,6 +649,30 @@ async def test_migration_target_reports_updated_migrated_and_a_taken_title(
         "rule_url": f"{GRAFANA}/alerting/grafana/hand/view",
     }
     assert target["original_annotations"] == {"summary": "Lag is high"}
+
+
+async def test_existing_v2_reads_one_folder(
+    backend: IcecreamBackend, mock: respx.MockRouter
+) -> None:
+    """The title check reads the rule's own folder, once: never the full list (GR-3)."""
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Kafka lag", folder="kafka-ops"))
+    mock_permissions(mock, VIEW, folder="kafka-ops")
+    ruler, _ = mock_list(
+        mock,
+        [
+            grafana_rule("o1", "Kafka lag", folder="kafka-ops"),
+            grafana_rule("hand", "Kafka lag-v2", folder="kafka-ops"),
+            grafana_rule("other", "Kafka lag-v2", folder="orders"),
+        ],
+        "kafka-ops",
+        "orders",
+    )
+    target = await backend.migration_target("o1")
+    assert target["existing_v2"] == {
+        "title": "Kafka lag-v2",
+        "rule_url": f"{GRAFANA}/alerting/grafana/hand/view",
+    }
+    assert [call.request.url.path.rsplit("/", 1)[1] for call in ruler.calls] == ["kafka-ops"]
 
 
 async def test_migration_target_a_copy_check_that_fails_is_upstream(

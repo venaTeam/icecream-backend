@@ -181,9 +181,19 @@ async def test_no_tool_or_card_shows_another_teams_operator() -> None:
 
 
 async def test_list_known_values_tool() -> None:
-    outcome = await toolbox_for().run("list_known_values", "{}")
+    backend = FakeBackend()
+    outcome = await toolbox_for(backend).run("list_known_values", "{}")
     assert outcome.content == {"values": {"site": [{"value": "kafka-eu", "count": 3}]}}
     assert outcome.label == "Looked up existing values"
+    assert backend.calls == [("known_values", "t1")]  # the open team's rules
+
+
+async def test_list_known_values_with_no_team_is_empty() -> None:
+    """No team page open: no team's folders to read, so no values, and no read."""
+    backend = FakeBackend()
+    outcome = await toolbox_for(backend, team=None).run("list_known_values", "{}")
+    assert (outcome.ok, outcome.content) == (True, {"values": {}})
+    assert backend.calls == []
 
 
 GOOD_EVIDENCE = {"component": {"source": "v1_label", "label": "component"}}

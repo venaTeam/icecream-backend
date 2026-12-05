@@ -1,8 +1,9 @@
 """The assistant's read-only view of Grafana rules, as the signed-in person.
 
-`AssistantBackend` is the only thing the tools depend on. `IcecreamBackend` reads through
-Icecream's rule cache and its folder View filter (GR-2), the same check the screens use: a rule
-or folder the person can't open in Icecream is never shown, and reads as one that doesn't exist.
+`AssistantBackend` is the only thing the tools depend on. `IcecreamBackend` reads one rule, one
+folder, or the open team's folders (Icecream's team cache), never Grafana's full list, and applies
+the folder View filter (GR-2), the same check an opened rule uses: a rule or folder the person
+can't open in Icecream is never shown, and reads as one that doesn't exist.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from icecream.assistant.rule_condition import (
 from icecream.deps import Caller, Services
 from icecream.grafana.access import FolderAccess, ViewCache
 from icecream.grafana.errors import FolderNotFoundError, RuleNotFoundError, failure
-from icecream.grafana.rule_cache import LiveRule
+from icecream.grafana.rule_cache import LiveRule, _live_rule
 from icecream.permissions import grants_allow
 from icecream.registry.live import live_migrations
 from icecream.rules import viewable
@@ -119,7 +120,7 @@ class AssistantBackend(Protocol):
 
     async def team_operators(self, team_id: str) -> list[str]: ...
 
-    async def known_values(self) -> dict[str, list[dict[str, Any]]]: ...
+    async def known_values(self, team_id: str) -> dict[str, list[dict[str, Any]]]: ...
 
     async def migration_target(self, rule_url: str) -> dict[str, Any]: ...
 
@@ -147,7 +148,7 @@ class IcecreamBackend:
         self._access = FolderAccess(services.admin, caller, services.view_cache)
         # Per (login, data source): whether the caller may query it. The app's, or this turn's.
         self._query_access = query_access or ViewCache(services.clock)
-        # The snapshot's rules in folders the caller may View, read once per turn.
+        # The open team's rules in folders the caller may View, read once per turn.
         self._viewable: list[LiveRule] | None = None
 
     async def _rule(self, rule_url: str) -> dict[str, Any]:
@@ -289,23 +290,29 @@ class IcecreamBackend:
         folder = await self._folder(folder_url)
         services = self._services
         try:
-            snapshot = await services.list_cache.snapshot()
-            rules = [rule for rule in snapshot.rules.values() if rule.folder_uid == folder]
-            # Not in the folder list, which may be 10 minutes old: ask Grafana, once.
-            if (
-                not rules
-                and folder not in snapshot.folders
-                and await services.admin.get_folder(folder) is None
-            ):
+            # One read of the folder; an empty answer may be a folder Grafana doesn't have.
+            raws = await services.admin.get_folder_rules(folder)
+            if not raws and await services.admin.get_folder(folder) is None:
                 raise FolderNotFoundError(folder)
+            rules = [_live_rule(raw) for raw in raws]
             schema = await get_standard(services)
             rows = await run_in_threadpool(
                 services.registry.migrations_for, [rule.uid for rule in rules]
             )
+            held = {rule.uid for rule in rules}
+            unheld = {row.created_uid for row in rows if row.created_uid} - held
+            deleted = (
+                await run_in_threadpool(services.rule_changes.deleted_uids, unheld)
+                if unheld
+                else set()
+            )
         except Exception as exc:
             raise _tool_error(exc) from exc
+        # As the team screens decide (`gone_uids`): a copy the folder doesn't hold lives in another
+        # folder, unless Icecream deleted it or the registry puts it in this one.
+        placed_here = {row.created_uid for row in rows if row.folder_uid == folder}
         # The one place Icecream decides Migrated (LM-1).
-        migrated = live_migrations(rows, snapshot.rules).migrated
+        migrated = live_migrations(rows, held | (unheld - deleted - placed_here)).migrated
         v1: list[dict[str, Any]] = []
         v2: list[dict[str, Any]] = []
         for rule in rules:
@@ -343,16 +350,18 @@ class IcecreamBackend:
             "note": FOLDER_NOTE,
         }
 
-    async def viewable_rules(self) -> list[LiveRule]:
-        """The snapshot's rules in folders the caller may View (once per backend, one backend
-        per turn). A folder whose check can't be made is left out (fail closed), and so is a
-        rule with no folder."""
+    async def viewable_rules(self, team_id: str) -> list[LiveRule]:
+        """The team's rules (its folders, Icecream's team cache) in folders the caller may View:
+        once per backend, one backend and one team per turn. A folder whose check can't be made
+        is left out (fail closed). A team that isn't one has none."""
         if self._viewable is None:
+            services = self._services
             try:
-                snapshot = await self._services.list_cache.snapshot()
+                team = await run_in_threadpool(services.teams.get, team_id)
+                snapshot = await services.rule_cache.snapshot(team) if team else None
             except Exception as exc:
                 raise _tool_error(exc) from exc
-            rules = [rule for rule in snapshot.rules.values() if rule.folder_uid]
+            rules = list(snapshot.rules.values()) if snapshot else []
             may_view = await self._access.can_view_all(rule.folder_uid for rule in rules)
             self._viewable = [rule for rule in rules if viewable(may_view, rule.folder_uid)]
         return self._viewable
@@ -365,10 +374,11 @@ class IcecreamBackend:
             raise _tool_error(exc) from exc
         return list(record.v2_operators) if record else []
 
-    async def known_values(self) -> dict[str, list[dict[str, Any]]]:
-        """Values of the common V2 labels, from rules in folders the caller can view."""
+    async def known_values(self, team_id: str) -> dict[str, list[dict[str, Any]]]:
+        """Values of the common V2 labels, from the team's rules in folders the caller can
+        view."""
         counts: dict[str, dict[str, int]] = {field: {} for field in KNOWN_VALUE_FIELDS}
-        for rule in await self.viewable_rules():
+        for rule in await self.viewable_rules(team_id):
             for field in KNOWN_VALUE_FIELDS:
                 value = rule.labels.get(field)
                 if isinstance(value, str) and value.strip():
@@ -402,13 +412,13 @@ class IcecreamBackend:
         title = str(rule.get("title") or "")
         folder = str(rule.get("folderUID") or "")
         try:
-            # Fresh, never from the 30 s list (GR-4).
+            # Fresh, never from a cached read (GR-4).
             migrated = await live_copy(services, uid) is not None
             # Migrate names the copy "<title>-v2" and refuses a title the folder has (GR-3).
             same_name = next(
                 (
                     other
-                    for other in await services.admin.list_rules_in_folder(folder)
+                    for other in await services.admin.get_folder_rules(folder)
                     if other.get("title") == f"{title}-v2"
                 ),
                 None,
