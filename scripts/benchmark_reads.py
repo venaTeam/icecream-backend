@@ -403,11 +403,13 @@ async def run(
     for i in range(args.requests):
         team = heavy if rng.random() < args.heavy_share else rng.choice(teams)
         route = routes[i % len(routes)]
-        # A rule page is of a rule the newest week fired: the big one half of the heavy team's.
-        uid = FLAPPING_RULE if team is heavy and i % 2 == 0 else rng.choice(team.rules)[0]
-        plan.append(
-            (route, team, team.weeks[0] if route == "rule" else rng.choice(team.weeks), uid)
-        )
+        if route == "rule":
+            # A rule the newest week fired: the big one half of the heavy team's. Drawn here only,
+            # so the other routes draw the same sequence as before `--rule-page` (seed 20261203).
+            uid = FLAPPING_RULE if team is heavy and i % 2 == 0 else rng.choice(team.rules)[0]
+            plan.append((route, team, team.weeks[0], uid))
+        else:
+            plan.append((route, team, rng.choice(team.weeks), ""))
 
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

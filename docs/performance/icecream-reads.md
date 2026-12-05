@@ -286,16 +286,22 @@ is checked to carry both fixes. The heavy team alone, one at a time (`--heavy-sh
 |---|---:|---:|---:|---:|---|
 | **8a. Rule page, heavy team alone** (4 runs) | 205 to 370 | **409 to 480** | 447 to 664 | 750 | yes |
 | 8a, the 5,000-alert rule's page (2 of the runs) | 363 to 371 | 430 to 441 | 447 to 500 | 750 | yes |
+| **8b. Default mix** (`--rule-page`, 400 requests, 8 in flight), `rule_fixes` returning `[]` (baseline), 2 runs | 100 to 112 | 7,282 to 7,558 | 8,225 to 8,308 | 750 | no |
+| 8b, the real code, run in the same sitting, between the baseline's runs | 108 to 143 | 7,352 to 7,490 | 8,185 to 8,265 | 750 | no |
 
 - `FLAPPING_SQL` p50 39 to 56 ms, p95 52 to 110 ms (one run of four is over V2's 100 ms budget for the
   read, at 109.5 ms, with the machine busy; max 270 ms in that run). `RULE_ALERTS_SQL` (half of its
   calls read the big rule's 5,000 rows) p95 145 to 164 ms. The fixes add that read and an in-process group GET to the page; no
   other statement is new.
-- **Under load, missed.** With the default mix (`--requests 400 --concurrency 8`, 20% of the
-  requests for the heavy team, so 12.5% are the 5,000-alert rule's page) the p95 is 7.0 to 8.3 s
-  (four runs); the big rule's page waits about 7 s (p50, in the one run that split it out). It is the queue of Open question 1: one worker,
-  and the Python part of a 5,000-alert page (about 370 ms alone) is what is full, not SQL Server
-  (`FLAPPING_SQL` p95 140 to 168 ms in the same runs). With no request for the heavy team
+- **Under load, missed, and not because of the fixes.** With the default mix (`--requests 400
+  --concurrency 8`, 20% of the requests for the heavy team, so 12.5% are the 5,000-alert rule's
+  page) the p95 is 7.0 to 8.3 s (six runs); the big rule's page waits about 7 s (p50). It is the
+  queue of Open question 1: one worker, and the Python part of a 5,000-alert page (about 370 ms
+  alone) is what is full, not SQL Server. The baseline shows it: with `rule_fixes` replaced by one
+  that returns `[]` (a scratchpad copy of the script, `icecream/` untouched), the same mix gives
+  7.28 to 7.56 s against 7.35 to 7.49 s with the fixes (means 7,420 and 7,421 ms; the runs differ
+  by up to 280 ms among themselves), so the fixes add none of the miss. `FLAPPING_SQL` under 8 in
+  flight: p50 69 to 80 ms, p95 140 to 247 ms. With no request for the heavy team
   (`--heavy-share 0`) the p95 is 201 ms with 8 in flight (met); the 4 requests of 400 that drew
   the big rule waited 3.8 to 4.2 s.
 - The plan: `test_flapping_seeks_run_id` (`tests/integration/test_query_plans.py`) proves the seek
