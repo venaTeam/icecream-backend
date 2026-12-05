@@ -254,6 +254,29 @@ def test_migrated_weeks_are_the_weeks_and_migrations_of_history(
     assert reader.migrated_weeks(team(pool, "Never Published")) == []
 
 
+def test_migrated_weeks_bounded_leave_out_the_older_weeks_and_their_migrations(
+    pool: WebDatabasePool, reader: WeeklyReader
+) -> None:
+    """R-12: the pace needs the newest weeks only, so the weeks past the bound and the migrations in
+    their windows (an old-tool row of the team's rule too) are not read."""
+    team_id = team(pool, "Bounded")
+    ends = [NEW - timedelta(days=7 * i) for i in range(5)]  # newest first
+    for i, end in enumerate(reversed(ends)):
+        publish(pool, team_id, f"bd-{i}", end, alert("hist-fired", 0))
+    for i, end in enumerate(ends):
+        made = (end - timedelta(days=1)).replace(tzinfo=UTC)
+        migrate(pool, made, f"hist-bd-{i}", team_id)  # a clone of the team's
+        migrate(pool, made, "hist-fired", None)  # an old tool's, found through the alerts
+
+    every = reader.migrated_weeks(team_id)
+    bounded = reader.migrated_weeks(team_id, 2)
+
+    assert [w.rules_migrated for w in every] == [2, 2, 2, 2, 2]
+    assert bounded == every[:2]
+    assert reader.migrated_weeks(team_id, 99) == every
+    assert [w.rules_migrated for w in reader.migrated_weeks(team_id, 1)] == [2]
+
+
 def test_rules_migrated_counts_clones_of_the_team(
     pool: WebDatabasePool, reader: WeeklyReader
 ) -> None:

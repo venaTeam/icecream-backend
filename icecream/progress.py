@@ -26,9 +26,9 @@ def v1_left(rules: TeamRules) -> int:
 
 def pace(history: Sequence[MigratedWeek], v1_left: int) -> tuple[int, date | None]:
     """(rules migrated a week, done by) from `history`, newest first: the mean of the newest
-    PACE_WEEKS weeks (all there are, when fewer), rounded half up, and the end of the newest week
-    plus the weeks `v1_left` takes at that rate. No date when nothing was migrated or nothing is
-    left (R-B16).
+    PACE_WEEKS weeks (all there are, when fewer), rounded half up for display only, and the end of
+    the newest week plus ceil(`v1_left` / the exact mean) weeks (R-12), so a pace shown as 0 still
+    has a date. No date only when nothing was migrated in those weeks or nothing is left (R-B16).
 
     shortcut: pace counts migrations only (R-12); upgrade to a weekly v1-left snapshot when
     deletions matter for the date."""

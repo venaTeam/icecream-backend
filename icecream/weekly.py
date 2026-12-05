@@ -257,7 +257,9 @@ WHERE team_id = :team_id
 ORDER BY window_end DESC, window_start DESC"""
 
 # HI-1: the team's weeks with their phase, then the v1 numbers, the v2 groups and the migrations.
-HISTORY_WEEKS_SQL = """SELECT w.run_id, w.window_start, w.window_end, r.phase_derived AS phase
+# `:weeks` keeps the newest that many weeks (R-12: the Overview's pace reads PACE_WEEKS), NULL all.
+HISTORY_WEEKS_SQL = """SELECT TOP (COALESCE(:weeks, 2147483647))
+       w.run_id, w.window_start, w.window_end, r.phase_derived AS phase
 FROM icecream_weeks AS w JOIN portal_reviews AS r
   ON r.team_id = w.team_id AND r.run_id = w.run_id
 WHERE w.team_id = :team_id ORDER BY w.window_end DESC, w.window_start DESC"""
@@ -274,18 +276,27 @@ GROUP BY run_id, problem_mask, checked"""
 
 # A migration (a clone, a clone-and-delete or an assistant clone) counts in the UTC week holding its
 # `migrated_at`. A row of the old tool has no team: it is the team's when its original fired for
-# it, or (a clone-and-delete row keeps the original's folder) sits in its folder.
-HISTORY_MIGRATED_SQL = """SELECT w.run_id, COUNT(*) AS migrated
-FROM icecream_weeks AS w JOIN rule_migrations AS m
-  ON m.migrated_at >= w.window_start AND m.migrated_at < w.window_end
-WHERE w.team_id = :team_id AND m.original_uid IS NOT NULL
-  AND m.created_via IN (N'clone', N'clone-and-delete', N'assistant')
-  AND (m.team_id = :team_id OR (m.team_id IS NULL AND (
-       EXISTS (SELECT 1 FROM icecream_alerts AS a
-               WHERE a.team_id = :team_id AND a.rule_uid = m.original_uid)
-       OR (m.created_via = N'clone-and-delete' AND m.folder_uid IN
-           (SELECT folder_uid FROM team_folders WHERE team_id = :team_id)))))
-GROUP BY w.run_id"""
+# it, or (a clone-and-delete row keeps the original's folder) sits in its folder. The windows are
+# HISTORY_WEEKS_SQL's own (`:weeks` bounds them), and each is counted by an APPLY that reads
+# `rule_migrations` by that window, so the `EXISTS` below runs only for the migrations in the weeks
+# kept (a join made the optimizer run it first, for every migration of the organisation). It seeks
+# (`run_id`, `rule_uid`) in each of the team's published weeks, `icecream_weeks` joined to the table
+# rather than through `icecream_alerts`, which repeats that view's two joins for each probe: 4 times
+# the time (run 9b).
+HISTORY_MIGRATED_SQL = f"""WITH w AS ({HISTORY_WEEKS_SQL})
+SELECT w.run_id, c.migrated
+FROM w CROSS APPLY (
+  SELECT COUNT(*) AS migrated FROM rule_migrations AS m
+  WHERE m.migrated_at >= w.window_start AND m.migrated_at < w.window_end
+    AND m.original_uid IS NOT NULL
+    AND m.created_via IN (N'clone', N'clone-and-delete', N'assistant')
+    AND (m.team_id = :team_id OR (m.team_id IS NULL AND (
+         EXISTS (SELECT 1 FROM icecream_weeks AS k JOIN run_icecream_alerts AS a
+                   ON a.run_id = k.run_id
+                 WHERE k.team_id = :team_id AND a.rule_uid = m.original_uid)
+         OR (m.created_via = N'clone-and-delete' AND m.folder_uid IN
+             (SELECT folder_uid FROM team_folders WHERE team_id = :team_id)))))
+) AS c"""
 
 # One read, grouped in SQL (NF-3): never a row for each alert.
 RULE_GROUPS_SQL = """SELECT rule_uid, alert_schema, problem_mask, checked,
@@ -376,13 +387,14 @@ def _like(q: str) -> str:
     return f"%{q}%"
 
 
-def _weeks_migrated(db: Database, team_id: str) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """The team's published weeks, newest first, and the rules migrated in each (by `run_id`)."""
-    weeks = db.query(HISTORY_WEEKS_SQL, {"team_id": team_id})
-    migrated = {
-        row["run_id"]: row["migrated"]
-        for row in db.query(HISTORY_MIGRATED_SQL, {"team_id": team_id})
-    }
+def _weeks_migrated(
+    db: Database, team_id: str, newest: int | None
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """The team's newest `newest` published weeks (all, for None), newest first, and the rules
+    migrated in each (by `run_id`)."""
+    params = {"team_id": team_id, "weeks": newest}
+    weeks = db.query(HISTORY_WEEKS_SQL, params)
+    migrated = {row["run_id"]: row["migrated"] for row in db.query(HISTORY_MIGRATED_SQL, params)}
     return weeks, migrated
 
 
@@ -455,7 +467,7 @@ class WeeklyReader:
         the registry. The numbers are the week's own, so a later edit or migration never moves
         them (HI-2)."""
         with self._db() as db:
-            weeks, migrated = _weeks_migrated(db, team_id)
+            weeks, migrated = _weeks_migrated(db, team_id, None)
             v1 = {row["run_id"]: row for row in db.query(HISTORY_V1_SQL, {"team_id": team_id})}
             v2 = db.query(HISTORY_V2_SQL, {"team_id": team_id})
         v2_alerts: Counter[str] = Counter()
@@ -483,11 +495,15 @@ class WeeklyReader:
             )
         return rows
 
-    def migrated_weeks(self, team_id: str) -> list[MigratedWeek]:
+    def migrated_weeks(self, team_id: str, newest: int | None = None) -> list[MigratedWeek]:
         """`history`'s weeks and their migrations without its alerts, newest first: the pace (V2-5)
-        needs no more, and the Overview cannot read the alerts of every week a team has."""
+        needs no more. `newest` keeps that many weeks (the pace's PACE_WEEKS, R-12), and counts only
+        the migrations in their windows; None is every week. No alert row is returned, but for each
+        migration of the old tool with no team in those windows, the count asks whether its original
+        fired for the team in any of its published weeks, as History does: an `EXISTS` that seeks
+        (`run_id`, `rule_uid`) of `run_icecream_alerts` in each of them."""
         with self._db() as db:
-            weeks, migrated = _weeks_migrated(db, team_id)
+            weeks, migrated = _weeks_migrated(db, team_id, newest)
         return [
             MigratedWeek(_week(week).ref(i == 0), migrated.get(week["run_id"], 0))
             for i, week in enumerate(weeks)

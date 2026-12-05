@@ -24,6 +24,12 @@ again by their rule uid when the run ends or fails) half of the time, and a rule
 rest, each with the stuck states in Grafana's answer. One alert-rules GET and one rule-group GET
 of the mock answer each page, as in production.
 
+`--old-tool-migrations N` adds N migrations of the old tool (no team, none of a rule of the heavy
+team's, so each is looked up in all its weeks) spread over the heavy team's weeks, as an
+organisation's old rows would be (R-12: the Overview's pace reads the migrations of its newest
+weeks, and the History statements an `EXISTS` for each); they are deleted again when the run ends
+or fails.
+
 The app runs in this process behind httpx.ASGITransport, on a real session (login and the sessions
 table). Grafana is a respx mock of 5,000 rules (generic titles) that answers each team folder's
 ruler GET and title, and the clock stands still, so each team's folders are read once (the 60 s
@@ -90,6 +96,23 @@ SELECT TOP (:alerts) run_id, HASHBYTES('SHA2_256', CONCAT(N'bench-fix/', key_fie
        events, 2 * (30 + ABS(CHECKSUM(alert_id)) % 570), first_seen, last_seen
 FROM run_icecream_alerts WHERE run_id = :run_id AND rule_uid <> :rule ORDER BY alert_id"""
 UNFLAP_SQL = "DELETE FROM run_icecream_alerts WHERE rule_uid = :rule"
+# `--old-tool-migrations`: rows of the old tool, with no team, over the heavy team's windows.
+OLD_TOOL_PREFIX = "bench-old-"
+OLD_TOOL_SQL = """WITH d AS (SELECT n FROM (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9))
+                   AS d (n)),
+     s AS (SELECT TOP (:rows) a.n + 10 * b.n + 100 * c.n + 1000 * e.n + 10000 * g.n AS i
+           FROM d AS a CROSS JOIN d AS b CROSS JOIN d AS c CROSS JOIN d AS e CROSS JOIN d AS g
+           ORDER BY i)
+INSERT INTO rule_migrations (original_uid, original_title, created_uid, created_title, folder_uid,
+                             deleted_original, created_via, migrated_by, migrated_at, team_id,
+                             source, source_id)
+SELECT CONCAT(:prefix, N'o-', i), N'Rule', CONCAT(:prefix, N'c-', i), N'Rule v2',
+       CONCAT(:prefix, N'folder'), 0, N'clone', N'benchmark',
+       DATEADD(hour, -(i * 7 % (:weeks * 168)) - 1,
+               (SELECT MAX(window_end) FROM icecream_weeks WHERE team_id = :team_id)),
+       NULL, N'old tool', CONCAT(:prefix, i)
+FROM s"""
+UNOLD_TOOL_SQL = "DELETE FROM rule_migrations WHERE source = N'old tool' AND source_id LIKE :like"
 # What Grafana answers for a rule's own read: the settings a fix is proposed for.
 STUCK_STATES = {"for": "0s", "noDataState": "Alerting", "execErrState": "KeepLast"}
 USER, PASSWORD = "bench", "bench-password"  # the mock Grafana's, not a real account
@@ -200,6 +223,23 @@ def seed_flapping(db: Database, heavy: Team) -> None:
         )
     heavy.rules.append((FLAPPING_RULE, "v1"))
     heavy.alerts += FLAPPING_ALERTS
+
+
+def seed_old_tool(db: Database, heavy: Team, rows: int) -> None:
+    """`--old-tool-migrations`: `rows` rows of the old tool in the heavy team's weeks. `main` deletes
+    them again by their `source_id`."""
+    with db.transaction():
+        db.execute(UNOLD_TOOL_SQL, {"like": f"{OLD_TOOL_PREFIX}%"})  # what a crashed run left
+        db.execute(
+            OLD_TOOL_SQL,
+            {
+                "rows": rows,
+                "prefix": OLD_TOOL_PREFIX,
+                "weeks": len(heavy.weeks),
+                "team_id": heavy.team_id,
+            },
+        )
+        db.execute("UPDATE STATISTICS rule_migrations WITH FULLSCAN")
 
 
 def grafana_rule(uid: str, title: str, folder: str, schema: str) -> dict[str, Any]:
@@ -527,9 +567,22 @@ def main() -> None:
     parser.add_argument(
         "--rule-page", action="store_true", help="time the rule page with its fixes (V2-3)"
     )
+    parser.add_argument(
+        "--old-tool-migrations",
+        type=int,
+        default=0,
+        help="add this many migrations of the old tool (no team) over the heavy team's weeks",
+    )
     args = parser.parse_args()
-    if args.requests < 4 or args.concurrency < 1 or not 0 <= args.heavy_share <= 1:
-        parser.error("Positive request and concurrency counts, and a share from 0 to 1")
+    if (
+        args.requests < 4
+        or not 0 <= args.old_tool_migrations <= 100_000
+        or args.concurrency < 1
+        or not 0 <= args.heavy_share <= 1
+    ):
+        parser.error(
+            "Positive request and concurrency counts, a share from 0 to 1, up to 100,000 old rows"
+        )
     if args.search and args.rule_page:
         parser.error("--search and --rule-page time different routes")
     config = load_sql_config()
@@ -556,6 +609,11 @@ def main() -> None:
 
     Database.query = measured  # type: ignore[method-assign]
     try:
+        if args.old_tool_migrations:  # deleted below whatever happens
+            with connect(config, config.test_database) as db:
+                seed_old_tool(
+                    db, max(teams, key=lambda team: team.alerts), args.old_tool_migrations
+                )
         if args.rule_page:  # the big rule's rows, deleted below whatever happens
             with connect(config, config.test_database) as db:
                 seed_flapping(db, max(teams, key=lambda team: team.alerts))
@@ -567,6 +625,9 @@ def main() -> None:
             outcome = asyncio.run(run(args, teams, rules))
     finally:
         Database.query = original  # type: ignore[method-assign]
+        if args.old_tool_migrations:
+            with connect(config, config.test_database) as db, db.transaction():
+                db.execute(UNOLD_TOOL_SQL, {"like": f"{OLD_TOOL_PREFIX}%"})
         if args.rule_page:
             with connect(config, config.test_database) as db, db.transaction():
                 db.execute(UNFLAP_SQL, {"rule": FLAPPING_RULE})

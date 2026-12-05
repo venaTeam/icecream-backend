@@ -311,20 +311,13 @@ is checked to carry both fixes. The heavy team alone, one at a time (`--heavy-sh
 ## Run 9: the Overview's pace and done-by (thin MVP, Task 7), 2026-12-05
 
 The Overview now reads `WeeklyReader.migrated_weeks` (V2-5, R-12): the team's published weeks and
-the rules migrated in each, with no alert row aggregated or returned. It adds no statement of its
+the rules migrated in each, with no alert row aggregated or returned. It has no statement of its
 own: it runs the two History statements, `HISTORY_WEEKS_SQL` and `HISTORY_MIGRATED_SQL`, in the
-same `gather` as `PHASE_SQL`, `APPLICATIONS_SQL` and `LOUDEST_SQL`. Both are now plan-checked as the
-Overview's own cases (`overview:weeks`, `overview:migrated`; 32 plan checks pass, 30 before) and
-neither reads `run_icecream_alerts` without a seek on `run_id`. The tables they read are small, one
-row for each published week or migration (2,700 weeks in this data, 0 migrations), except for one
-read: for a migration of the old tool that has no team, an `EXISTS` on `run_icecream_alerts` that
-seeks `ix_run_icecream_alerts_rule` on `run_id` (the plan's only read of that table). Indexes in
-the plans on the full-size data (team `bench-000`): `pk_review_publications` (scan and seek),
-`ux_review_publications_current_run`, `ux_review_publications_current_week` and `pk_runs` (seeks)
-for the weeks; `pk_rule_migrations` (scan of a small table), `uq_team_folders_uid` (seek) and
-`ix_run_icecream_alerts_rule` (seek) for the migrations. Statements on the heavy team:
-`HISTORY_WEEKS_SQL` p50 7.4 to 7.7 / p95 12.8 to 15.3 ms, `HISTORY_MIGRATED_SQL` p50 1.1 to 1.4 /
-p95 1.9 to 13.3 ms (`rule_migrations` has 0 rows in `alerts_bi_test`, so the `EXISTS` never runs).
+same `gather` as `PHASE_SQL`, `APPLICATIONS_SQL` and `LOUDEST_SQL`. Run 9a ran the first
+version (commit 5f4de4e, History's statements unchanged, every week) with 0 rows in
+`rule_migrations`, where the `EXISTS` for the old tool's rows never ran; run 9b is the fix for
+what that hid. Statements on the heavy team, 0 rows: `HISTORY_WEEKS_SQL` p50 7.4 to 7.7 / p95 12.8
+to 15.3 ms, `HISTORY_MIGRATED_SQL` p50 1.1 to 1.4 / p95 1.9 to 13.3 ms.
 
 The heavy team alone, one at a time (`--heavy-share 1 --concurrency 1 --requests 80`, 20 requests a
 route), the code of this task and, straight after it, the same code with `migrated_weeks` returning
@@ -335,15 +328,15 @@ the table (the 15-minute average was 6.0 to 7.1).
 
 | Overview | Load | p50 ms | p95 ms | max ms | Target | Met |
 |---|---:|---:|---:|---:|---:|---|
-| 9a. First run, with the pace (`LOUDEST_SQL` p95 422 ms; Action plan and Alerts, untouched, missed too) | 6.6 | 551.6 | 840.8 | 841.4 | 500 | no |
-| 9b-1 with the pace | 6.7 | 444.8 | 493.3 | 537.9 | 500 | yes |
-| 9b-1 without | 5.5 | 427.9 | 504.3 | 582.1 | 500 | no |
-| 9b-2 with | 4.8 | 434.5 | 512.1 | 545.6 | 500 | no |
-| 9b-2 without | 4.0 | 439.0 | 522.5 | 588.6 | 500 | no |
-| 9b-3 with | 5.2 | 454.1 | 573.7 | 655.7 | 500 | no |
-| 9b-3 without | 5.4 | 436.5 | 489.7 | 556.4 | 500 | yes |
-| 9c, 50 requests, with (`LOUDEST_SQL` p95 301 ms) | 5.5 | 472.5 | 674.3 | 724.7 | 500 | no |
-| 9c, 50 requests, without | 5.2 | 445.9 | 558.5 | 566.9 | 500 | no |
+| 9a-0. First run, with the pace (`LOUDEST_SQL` p95 422 ms; Action plan and Alerts, untouched, missed too) | 6.6 | 551.6 | 840.8 | 841.4 | 500 | no |
+| 9a-1 with the pace | 6.7 | 444.8 | 493.3 | 537.9 | 500 | yes |
+| 9a-1 without | 5.5 | 427.9 | 504.3 | 582.1 | 500 | no |
+| 9a-2 with | 4.8 | 434.5 | 512.1 | 545.6 | 500 | no |
+| 9a-2 without | 4.0 | 439.0 | 522.5 | 588.6 | 500 | no |
+| 9a-3 with | 5.2 | 454.1 | 573.7 | 655.7 | 500 | no |
+| 9a-3 without | 5.4 | 436.5 | 489.7 | 556.4 | 500 | yes |
+| 9a-4, 50 requests, with (`LOUDEST_SQL` p95 301 ms) | 5.5 | 472.5 | 674.3 | 724.7 | 500 | no |
+| 9a-4, 50 requests, without | 5.2 | 445.9 | 558.5 | 566.9 | 500 | no |
 
 - **The gate is not met on this machine, with or without the pace.** Without it the Overview's p95
   is 490 to 559 ms in four runs (met in one), as in run 5c (561) and 7d (520); with it 493 to 674
@@ -355,6 +348,70 @@ the table (the 15-minute average was 6.0 to 7.1).
 - The same runs, with the pace: Action plan p95 414, 395, 421 ms (met), Alerts 708, 663, 877 (one
   miss, of a route this task does not touch), Rules 424, 444, 558.
 - The plan: the two statements seek as above; no index is needed and none is proposed to admin.
+
+### Run 9b: the pace bounded to the newest weeks, with the old tool's rows
+
+Run 9a had 0 rows in `rule_migrations`, so the `EXISTS` for a migration of the old tool with no team
+(its original fired for the team in any published week) never ran, and the statement read every week
+and, through the `icecream_alerts` view, did that `EXISTS` for every such migration of the
+organisation. With 3,000 of them it takes 4.4 s (below). The fix, in `HISTORY_WEEKS_SQL` and
+`HISTORY_MIGRATED_SQL` (History's results are the same):
+
+- `:weeks` keeps the newest that many weeks (`TOP`; NULL is all, as History reads them), and the
+  Overview passes PACE_WEEKS (4, R-12). The migrations take their windows from the same CTE.
+- Each window is counted by a `CROSS APPLY` that reads `rule_migrations` by that window, so the
+  `EXISTS` runs only for the migrations in the weeks kept. A join made the optimizer run the
+  `EXISTS` first, for every migration of the organisation, and join the windows after (a Table Spool
+  of all 3,060 rows in its plan).
+- The `EXISTS` reads `icecream_weeks` joined to `run_icecream_alerts` (a seek of
+  `ix_run_icecream_alerts_rule` on `run_id` and `rule_uid` in each of the team's weeks), not
+  `icecream_alerts`, which repeats that view's two joins for each probe: 4 times the time.
+- Plan checks (`pytest -m plan_check`, 35 pass, 32 before): `test_the_pace_reads_the_newest_weeks_only`
+  (a Top N of `PACE_WEEKS` in each statement's plan, none of 4 in History's, no read of the alerts
+  without a seek on `run_id`) and `test_the_migrations_are_read_by_the_windows_of_the_weeks_kept`
+  (the window is in the scan of `rule_migrations`; the statement of 5f4de4e fails it). The plan
+  check's world now has 3,000 such rows over its 27 weeks, none of a rule of the team.
+
+`scripts/benchmark_reads.py --old-tool-migrations 3000` seeds them: no team, none of a rule of the
+heavy team's, spread over its 27 windows (set-based, 111 a week), deleted in a `finally`, in
+`alerts_bi_test` only; `rule_migrations` was back to 0 rows after each run. The statements alone, on
+the heavy team (`bench-000`, 27 weeks), median and p95 of 15 runs (7 for the two After rows at 10,000), load average 5 to 7:
+
+| `HISTORY_MIGRATED_SQL` | 3,000 rows p50 / p95 ms | 10,000 rows p50 / p95 ms |
+|---|---:|---:|
+| Before (5f4de4e: every week, `EXISTS` through the view) | 4,478 / 4,794 | 15,913 / 16,178 |
+| After, History (every week) | 785 / 858 | 2,566 / 2,691 |
+| **After, the Overview (4 weeks)** | **138 / 182** | **374 / 378** |
+
+The Overview, the heavy team alone, one at a time (`--heavy-share 1 --concurrency 1 --requests 80`,
+20 requests a route), 3,000 old-tool rows, three rounds of before, after and no pace (the
+benchmark's `migrated_weeks` returning `[]`), load average at the start of each run. "Before" runs
+the statements of 5f4de4e verbatim from a scratchpad wrapper, `icecream/` untouched:
+
+| Overview | Load | p50 ms | p95 ms | max ms | Target | Met |
+|---|---:|---:|---:|---:|---:|---|
+| Before, round 1 / 2 / 3 | 7.6 / 6.0 / 6.5 | 4,809 / 4,754 / 5,182 | 5,059 / 5,267 / 5,614 | 5,168 / 5,287 / 5,685 | 500 | no |
+| **After, round 1 / 2 / 3** | 5.9 / 5.2 / 6.4 | 546 / 538 / 520 | 686 / 576 / 697 | 692 / 686 / 748 | 500 | no |
+| No pace, round 1 / 2 / 3 | 5.2 / 6.9 / 6.8 | 471 / 462 / 470 | 514 / 520 / 638 | 540 / 539 / 748 | 500 | no |
+
+- **Before the bound the Overview takes 4.8 to 5.2 s** (p50), all of it `HISTORY_MIGRATED_SQL`
+  (p50 4.4 to 4.8 s). After it is 520 to 546 ms: the statement is 161 to 168 ms p50 (p95 209 to 249)
+  and is the slowest read of the `gather` in two rounds of three (`LOUDEST_SQL` is about 110 ms), so
+  the Overview's p50 is 50 to 76 ms above no pace. **The gate is still not met** at 3,000 rows: the p95 is 576 to 697 ms,
+  and the Overview without the pace misses it on this machine too (514 to 638; run 9a: 490 to 559).
+- The statement costs 0.25 to 0.35 ms for each old-tool row in the 4 windows (27 seeks each), so it
+  grows with that count: 374 ms at 10,000 rows spread the same way, and, extrapolated, about 1 s if
+  3,000 rows fell in the newest 4 weeks. Bounding the `EXISTS` itself to the weeks kept would take 81 ms instead of
+  142 (3,000 rows, direct), but then a rule that fired for the team only in an older week would not
+  count, and the pace would differ from History's `rules_migrated`; not done.
+- **Not this task's, found by the seeding: every team screen takes 9 to 10 s with 3,000 rows in
+  `rule_migrations`.** `SqlRegistry.migrations_for` (`WITH wanted AS (... OPENJSON(:uids) ...)`, the
+  registry read of `load_team_rules`) takes 8.9 s for the heavy team's 2,500 uids: the optimizer
+  runs the OPENJSON for each row of `rule_migrations` (nested loops). With `OPTION (HASH JOIN)` it
+  takes 26 ms. Run as it is, with `--old-tool-migrations 3000`, the four routes were at p50 9.0 to
+  9.2 s and p95 9.2 to 11.7 s. The rounds above use a scratchpad wrapper that adds `OPTION (HASH
+  JOIN)` to that statement in all three modes, so they measure the pace alone. It needs its own fix
+  (it is the same shape as run 7's), and its own plan check.
 
 ## Environment
 

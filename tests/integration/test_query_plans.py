@@ -27,6 +27,7 @@ from alerts_bi_shared.config.sql import load_sql_config
 from alerts_bi_shared.db.connection import Database, WebDatabasePool, connect
 
 from icecream.audit import DELETED_UIDS_SQL
+from icecream.progress import PACE_WEEKS
 from icecream.weekly import (
     ALERTS_SQL,
     APPLICATIONS_SQL,
@@ -73,6 +74,21 @@ SELECT :run_id, HASHBYTES('SHA2_256', CONCAT(:run_id, N'/', i)),
 FROM s"""
 # V2-3: a rule of 20 flapping alerts in the newest week, as a rule of admin's benchmark seed has
 # (50,000 alerts, 2,500 rules). Its rows copy 20 of the week's, with their own ids.
+# The old tool's migrations of the whole organisation, with no team, spread over the team's windows:
+# a few thousand, none of a rule of the team (the most `EXISTS` has to look for).
+OLD_TOOL_ROWS = 3_000
+OLD_TOOL_SQL = """WITH d AS (SELECT n FROM (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9))
+                   AS d (n)),
+     s AS (SELECT TOP (:rows) a.n + 10 * b.n + 100 * c.n + 1000 * e.n AS i
+           FROM d AS a CROSS JOIN d AS b CROSS JOIN d AS c CROSS JOIN d AS e ORDER BY i)
+INSERT INTO rule_migrations (original_uid, original_title, created_uid, created_title, folder_uid,
+                             deleted_original, created_via, migrated_by, migrated_at, team_id,
+                             source, source_id)
+SELECT CONCAT(:plan, N'other', i), N'Rule', CONCAT(:plan, N'oc', i), N'Rule v2',
+       CONCAT(:plan, N'elsewhere'), 0, N'clone', N'alice',
+       DATEADD(hour, -(i * 7 % (:weeks * 168)) - 1, :newest), NULL, N'old tool',
+       CONCAT(:plan, N'o', i)
+FROM s"""
 FEW = f"{PLAN}few"
 FEW_SQL = """INSERT INTO run_icecream_alerts (run_id, alert_id, alert_schema, application, key_field,
                                  component, message, rule_uid, problem_mask, checked, cycles,
@@ -155,9 +171,14 @@ def world() -> Iterator[World]:
                         "source_id": f"{PLAN}m{k}",
                     },
                 )
+            db.execute(
+                OLD_TOOL_SQL,
+                {"rows": OLD_TOOL_ROWS, "plan": PLAN, "weeks": WEEKS, "newest": WEEK_2},
+            )
             # The statistics a plan is made from, the same on any server.
             db.execute(FEW_SQL, {"run_id": runs[0], "rule": FEW})
             db.execute("UPDATE STATISTICS run_icecream_alerts WITH FULLSCAN")
+            db.execute("UPDATE STATISTICS rule_migrations WITH FULLSCAN")
         yield World(team_id, runs[0], runs[1], rule_uids)
     finally:
         _clean(pool)
@@ -281,6 +302,16 @@ def _team(world: World) -> dict[str, Any]:
     return {"team_id": world.team_id}
 
 
+def _every_week(world: World) -> dict[str, Any]:
+    """History: every week the team has (no bound)."""
+    return {"team_id": world.team_id, "weeks": None}
+
+
+def _pace(world: World) -> dict[str, Any]:
+    """The Overview's pace: the newest weeks only."""
+    return {"team_id": world.team_id, "weeks": PACE_WEEKS}
+
+
 def _week(world: World) -> dict[str, Any]:
     return {"team_id": world.team_id, "key": None}  # the latest week, as every screen first asks
 
@@ -326,8 +357,8 @@ SCREENS: dict[str, list[Case]] = {
         (LOUDEST_SQL, _loudest),
         # The side column's pace (`migrated_weeks`): the History statements of weeks and
         # migrations, no alert row read.
-        (HISTORY_WEEKS_SQL, _team),
-        (HISTORY_MIGRATED_SQL, _team),
+        (HISTORY_WEEKS_SQL, _pace),
+        (HISTORY_MIGRATED_SQL, _pace),
     ],
     "plan": [
         (FIND_WEEK_SQL, _week),
@@ -350,10 +381,10 @@ SCREENS: dict[str, list[Case]] = {
         (RULE_LABELS_SQL, _labels),
     ],
     "history": [
-        (HISTORY_WEEKS_SQL, _team),
+        (HISTORY_WEEKS_SQL, _every_week),
         (HISTORY_V1_SQL, _team),
         (HISTORY_V2_SQL, _team),
-        (HISTORY_MIGRATED_SQL, _team),
+        (HISTORY_MIGRATED_SQL, _every_week),
     ],
 }
 NAMES = {
@@ -398,6 +429,53 @@ def test_every_read_seeks_on_run_id(
     plan = plan_of(db, sql, params(world))
 
     assert unbounded_reads(plan) == [], f"{screen}:{NAMES[sql]} reads run_icecream_alerts whole"
+
+
+def row_limits(plan: str) -> list[int]:
+    """The row limit of each Top and Top N Sort of the plan."""
+    root = ET.fromstring(plan)
+    return [
+        *(int(sort.get("Rows", 0)) for sort in root.iter(f"{SHOWPLAN}TopSort")),
+        *(
+            int(value.get("ScalarString", "0").strip("()"))
+            for top in root.iter(f"{SHOWPLAN}TopExpression")
+            for value in top.iter(f"{SHOWPLAN}ScalarOperator")
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "sql", [HISTORY_WEEKS_SQL, HISTORY_MIGRATED_SQL], ids=["weeks", "migrated"]
+)
+def test_the_pace_reads_the_newest_weeks_only(world: World, db: Database, sql: str) -> None:
+    """R-12: the Overview's pace keeps the newest PACE_WEEKS weeks (a Top of the weeks, which the
+    migrations' windows come from) and History, with no bound, every week it has."""
+    bounded = plan_of(db, sql, _pace(world))
+
+    assert row_limits(bounded) == [PACE_WEEKS]
+    assert unbounded_reads(bounded) == []
+    assert min(row_limits(plan_of(db, sql, _every_week(world)))) > WEEKS
+
+
+def test_the_migrations_are_read_by_the_windows_of_the_weeks_kept(
+    world: World, db: Database
+) -> None:
+    """The `EXISTS` for the old tool's rows runs on what the scan of `rule_migrations` passes: the
+    window of each week kept is in the scan's own predicate, not joined after the `EXISTS` has run
+    for every migration of the organisation (the plan before the APPLY). The world has 3,000 such
+    rows, none of a rule of the team, in 27 weeks."""
+    plan = plan_of(db, HISTORY_MIGRATED_SQL, _pace(world))
+
+    [scan] = [
+        scan
+        for scan in ET.fromstring(plan).iter(f"{SHOWPLAN}IndexScan")
+        if (target := scan.find(f"{SHOWPLAN}Object")) is not None
+        and target.get("Table") == "[rule_migrations]"
+    ]
+    predicate = scan.find(f"{SHOWPLAN}Predicate")
+    assert predicate is not None
+    assert "migrated_at" in ET.tostring(predicate, encoding="unicode")
+    assert unbounded_reads(plan) == []  # and the alerts of the `EXISTS` are seeks on `run_id`
 
 
 def test_flapping_seeks_run_id(world: World, db: Database) -> None:

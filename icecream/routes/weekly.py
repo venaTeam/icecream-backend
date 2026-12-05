@@ -29,6 +29,7 @@ from icecream.errors import ApiError
 from icecream.lane_sql import facts_json
 from icecream.overview import build_overview
 from icecream.plan import build_plan
+from icecream.progress import PACE_WEEKS
 from icecream.rules import load_team_rules, rule_count
 from icecream.teams import TEAM_NOT_FOUND
 from icecream.weekly import AlertFilters
@@ -67,7 +68,7 @@ async def overview(
         run_in_threadpool(weekly.applications, chosen.run_id),
         run_in_threadpool(weekly.phase, team_id, chosen.run_id),
         run_in_threadpool(weekly.loudest, chosen.run_id, app),
-        run_in_threadpool(weekly.migrated_weeks, team_id),
+        run_in_threadpool(weekly.migrated_weeks, team_id, PACE_WEEKS),
     )
     answer = build_overview(
         team, rules, chosen, groups, phase, found, chosen.latest, applications, history
