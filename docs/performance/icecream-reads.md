@@ -513,6 +513,30 @@ start of each run; the machine runs other work, see Environment).
   so it is the load of this machine and the ordinary cost of the screens, not the registry read. The slowest read in each round is
   `LOUDEST_SQL`, `HISTORY_MIGRATED_SQL`, `RULE_GROUPS_SQL` or `ALERTS_SQL`, not the registry.
 
+## Run 11: the assistant's weekly review read (thin MVP, Task 8), 2026-12-05
+
+`scripts/benchmark_reads.py --verdicts`. `get_rule_definition` now reads `VERDICTS_SQL`
+(`WeeklyReader.verdicts`, V2-9) once for the open team's newest week. It is not a route, so the
+script times the read itself: the heavy team's rule of 5,000 alerts (the one of run 8, added to its
+newest week and deleted again by its rule uid; `run_icecream_alerts` is back to 1,957,500 rows),
+one call at a time, 50 calls after a warm-up, three runs. `team_progress` adds no statement: it is
+the Overview's reads (`load_team_rules`, the team's folders) and `migrated_weeks` bounded to
+`PACE_WEEKS`, as run 9b measured.
+
+**Budget (V2-9's, not NF-1's, which names screens): p95 under 50 ms. Met.** Load average 7.6, 7.1
+and 6.9 at the start of the runs (the machine runs other work).
+
+| `VERDICTS_SQL`, 5,000 alerts of one rule | p50 ms | p95 ms | max ms |
+|---|---:|---:|---:|
+| 3 runs | 6.9 to 14.1 | 10.4 to 18.1 | 11.4 to 20.9 |
+
+- **Plan.** `test_verdicts_seeks_run_id` (`tests/integration/test_query_plans.py`) pins an Index Seek
+  of `ix_run_icecream_alerts_rule` on `run_id` and `rule_uid`, with no other read of the table and no
+  key lookup (the index includes `problem_mask` and `checked`), for a rule of 20 alerts and for one
+  with a large share of the week.
+- **Cost at full size.** Independent of the week's size: one rule's alerts in one week, grouped to at
+  most 128 rows (64 masks x checked), one read per `get_rule_definition` call that has a team.
+
 ## Environment
 
 | | |

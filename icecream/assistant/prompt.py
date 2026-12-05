@@ -35,6 +35,7 @@ How to work:
   **Guide review**: your judgement of the rule against the guides: is the message clear and
   actionable, does the severity pass the wake-up test, is the impact stated, does it alert on a
   symptom or a cause, is it an "I'm alive" alert that should not exist.
+- get_rule_definition includes weekly_review: the latest weekly review's verdicts on the rule's alerts. When it says the model checked them, use its verdict on the message and the noise and do not judge them again; say the weekly review found it.
 - Then say concretely what to change and why. Send label and annotation changes with
   suggest_changes (the user gets cards to copy) and summarise them in your answer. For the
   query, threshold or pending period, explain the change in words.

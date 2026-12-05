@@ -376,6 +376,12 @@ s AS (SELECT COUNT(*) AS alerts,
 SELECT alerts, below + (above - below) * fifths / 5.0 AS p80, {", ".join(_LE)}
 FROM s WHERE alerts > 0"""
 
+# V2-9: the weekly review's verdicts on one rule's alerts in one week, at most 64 masks x 2 rows.
+# A seek on `ix_run_icecream_alerts_rule` (run_id, rule_uid), which includes both columns: no
+# lookup. `rule_uid` is a BIN2 column, so its compare is binary, in the column's own collation.
+VERDICTS_SQL = """SELECT problem_mask, checked, COUNT(*) AS alerts FROM icecream_alerts
+WHERE run_id = :run_id AND rule_uid = :rule_uid GROUP BY problem_mask, checked"""
+
 # An alert id is the hex of a SHA-256: 64 lowercase characters, or it is no alert's.
 ALERT_ID = re.compile(r"[0-9a-f]{64}")
 
@@ -684,6 +690,24 @@ class WeeklyReader:
         with self._db() as db:
             rows = db.query(RULE_ALERTS_SQL, {"run_id": run_id, "rule_uid": rule_uid})
         return [_record(row) for row in rows]
+
+    def verdicts(self, run_id: str, rule_uid: str) -> dict[str, Any]:
+        """The rule's alerts that week, those the model checked, and the alerts with each
+        problem the review found (V2-9; none: no key)."""
+        with self._db() as db:
+            rows = db.query(VERDICTS_SQL, {"run_id": run_id, "rule_uid": rule_uid})
+        problems: Counter[Problem] = Counter()
+        for row in rows:
+            for bit, problem in PROBLEM_OF.items():
+                if row["problem_mask"] & bit:
+                    problems[problem] += row["alerts"]
+        return {
+            "alerts": sum(row["alerts"] for row in rows),
+            "checked": sum(row["alerts"] for row in rows if row["checked"]),
+            "problems": {
+                problem: problems[problem] for problem in PROBLEM_OF.values() if problems[problem]
+            },
+        }
 
     def flapping(self, run_id: str, rule_uid: str) -> tuple[int, float, dict[int, int]] | None:
         """(alerts, p80, {step: alerts within it}) of the rule's flapping alerts that week (R-9),

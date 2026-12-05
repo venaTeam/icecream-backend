@@ -4,11 +4,12 @@ tests/integration/test_overview_route.py and test_history.py.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime, timedelta
 
 from icecream.contract.models import Side, WeekRef
 from icecream.overview import build_overview
-from icecream.progress import PACE_WEEKS, pace, v1_left
+from icecream.progress import PACE_WEEKS, pace, steps, team_progress, v1_left
 from icecream.weekly import MigratedWeek, Week
 from tests.test_team_rules import TEAM_FOLDERS, build, groups, team
 
@@ -95,3 +96,33 @@ def test_v1_left_is_the_side_columns_number() -> None:
     rules = build()
 
     assert v1_left(rules) == 12 == side([]).v1_left
+
+
+# The assistant's `team_progress` (V2-5): the Overview's numbers and the next step, in one answer.
+
+
+def test_team_progress_says_what_the_side_column_says() -> None:
+    found = team_progress(build(), [*weeks(4, 4, 4, 4), row(d(11, 2), 99)])
+
+    assert found == {
+        "migrated_this_week": 4,
+        "done_by": "2026-12-21",  # 12 left at 4 a week, as the side column
+        "v1_left": 12,
+        "recent_weeks": [
+            {"week_end": end, "rules_migrated": 4}
+            for end in ("2026-11-30", "2026-11-23", "2026-11-16", "2026-11-09")  # PACE_WEEKS
+        ],
+        "steps": [{"kind": "delete_lane", "count": 1}],  # `disk`, the week's one Delete rule
+    }
+    assert not any(uid in json.dumps(found) for uid in TEAM_FOLDERS)  # no folder is named
+
+
+def test_team_progress_without_a_week_has_no_pace_and_no_step() -> None:  # R-B16
+    found = team_progress(build(), [])
+
+    assert (found["migrated_this_week"], found["done_by"], found["steps"]) == (0, None, [])
+    assert found["recent_weeks"] == [] and found["v1_left"] == 12
+
+
+def test_steps_has_only_the_delete_lane() -> None:
+    assert steps(3) == [{"kind": "delete_lane", "count": 3}] and steps(0) == []

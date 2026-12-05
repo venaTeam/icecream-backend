@@ -1,6 +1,7 @@
-"""Pace (V2-5; R-12): how fast a team migrates and when its v1 rules are done.
+"""Pace and the next step (V2-5; R-12): how fast a team migrates and when its v1 rules are done.
 
-Pure: the Overview reads `WeeklyReader.migrated_weeks` and passes it here with `v1_left`.
+Pure: the Overview reads `WeeklyReader.migrated_weeks` and passes it here with `v1_left`; the
+assistant's `team_progress` uses the same functions, so every screen says the same numbers.
 """
 
 from __future__ import annotations
@@ -8,8 +9,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date, timedelta
 from math import ceil
+from typing import Any
 
-from icecream.rules import TeamRules, listed
+from icecream.rules import TeamRules, listed, state_counts
 from icecream.weekly import MigratedWeek
 
 PACE_WEEKS = 4  # R-12: the mean of the last four published weeks
@@ -43,3 +45,27 @@ def pace(history: Sequence[MigratedWeek], v1_left: int) -> tuple[int, date | Non
     # ceil(v1_left / (migrated / weeks)), the division last so a whole number of weeks stays whole.
     weeks = ceil(v1_left * len(recent) / migrated)
     return mean, recent[0].week.key + timedelta(weeks=weeks)
+
+
+def steps(delete_lane: int) -> list[dict[str, Any]]:
+    """The biggest next step: the Delete lane's rules, the only step there is (the thin MVP has no
+    drafts or folder steps), or none."""
+    return [{"kind": "delete_lane", "count": delete_lane}] if delete_lane else []
+
+
+def team_progress(rules: TeamRules, history: Sequence[MigratedWeek]) -> dict[str, Any]:
+    """The assistant's `team_progress` (V2-5): the side column's pace and the next step. The Delete
+    lane is today's (RS-6), and none without a published week: `history` has a row for each."""
+    left = v1_left(rules)
+    migrated, done_by = pace(history, left)
+    delete_lane = state_counts(rules).get("delete_first", 0) if history else 0
+    return {
+        "migrated_this_week": migrated,
+        "done_by": done_by.isoformat() if done_by else None,
+        "v1_left": left,
+        "recent_weeks": [
+            {"week_end": week.week.key.isoformat(), "rules_migrated": week.rules_migrated}
+            for week in history[:PACE_WEEKS]
+        ],
+        "steps": steps(delete_lane),
+    }

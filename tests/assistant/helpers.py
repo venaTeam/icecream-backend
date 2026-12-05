@@ -163,8 +163,20 @@ class FakeBackend:
     async def check_rule(self, rule_url: str) -> dict[str, Any]:
         return self._answer("check_rule", rule_url)
 
-    async def rule_definition(self, rule_url: str) -> dict[str, Any]:
-        return self._answer("rule_definition", rule_url)
+    async def rule_definition(self, rule_url: str, team: str | None) -> dict[str, Any]:
+        """The weekly review names the team it was read for (None: no team, no review)."""
+        answer = self._answer("rule_definition", rule_url)
+        return {**answer, "weekly_review": {"team": team} if team else None}
+
+    async def team_progress(self, team_id: str) -> dict[str, Any]:
+        self.calls.append(("team_progress", team_id))
+        return {
+            "migrated_this_week": 4,
+            "done_by": "2026-12-21",
+            "v1_left": 12,
+            "recent_weeks": [{"week_end": "2026-11-30", "rules_migrated": 4}],
+            "steps": [{"kind": "delete_lane", "count": 1}],
+        }
 
     async def folder_scan(self, folder_url: str) -> dict[str, Any]:
         return self._answer("folder_scan", folder_url)

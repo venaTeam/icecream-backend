@@ -216,7 +216,9 @@ class Toolbox:
         self.checklists: list[dict[str, Any]] = []
         self._runners: dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = {
             "check_rule": lambda args: backend.check_rule(_rule_url(args)),
-            "get_rule_definition": lambda args: backend.rule_definition(_rule_url(args)),
+            "get_rule_definition": lambda args: backend.rule_definition(
+                _rule_url(args), self._team
+            ),
             "review_folder": self._review_folder,
             "list_operators": self._operators,
             "suggest_changes": self._suggest,
@@ -224,6 +226,7 @@ class Toolbox:
             "list_known_values": self._known_values,
             "gather_evidence": self._gather_evidence,
             "propose_migration": self._propose_migration,
+            "team_progress": self._team_progress,
         }
         self.definitions: list[dict[str, Any]] = [
             _function(
@@ -292,6 +295,13 @@ class Toolbox:
                 "first and refused if anything is wrong.",
                 _PROPOSAL_PARAMETERS,
             ),
+            _function(
+                "team_progress",
+                # TX-48
+                "The team's migration progress: rules migrated in each recent week, the date it "
+                "finishes at this pace, and the biggest next step with its size. Read-only.",
+                {"type": "object", "properties": {}, "additionalProperties": False},
+            ),
         ]
         if dry_run:
             self._runners["dry_run"] = self._run_dry_run
@@ -310,6 +320,11 @@ class Toolbox:
         if not self._team:
             raise ToolError(NO_TEAM, "NO_TEAM")
         return {"operators": await self._backend.team_operators(self._team)}
+
+    async def _team_progress(self, _args: dict[str, Any]) -> dict[str, Any]:
+        if not self._team:
+            raise ToolError(NO_TEAM, "NO_TEAM")
+        return await self._backend.team_progress(self._team)
 
     async def _suggest(self, args: dict[str, Any]) -> dict[str, Any]:
         items = args.get("items")

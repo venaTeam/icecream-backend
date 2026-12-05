@@ -24,6 +24,11 @@ again by their rule uid when the run ends or fails) half of the time, and a rule
 rest, each with the stuck states in Grafana's answer. One alert-rules GET and one rule-group GET
 of the mock answer each page, as in production.
 
+`--verdicts` times the assistant's weekly review (V2-9, `WeeklyReader.verdicts`, what
+`get_rule_definition` reads) on that same rule of 5,000 alerts: the heavy team alone, one call at a
+time, VERDICT_CALLS after a warm-up. Budget: p95 under VERDICTS_BUDGET_MS. It reads no route, so no
+app, Grafana mock or `teams` row; the rows are deleted again when it ends or fails.
+
 `--old-tool-migrations N` adds N migrations of the old tool (no team, none of a rule of the heavy
 team's, so each is looked up in all its weeks) spread over the heavy team's weeks, as an
 organisation's old rows would be (R-12: the Overview's pace reads the migrations of its newest
@@ -63,7 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx
 import respx
 from alerts_bi_shared.config.sql import load_sql_config
-from alerts_bi_shared.db.connection import Database, connect
+from alerts_bi_shared.db.connection import Database, WebDatabasePool, connect
 
 from icecream import weekly
 from icecream.config import Settings
@@ -88,6 +93,8 @@ SHARED_FOLDER = "bench-f-shared"
 # `--rule-page`: one rule of the heavy team with 5,000 flapping (and stuck) alerts, mean episodes
 # from 30 s to about 10 min, copied from the week's own rows with ids of their own.
 FLAPPING_RULE, FLAPPING_ALERTS = "bench-fix-flapping", 5_000
+# `--verdicts`: p95 of one `WeeklyReader.verdicts` read of that rule (V2-9: grouped to at most 128 rows).
+VERDICT_CALLS, VERDICTS_BUDGET_MS = 50, 50
 FLAP_SQL = """INSERT INTO run_icecream_alerts (run_id, alert_id, alert_schema, application, key_field,
                                  component, message, rule_uid, problem_mask, checked, cycles,
                                  events, active_seconds, first_seen, last_seen)
@@ -548,6 +555,33 @@ def report(results: list[dict[str, Any]]) -> dict[str, Any]:
     return {"routes": routes, "statements": statements}
 
 
+def verdicts_read() -> None:
+    """`--verdicts`: the heavy team's rule of FLAPPING_ALERTS alerts, read VERDICT_CALLS times."""
+    config = load_sql_config()
+    with connect(config, config.test_database) as db:
+        teams = load_teams(db)
+        heavy = max(teams, key=lambda team: team.alerts)
+        env = environment(db, teams)
+        seed_flapping(db, heavy)  # deleted below whatever happens
+    pool = WebDatabasePool(config, config.test_database)
+    try:
+        reader = weekly.WeeklyReader(pool)
+        found = reader.verdicts(heavy.latest_run, FLAPPING_RULE)  # the warm-up
+        times = []
+        for _ in range(VERDICT_CALLS):
+            start = perf_counter()
+            reader.verdicts(heavy.latest_run, FLAPPING_RULE)
+            times.append((perf_counter() - start) * 1000)
+    finally:
+        pool.dispose()
+        with connect(config, config.test_database) as db, db.transaction():
+            db.execute(UNFLAP_SQL, {"rule": FLAPPING_RULE})
+    timing = summary(times)
+    print(json.dumps({"environment": env, "verdicts": {"found": found, **timing}}, default=str))
+    if timing["p95_ms"] >= VERDICTS_BUDGET_MS:
+        raise SystemExit(f"p95 {timing['p95_ms']} ms is not under {VERDICTS_BUDGET_MS} ms")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
@@ -568,6 +602,11 @@ def main() -> None:
         "--rule-page", action="store_true", help="time the rule page with its fixes (V2-3)"
     )
     parser.add_argument(
+        "--verdicts",
+        action="store_true",
+        help="time the assistant's weekly review read (V2-9) for the heavy team alone",
+    )
+    parser.add_argument(
         "--old-tool-migrations",
         type=int,
         default=0,
@@ -583,11 +622,14 @@ def main() -> None:
         parser.error(
             "Positive request and concurrency counts, a share from 0 to 1, up to 100,000 old rows"
         )
-    if args.search and args.rule_page:
-        parser.error("--search and --rule-page time different routes")
+    if sum([args.search, args.rule_page, args.verdicts]) > 1:
+        parser.error("--search, --rule-page and --verdicts time different reads")
     config = load_sql_config()
     if config.host not in ("localhost", "127.0.0.1") or config.test_database != "alerts_bi_test":
         raise SystemExit("Only local alerts_bi_test is allowed")
+    if args.verdicts:
+        verdicts_read()
+        return
 
     with connect(config, config.test_database) as db:
         teams = load_teams(db)

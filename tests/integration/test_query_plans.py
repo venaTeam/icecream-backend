@@ -45,6 +45,7 @@ from icecream.weekly import (
     RULE_LABELS_SQL,
     RULE_UIDS_SQL,
     TO_FIX_COUNT_SQL,
+    VERDICTS_SQL,
     WEEK_ALERTS_SQL,
 )
 from tests.integration.test_rules_route import PREFIX, WEEK_2, make_team, publish
@@ -533,6 +534,27 @@ def test_flapping_seeks_run_id(world: World, db: Database) -> None:
     assert reads["[pk_run_icecream_alerts]"].get("Lookup") == "1"  # the key lookup
     big = {"run_id": world.run_id, "rule_uid": world.rule_uids[0]}
     assert unbounded_reads(plan_of(db, FLAPPING_SQL, big)) == []
+
+
+def test_verdicts_seeks_run_id(world: World, db: Database) -> None:
+    """V2-9: one rule's verdicts of one week by a seek on `ix_run_icecream_alerts_rule` on both
+    its keys, which includes `problem_mask` and `checked`: no key lookup, no other read of the
+    table, for a rule of the world's size and for one with a large share of the week."""
+    for rule in (FEW, world.rule_uids[0]):
+        plan = plan_of(db, VERDICTS_SQL, {"run_id": world.run_id, "rule_uid": rule})
+
+        assert unbounded_reads(plan) == []
+        reads = {
+            target.get("Index"): access
+            for access in ET.fromstring(plan).iter(f"{SHOWPLAN}IndexScan")
+            if (target := access.find(f"{SHOWPLAN}Object")) is not None
+            and target.get("Table") == TABLE
+        }
+        assert set(reads) == {"[ix_run_icecream_alerts_rule]"}
+        seek = reads["[ix_run_icecream_alerts_rule]"].find(f"{SHOWPLAN}SeekPredicates")
+        assert seek is not None
+        keys = {column.get("Column") for column in seek.iter(f"{SHOWPLAN}ColumnReference")}
+        assert {"run_id", "rule_uid"} <= keys
 
 
 def test_the_check_sees_a_scan(world: World, db: Database) -> None:

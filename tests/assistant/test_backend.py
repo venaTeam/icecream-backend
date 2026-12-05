@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
@@ -22,8 +23,12 @@ from icecream.assistant.backend import (
 )
 from icecream.assistant.runtime import AssistantRuntime
 from icecream.deps import Caller, Services
+from icecream.errors import DatabaseUnavailableError
+from icecream.progress import PACE_WEEKS
 from icecream.session.middleware import COOKIE_NAME, read_session_id
 from icecream.session.store import SessionStore
+from icecream.teams import TEAM_NOT_FOUND
+from icecream.weekly import MigratedWeek, Week
 from tests.conftest import (
     ADMIN_TOKEN,
     COMPLIANCE,
@@ -36,7 +41,17 @@ from tests.conftest import (
     mock_ruler,
     mock_schema,
 )
+from tests.fixtures.mock_checkout import RULES as CHECKOUT_RULES
 from tests.test_permissions import grant
+from tests.test_team_rules import (
+    FOLDER_OF,
+    FOLDER_TITLES,
+    TEAM_FOLDERS,
+    FakeTeams,
+    FakeWeekly,
+    groups,
+    team,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -145,9 +160,9 @@ async def test_a_rule_in_a_hidden_folder_reads_as_not_found(
 ) -> None:
     mock.get(f"{RULES}/r1").respond(json=grafana_rule("r1", "Kafka lag", folder="secret"))
     mock_permissions(mock, [], folder="secret")  # no View
-    hidden = await failure_of(backend.rule_definition(f"{GRAFANA}/alerting/grafana/r1/view"))
+    hidden = await failure_of(backend.rule_definition(f"{GRAFANA}/alerting/grafana/r1/view", None))
     mock.get(f"{RULES}/r2").respond(404)
-    missing = await failure_of(backend.rule_definition(f"{GRAFANA}/alerting/grafana/r2/view"))
+    missing = await failure_of(backend.rule_definition(f"{GRAFANA}/alerting/grafana/r2/view", None))
     assert (hidden.message, hidden.code) == (missing.message, missing.code)
     assert (hidden.message, hidden.code) == (RULE_NOT_FOUND_MESSAGE, "RULE_NOT_FOUND")
 
@@ -167,7 +182,7 @@ async def test_a_check_that_cannot_be_made_is_upstream_not_not_found(
     mock_permissions(mock, VIEW).respond(500, text="secret body")
     mock.get(f"{GRAFANA}/api/folders/f1").respond(json={"uid": "f1", "title": "Kafka"})
     with caplog.at_level(logging.WARNING):
-        error = await failure_of(backend.rule_definition("o1"))
+        error = await failure_of(backend.rule_definition("o1", None))
     assert error.code == "UPSTREAM_ERROR"
     lookup = [r for r in caplog.records if "[assistant] lookup failed" in r.getMessage()]
     assert lookup and all(r.exc_info is None for r in lookup)
@@ -179,7 +194,7 @@ async def test_a_rule_with_no_folder_is_not_found_without_a_check(
 ) -> None:
     mock.get(f"{RULES}/o1").respond(json={**grafana_rule("o1", "Kafka lag"), "folderUID": ""})
     checks = mock.get(url__startswith=PERMISSIONS).respond(json=VIEW)
-    assert (await failure_of(backend.rule_definition("o1"))).code == "RULE_NOT_FOUND"
+    assert (await failure_of(backend.rule_definition("o1", None))).code == "RULE_NOT_FOUND"
     assert checks.call_count == 0
 
 
@@ -262,11 +277,89 @@ async def test_rule_definition_maps_fields(
     }
     mock.get(f"{RULES}/o1").respond(json=rule)
     mock_permissions(mock, VIEW)
-    result = await backend.rule_definition("o1")
+    result = await backend.rule_definition("o1", None)
     assert result["for"] == "5m"
     assert result["title"] == "Kafka lag"
     assert result["folder_uid"] == "f1"
     assert result["queries"] == [{"ref_id": "A", "datasource_uid": "prom", "model": {"expr": "up"}}]
+
+
+class Verdicts:
+    """The weekly reader's two reads the weekly review makes: the team's newest week, then the
+    rule's verdicts in it."""
+
+    def __init__(self, week: Week | None, error: Exception | None = None) -> None:
+        self.newest, self.error = week, error
+        self.asked: list[tuple[str, str]] = []
+
+    def week(self, team_id: str, key: date | None) -> Week | None:
+        self.asked.append(("week", team_id))
+        if self.error is not None:
+            raise self.error
+        return self.newest
+
+    def verdicts(self, run_id: str, rule_uid: str) -> dict[str, Any]:
+        self.asked.append((run_id, rule_uid))
+        return {"alerts": 9, "checked": 7, "problems": {"generic_message": 5, "flapping": 3}}
+
+
+NEWEST = Week(
+    "run-9",
+    datetime(2026, 11, 23, tzinfo=UTC),
+    datetime(2026, 11, 30, tzinfo=UTC),
+    date(2026, 11, 30),
+)
+
+
+async def definition_with(
+    backend: IcecreamBackend,
+    mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+    weekly: Verdicts,
+    team: str | None,
+) -> dict[str, Any]:
+    monkeypatch.setattr(backend._services, "weekly", weekly)
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Orders consumer lag"))
+    mock_permissions(mock, VIEW)
+    return await backend.rule_definition("o1", team)
+
+
+async def test_rule_definition_carries_the_weekly_review(
+    backend: IcecreamBackend, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V2-9: the verdicts on the rule's alerts in the open team's newest week."""
+    weekly = Verdicts(NEWEST)
+    result = await definition_with(backend, mock, monkeypatch, weekly, "t1")
+
+    assert result["weekly_review"] == {
+        "week_end": "2026-11-30",
+        "alerts": 9,
+        "checked": 7,
+        "problems": {"generic_message": 5, "flapping": 3},
+    }
+    assert weekly.asked == [("week", "t1"), ("run-9", "o1")]
+
+
+async def test_weekly_review_is_none_without_a_team(
+    backend: IcecreamBackend, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    weekly = Verdicts(NEWEST)
+    result = await definition_with(backend, mock, monkeypatch, weekly, None)
+
+    assert result["weekly_review"] is None and result["title"] == "Orders consumer lag"
+    assert weekly.asked == []
+
+
+async def test_weekly_review_is_none_without_a_week_or_when_the_read_fails(
+    backend: IcecreamBackend, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A team with no published week has no review; a failed read leaves the definition whole."""
+    assert (await definition_with(backend, mock, monkeypatch, Verdicts(None), "t1"))[
+        "weekly_review"
+    ] is None
+    failed = Verdicts(NEWEST, error=DatabaseUnavailableError())
+    result = await definition_with(backend, mock, monkeypatch, failed, "t1")
+    assert result["weekly_review"] is None and result["title"] == "Orders consumer lag"
 
 
 async def test_evidence_for_a_hidden_rule_never_reaches_the_preview(
@@ -596,6 +689,74 @@ async def test_team_operators_are_the_admins_mapping(
     """The open team's v2 operators from `team_operators`, in order; none for another team."""
     assert await backend.team_operators("t1") == ["Appchi - ops"]
     assert await backend.team_operators("t2") == []
+
+
+@pytest.fixture
+def checkout(
+    services: Services, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> tuple[FakeWeekly, FakeTeams, tuple[respx.Route, respx.Route | None]]:
+    """The Checkout team of tests/test_team_rules.py, its weekly reader and its store faked, and
+    Grafana as a team read sees it: each folder's rules and title, no full list, no View check."""
+    weekly, teams = FakeWeekly(groups()), FakeTeams(team(*TEAM_FOLDERS))
+    monkeypatch.setattr(services, "weekly", weekly)
+    monkeypatch.setattr(services, "teams", teams)
+    rules = [
+        grafana_rule(m.uid, m.title, folder=FOLDER_OF.get(k.removesuffix("-v2"), "ckt-api"))
+        | ({"labels": {"Appchi - x": "true"}} if m.facts.schema == "v2" else {})
+        for k, m in CHECKOUT_RULES.items()
+    ]
+    return weekly, teams, mock_ruler(mock, rules, FOLDER_TITLES)
+
+
+async def test_team_progress_reads_the_team_as_the_screens_do(
+    backend: IcecreamBackend,
+    checkout: tuple[FakeWeekly, FakeTeams, tuple[respx.Route, respx.Route | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V2-5 glue: the team's rules and its weeks' migrations, read as the Overview reads them; the
+    numbers are progress.py's (tests/test_progress.py)."""
+    weekly, _, _ = checkout
+    asked: list[tuple[str, int | None]] = []
+
+    def migrated_weeks(team_id: str, newest: int | None = None) -> list[MigratedWeek]:
+        asked.append((team_id, newest))
+        return [MigratedWeek(NEWEST.ref(True), 4)]
+
+    monkeypatch.setattr(weekly, "migrated_weeks", migrated_weeks, raising=False)
+
+    found = await backend.team_progress("checkout")
+
+    assert found["migrated_this_week"] == 4 and found["v1_left"] > 0
+    assert found["recent_weeks"] == [{"week_end": "2026-11-30", "rules_migrated": 4}]
+    assert found["steps"] == [{"kind": "delete_lane", "count": 1}]
+    assert asked == [("checkout", PACE_WEEKS)]  # the pace's weeks only
+
+
+async def test_team_progress_reads_only_the_teams_folders(
+    backend: IcecreamBackend,
+    checkout: tuple[FakeWeekly, FakeTeams, tuple[respx.Route, respx.Route | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The thin-MVP rule: the team's own folders, a rules read and a title read each, and nothing
+    else (an unmocked call, a full list or a View check, fails the test)."""
+    weekly, _, (ruler, titles) = checkout
+    monkeypatch.setattr(weekly, "migrated_weeks", lambda *_: [], raising=False)
+
+    await backend.team_progress("checkout")
+
+    assert titles is not None
+    assert ruler.call_count + titles.call_count <= 2 * len(TEAM_FOLDERS)
+    read = {call.request.url.path.rsplit("/", 1)[1] for call in [*ruler.calls, *titles.calls]}
+    assert read == set(TEAM_FOLDERS)
+
+
+async def test_team_progress_of_a_team_that_is_gone(
+    backend: IcecreamBackend,
+    checkout: tuple[FakeWeekly, FakeTeams, tuple[respx.Route, respx.Route | None]],
+) -> None:
+    checkout[1].current = None
+    error = await failure_of(backend.team_progress("checkout"))
+    assert (error.code, error.message) == ("NO_TEAM", TEAM_NOT_FOUND)
 
 
 # The migration target

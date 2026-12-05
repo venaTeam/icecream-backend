@@ -16,6 +16,7 @@ TOOL_LABELS = {
     "gather_evidence": "Read the rule's evidence",
     "propose_migration": "Prepared the V2 rule",
     "dry_run": "Ran a dry run",
+    "team_progress": "Read the team's progress",  # TX-47
 }
 
 

@@ -13,7 +13,9 @@ from icecream.actions.payloads import build_labels
 from icecream.assistant import tools
 from icecream.assistant.backend import ToolError
 from icecream.assistant.evidence.extract import Evidence
+from icecream.assistant.prompt import ROLE, build_system_prompt
 from icecream.assistant.suggestions import Suggestion
+from icecream.assistant.tool_types import TOOL_LABELS
 from icecream.assistant.tools import (
     MAX_DRY_RUNS_PER_TURN,
     MAX_EVIDENCE_PER_TURN,
@@ -43,6 +45,7 @@ READ_AND_PROPOSE = {
     "list_known_values",
     "gather_evidence",
     "propose_migration",
+    "team_progress",
 }
 
 
@@ -87,6 +90,62 @@ async def test_runs_get_rule_definition() -> None:
     outcome = await toolbox_for(backend).run("get_rule_definition", '{"rule_url":"u"}')
     assert (outcome.ok, outcome.label) == (True, "Read rule definition")
     assert backend.calls == [("rule_definition", "u")]
+
+
+async def test_rule_definition_carries_the_weekly_review() -> None:
+    """V2-9: the open team's latest weekly review comes with the definition."""
+    backend = FakeBackend()
+    outcome = await toolbox_for(backend).run("get_rule_definition", '{"rule_url":"u"}')
+    assert outcome.content["weekly_review"] == {"team": "t1"}
+
+
+async def test_weekly_review_is_none_without_a_team() -> None:
+    outcome = await toolbox_for(team=None).run("get_rule_definition", '{"rule_url":"u"}')
+    assert outcome.ok and outcome.content["weekly_review"] is None
+
+
+async def test_team_progress_reads_the_open_team() -> None:
+    backend = FakeBackend()
+    outcome = await toolbox_for(backend).run("team_progress", "{}")
+    assert outcome.ok is True
+    assert outcome.content == {
+        "migrated_this_week": 4,
+        "done_by": "2026-12-21",
+        "v1_left": 12,
+        "recent_weeks": [{"week_end": "2026-11-30", "rules_migrated": 4}],
+        "steps": [{"kind": "delete_lane", "count": 1}],
+    }
+    assert backend.calls == [("team_progress", "t1")]
+
+
+async def test_team_progress_needs_a_team() -> None:
+    backend = FakeBackend()
+    outcome = await toolbox_for(backend, team=None).run("team_progress", "{}")
+    assert outcome.content == {"error": NO_TEAM, "code": "NO_TEAM"}
+    assert backend.calls == []
+
+
+# TX-47, TX-48 and TX-49, copied from the spec (R-B19): never imported from the code they check.
+TX_47 = "Read the team's progress"
+TX_48 = (
+    "The team's migration progress: rules migrated in each recent week, the date it finishes at "
+    "this pace, and the biggest next step with its size. Read-only."
+)
+TX_49 = (
+    "get_rule_definition includes weekly_review: the latest weekly review's verdicts on the "
+    "rule's alerts. When it says the model checked them, use its verdict on the message and the "
+    "noise and do not judge them again; say the weekly review found it."
+)
+
+
+async def test_texts_are_verbatim() -> None:
+    [spec] = [d for d in toolbox_for().definitions if d["function"]["name"] == "team_progress"]
+    assert spec["function"]["description"] == TX_48
+    assert spec["function"]["parameters"]["properties"] == {}  # it reads the open team only
+    assert TOOL_LABELS["team_progress"] == TX_47
+    assert (await toolbox_for().run("team_progress", "{}")).label == TX_47
+    assert TX_49 in ROLE
+    assert TX_49 in build_system_prompt(SCHEMA)
 
 
 @pytest.mark.parametrize("arguments", ["not json", "{}", '["u"]', '{"rule_url": 5}'])

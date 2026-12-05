@@ -15,6 +15,7 @@ from typing import Any, Protocol
 
 from starlette.concurrency import run_in_threadpool
 
+from icecream import progress
 from icecream.actions.reads import get_standard, live_copy
 from icecream.assistant.dryrun import compare, incidents
 from icecream.assistant.evidence.collect import rule_evidence
@@ -32,11 +33,12 @@ from icecream.grafana.errors import FolderNotFoundError, RuleNotFoundError, fail
 from icecream.grafana.rule_cache import LiveRule, _live_rule
 from icecream.permissions import grants_allow
 from icecream.registry.live import live_migrations
-from icecream.rules import viewable
+from icecream.rules import load_team_rules, viewable
 from icecream.standard import (
     classify_rule_against_schema,
     sends_to_v2,
 )
+from icecream.teams import TEAM_NOT_FOUND
 from icecream.urls import (
     parse_absolute_url,
     parse_folder_uid,
@@ -114,11 +116,13 @@ class ToolError(Exception):
 class AssistantBackend(Protocol):
     async def check_rule(self, rule_url: str) -> dict[str, Any]: ...
 
-    async def rule_definition(self, rule_url: str) -> dict[str, Any]: ...
+    async def rule_definition(self, rule_url: str, team: str | None) -> dict[str, Any]: ...
 
     async def folder_scan(self, folder_url: str) -> dict[str, Any]: ...
 
     async def team_operators(self, team_id: str) -> list[str]: ...
+
+    async def team_progress(self, team_id: str) -> dict[str, Any]: ...
 
     async def known_values(self, team_id: str) -> dict[str, list[dict[str, Any]]]: ...
 
@@ -261,7 +265,8 @@ class IcecreamBackend:
             ],
         }
 
-    async def rule_definition(self, rule_url: str) -> dict[str, Any]:
+    async def rule_definition(self, rule_url: str, team: str | None) -> dict[str, Any]:
+        """The rule as Grafana has it, with the open team's latest weekly review of its alerts."""
         rule = await self._rule(rule_url)
         return {
             "uid": rule.get("uid"),
@@ -284,7 +289,24 @@ class IcecreamBackend:
                 for query in rule.get("data") or []
                 if isinstance(query, dict)
             ],
+            "weekly_review": await self._weekly_review(team, str(rule.get("uid") or "")),
         }
+
+    async def _weekly_review(self, team: str | None, uid: str) -> dict[str, Any] | None:
+        """The verdicts on the rule's alerts in the team's newest published week (V2-9), or None
+        without a team or a week. A failed read is None too: the definition still answers."""
+        if not team:
+            return None
+        weekly = self._services.weekly
+        try:
+            week = await run_in_threadpool(weekly.week, team, None)
+            if week is None:
+                return None
+            found = await run_in_threadpool(weekly.verdicts, week.run_id, uid)
+        except Exception as exc:
+            log.warning("[assistant] weekly review unavailable: %s", failure(exc))
+            return None
+        return {"week_end": week.key.isoformat(), **found}
 
     async def folder_scan(self, folder_url: str) -> dict[str, Any]:
         folder = await self._folder(folder_url)
@@ -373,6 +395,23 @@ class IcecreamBackend:
         except Exception as exc:
             raise _tool_error(exc) from exc
         return list(record.v2_operators) if record else []
+
+    async def team_progress(self, team_id: str) -> dict[str, Any]:
+        """V2-5 for the open team: its rules (its folders, the team cache) and the weeks the pace
+        reads, as the Overview reads them. Counts and dates only: no folder or rule is named, so no
+        View check, as a list has none."""
+        services = self._services
+        try:
+            team = await run_in_threadpool(services.teams.get, team_id)
+            if team is None:
+                raise ToolError(TEAM_NOT_FOUND, "NO_TEAM")
+            (rules, *_), history = await asyncio.gather(
+                load_team_rules(services, team, None),
+                run_in_threadpool(services.weekly.migrated_weeks, team_id, progress.PACE_WEEKS),
+            )
+        except Exception as exc:
+            raise _tool_error(exc) from exc
+        return progress.team_progress(rules, history)
 
     async def known_values(self, team_id: str) -> dict[str, list[dict[str, Any]]]:
         """Values of the common V2 labels, from the team's rules in folders the caller can
