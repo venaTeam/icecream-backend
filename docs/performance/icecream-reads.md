@@ -199,6 +199,33 @@ one unrelated process at 100% of a CPU), so these are slower than an idle machin
   Python as in run 3 (the team's 2,500 rules and the page), and the machine's noise is as large as
   the miss.
 
+## Run 6: the assistant's context search (thin MVP, Task 4), 2026-12-05
+
+Each context search reads the team's folders (the 60 s team cache), the latest week
+(`FIND_WEEK_SQL`), its fired rules (`RULE_UIDS_SQL`, a seek of `ix_run_icecream_alerts_rule` on
+`run_id`, plan-checked as `search:rule_uids`), and the newest alert of each fired rule the folders
+don't hold (`RULE_LABELS_SQL`, skipped when there are none). `scripts/benchmark_reads.py --search`
+times it through the route, on a real session, with its rate limit off; `--outside` puts every rule
+in a folder of no team, so every fired rule is named from its alerts. The heavy team alone, one at a
+time (`--heavy-share 1 --concurrency 1`), same data as run 5, load average 5 to 6.
+
+| Run | Route | p50 ms | p95 ms | max ms | Target | Met | Failed |
+|---|---|---:|---:|---:|---:|---|---:|
+| **6a. The team's folders hold its rules** (`--search --requests 80`) | Search | 39.7 | 47.3 | 81.1 | 750 | yes | 0 |
+| **6b. No team folder holds its rules** (`--search --outside --requests 80`) | Search | 41,238.8 | 42,875.0 | 43,627.1 | 750 | no | 0 |
+| **6c. The screens, the same** (`--outside --requests 8`, 2 a route) | Overview | 29,947.7 | 32,865.1 | 32,865.1 | 500 | no | 0 |
+| | Action plan | 30,522.8 | 32,432.9 | 32,432.9 | 500 | no | 0 |
+| | Alerts | 29,898.5 | 33,141.1 | 33,141.1 | 750 | no | 0 |
+| | Rules | 31,323.5 | 31,479.9 | 31,479.9 | 750 | no | 0 |
+
+- **6a**: `RULE_UIDS_SQL` p50 21.0 / p95 24.2 ms, `FIND_WEEK_SQL` p95 4.1 ms; no label read.
+- **6b**: `RULE_UIDS_SQL` p95 80.5 ms. The rest is `RULE_LABELS_SQL` for the week's 2,500 rules
+  (p95 42,774 ms). Run on its own it takes 1.0 s for 50 uids, 3.6 s for 200 and 43.4 s for 2,500:
+  about 17 ms a uid, though its plan seeks.
+- **6c**: the team screens run the same `RULE_LABELS_SQL` for the same rules (Task 2's
+  `load_team_rules`), and miss by as much. A team whose folders hold few of the rules that fired
+  for it (no folder mapped yet, or rules kept in a shared folder) pays this on every open. Open.
+
 ## Environment
 
 | | |

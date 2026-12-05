@@ -14,6 +14,11 @@ Then here:
     poetry run python scripts/benchmark_reads.py --requests 400 --concurrency 8 \\
         --output out/icecream-reads.json
 
+`--search` times the assistant's context search instead (G-3: the week, its fired rules, and the
+newest alert of those the team's folders don't hold); its per-person rate limit is off for the run.
+`--outside` puts every rule in a folder of no team, so each fired rule is named from its alerts
+(`RULE_LABELS_SQL` for all of them): the most a team screen or the search reads.
+
 The app runs in this process behind httpx.ASGITransport, on a real session (login and the sessions
 table). Grafana is a respx mock of 5,000 rules (generic titles) that answers each team folder's
 ruler GET and title, and the clock stands still, so each team's folders are read once (the 60 s
@@ -56,7 +61,9 @@ from icecream.main import create_app
 GRAFANA = "http://grafana.bench"
 RULE_TOTAL = 5_000
 # NF-1: 95% of the answers within these.
-TARGET_MS = {"overview": 500, "plan": 500, "alerts": 750, "rules": 750}
+TARGET_MS = {"overview": 500, "plan": 500, "alerts": 750, "rules": 750, "search": 750}
+PAGES = ("overview", "plan", "alerts", "rules")
+SEARCH_TEXT = "kafka"  # matches a third of the titles
 # Kafka, PostgreSQL and Redis titles, numbered: generic, and one per rule.
 TITLES = (
     "Kafka consumer lag high",
@@ -336,15 +343,24 @@ async def run(
         log_level="error",
         grafana_admin_token="glsa_bench",  # the mock's
         sql_database=config.test_database,
+        assistant_enabled=args.search,
     )
+    if args.search:  # the assistant needs a model configured; the search never calls it
+        for name, value in (
+            ("LLM_BASE_URL", "http://llm.bench/v1"),
+            ("LLM_MODEL", "bench"),
+            ("LLM_API_KEY", "bench"),
+        ):
+            os.environ.setdefault(name, value)
     frozen = time.time()
     app = create_app(settings, clock=lambda: frozen)
+    routes = ("search",) if args.search else PAGES
     heavy = max(teams, key=lambda team: team.alerts)
     rng = random.Random(20261203)
     plan = []
     for i in range(args.requests):
         team = heavy if rng.random() < args.heavy_share else rng.choice(teams)
-        route = list(TARGET_MS)[i % len(TARGET_MS)]
+        route = routes[i % len(routes)]
         plan.append((route, team, rng.choice(team.weeks)))
 
     async with app.router.lifespan_context(app):
@@ -360,7 +376,13 @@ async def run(
                 statements: list[tuple[str, float]] = []
                 STATEMENTS.set(statements)
                 start = perf_counter()
-                response = await client.get(f"/api/teams/{team.team_id}/{route}?week={week}")
+                if route == "search":
+                    response = await client.post(
+                        "/api/assistant/context-search",
+                        json={"q": SEARCH_TEXT, "team": team.team_id},
+                    )
+                else:
+                    response = await client.get(f"/api/teams/{team.team_id}/{route}?week={week}")
                 took = (perf_counter() - start) * 1000
                 return {
                     "route": route,
@@ -371,9 +393,12 @@ async def run(
                     "statements": statements,
                 }
 
+            if args.search:
+                # shortcut: 20 searches per 10 s per person would answer 429; off for the timing.
+                app.state.assistant.may_search = lambda *_: True
             # The sign-in, the rule list and the connections, once, and a check that the data is
             # there: a page of an empty week would be fast for the wrong reason.
-            for route in TARGET_MS:
+            for route in routes:
                 warm = await get(route, heavy, heavy.weeks[0])
                 if warm["status"] != 200:
                     raise SystemExit(f"{route} answered {warm['status']} for the heavy team")
@@ -395,7 +420,8 @@ async def run(
 
 def report(results: list[dict[str, Any]]) -> dict[str, Any]:
     routes: dict[str, Any] = {}
-    for route, target in TARGET_MS.items():
+    for route in dict.fromkeys(r["route"] for r in results):
+        target = TARGET_MS[route]
         mine = [r for r in results if r["route"] == route]
         times = [r["ms"] for r in mine]
         heavy = [r["ms"] for r in mine if r["heavy"]]
@@ -434,6 +460,12 @@ def main() -> None:
         "--heavy-share", type=float, default=0.2, help="the share of requests for the heaviest team"
     )
     parser.add_argument("--output", type=Path, default=Path("out/icecream-reads.json"))
+    parser.add_argument(
+        "--search", action="store_true", help="time the assistant's context search instead"
+    )
+    parser.add_argument(
+        "--outside", action="store_true", help="no team folder holds any of the team's rules"
+    )
     args = parser.parse_args()
     if args.requests < 4 or args.concurrency < 1 or not 0 <= args.heavy_share <= 1:
         parser.error("Positive request and concurrency counts, and a share from 0 to 1")
@@ -446,6 +478,8 @@ def main() -> None:
         folders = add_missing_teams(db, teams)
         env = environment(db, teams)
     rules = grafana_rules(teams, folders)
+    if args.outside:  # no team folder holds a rule: every fired one is named from its alerts
+        rules = [{**rule, "folderUID": SHARED_FOLDER} for rule in rules]
 
     original = Database.query
 

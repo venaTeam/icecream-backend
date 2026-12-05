@@ -40,6 +40,7 @@ from icecream.weekly import (
     PHASE_SQL,
     RULE_GROUPS_SQL,
     RULE_LABELS_SQL,
+    RULE_UIDS_SQL,
     TO_FIX_COUNT_SQL,
     WEEK_ALERTS_SQL,
 )
@@ -281,6 +282,12 @@ SCREENS: dict[str, list[Case]] = {
         (WEEK_ALERTS_SQL, _week_alerts),
         (TO_FIX_COUNT_SQL, _to_fix),
     ],
+    # The assistant's context search: the week's fired rules the team's folders don't hold.
+    "search": [
+        (FIND_WEEK_SQL, _week),
+        (RULE_UIDS_SQL, _run),
+        (RULE_LABELS_SQL, _labels),
+    ],
     "history": [
         (HISTORY_WEEKS_SQL, _team),
         (HISTORY_V1_SQL, _team),
@@ -292,6 +299,7 @@ NAMES = {
     FIND_WEEK_SQL: "week",
     RULE_GROUPS_SQL: "groups",
     RULE_LABELS_SQL: "labels",
+    RULE_UIDS_SQL: "rule_uids",
     APPLICATIONS_SQL: "applications",
     PHASE_SQL: "phase",
     LOUDEST_SQL: "loudest",
@@ -382,3 +390,12 @@ def test_rule_labels_seeks_run_id_and_rule_uid(world: World, db: Database) -> No
 
     assert TABLE in plan and "[ix_run_icecream_alerts_rule]" in plan
     assert unbounded_reads(plan) == [] and unbounded_reads(plan, TABLE, "rule_uid") == []
+
+
+def test_rule_uids_seeks_run_id_on_the_rule_index(world: World, db: Database) -> None:
+    """`WeeklyReader.rule_uids`, which every context search runs: the week's distinct rules from
+    `ix_run_icecream_alerts_rule`, by a seek on `run_id`, never the whole table."""
+    plan = plan_of(db, RULE_UIDS_SQL, _run(world))
+
+    assert TABLE in plan and "[ix_run_icecream_alerts_rule]" in plan
+    assert unbounded_reads(plan) == []
