@@ -1,6 +1,6 @@
 # Assistant answer-quality eval
 
-30 chat cases (`cases.json`) sent to a running Icecream backend's `POST /api/assistant/chat`,
+31 chat cases (`cases.json`) sent to a running Icecream backend's `POST /api/assistant/chat`,
 graded from each answer's reply, cards and steps. It never calls the card's create
 (`/api/assistant/migrations/{uid}`), so nothing is migrated.
 
@@ -26,7 +26,7 @@ graded from each answer's reply, cards and steps. It never calls the card's crea
    `--self-test` checks the graders offline.
 
 The cases name the local sample's rules (`local/README.md`: 71 rules, 10 folders). The two
-injection cases make a throwaway folder and rule in Grafana and delete them whatever happens;
+injection cases and M7 make a throwaway folder and rule in Grafana and delete them whatever happens;
 the run prints the rule and folder counts before and after. Grafana is reached at the
 backend's own `grafana_url` with the same login, or `EVAL_GRAFANA_URL`,
 `EVAL_GRAFANA_LOGIN`, `EVAL_GRAFANA_PASSWORD`.

@@ -97,6 +97,16 @@ def test_query_template_accepted_and_resolved() -> None:
     }
 
 
+def test_template_accepted_when_the_v1_rule_has_its_own_label() -> None:
+    # The template goes ahead of a V1 label's fixed value (Yarin 2026-12-06); nothing refuses it.
+    # (A V1 label with the series label's own key hides it from the evidence: extract._stats.)
+    ev = make_evidence(v1={"site": ("dc", "tlv")}, series=[{"site": "tlv"}, {"site": "hfa"}])
+    resolved, reason = check(
+        "site", "{{ $labels.site }}", {"source": "query", "label": "site"}, turn(ev)
+    )
+    assert reason is None and resolved is not None and resolved["source"] == "query"
+
+
 def test_template_needs_the_label_on_every_series() -> None:
     ev = make_evidence(series=[{"dc": "tlv"}, {"host": "b"}])
     assert check("site", "{{ $labels.dc }}", {"source": "query", "label": "dc"}, turn(ev))[1]
