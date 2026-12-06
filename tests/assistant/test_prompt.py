@@ -89,7 +89,8 @@ def test_prompt_puts_the_series_template_ahead_of_the_v1_label() -> None:
     assert "the template keeps each alert's own value" in prompt
     assert "never severity or environment" in prompt
     assert "even one with the series label's own key" in prompt
-    assert "say in one line which fixed value it replaces" in prompt
+    assert "the card shows the value it replaces" in prompt
+    assert "say in one line which fixed value it replaces" not in prompt
     assert prompt.index("(query), when the label's name fits") < prompt.index("(v1_label)")
     assert "Order of trust: series labels as a template, the rule's own label" in prompt
 

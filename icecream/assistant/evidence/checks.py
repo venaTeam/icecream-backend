@@ -251,11 +251,14 @@ def _query(
         matched = match_label(field_name, key)
         if matched is None and key not in found.label_refs:
             return None, f"label {key!r} isn't a name for {field_name}"
+        # The V1 label the template takes the place of, for the card to say so.
+        fixed = found.v1_labels.get(field_name)
         return {
             "source": "query",
             "label": key,
             **_detail(stats, query.series_count),
             **_match(matched),
+            **({"replaces": {"label": fixed[0], "value": fixed[1]}} if fixed else {}),
         }, None
     key = str(evidence.get("label") or "")
     matched = match_label(field_name, key)

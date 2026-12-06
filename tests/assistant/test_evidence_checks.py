@@ -110,6 +110,26 @@ def test_template_accepted_when_the_v1_rule_has_its_own_label() -> None:
     assert resolved["values"] == ["kafka-eu", "kafka-us"]
 
 
+def test_template_says_which_v1_label_it_replaces() -> None:
+    # The card says it (Yarin 2026-12-06): the label and fixed value the V1 rule had for the
+    # field, under the series label's own key or another (dc -> site).
+    series = [{"site": "kafka-eu"}, {"site": "kafka-us"}]
+    for v1 in ({"site": ("site", "kafka-eu")}, {"site": ("dc", "kafka-eu")}):
+        resolved, _ = check(
+            "site",
+            "{{ $labels.site }}",
+            {"source": "query", "label": "site"},
+            turn(make_evidence(v1=v1, series=series)),
+        )
+        label, value = v1["site"]
+        assert resolved is not None and resolved["replaces"] == {"label": label, "value": value}
+
+
+def test_template_has_no_replaces_without_a_v1_label() -> None:
+    resolved, _ = check("site", "{{ $labels.dc }}", {"source": "query", "label": "dc"}, turn(SITES))
+    assert resolved is not None and "replaces" not in resolved
+
+
 def test_template_needs_the_label_on_every_series() -> None:
     ev = make_evidence(series=[{"dc": "tlv"}, {"host": "b"}])
     assert check("site", "{{ $labels.dc }}", {"source": "query", "label": "dc"}, turn(ev))[1]

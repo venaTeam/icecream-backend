@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from icecream.config import Settings
 from icecream.registry.store import RegistryStore
+from tests.assistant.helpers import eval_result
 from tests.conftest import (
     COMPLIANCE,
     GRAFANA,
@@ -556,6 +557,40 @@ def test_a_whole_migrate_answer_reads_the_rule_twice(
         GROUP_READ: 1,
         PREVIEW: 1,
         FOLDER_READ: 1,
+    }
+
+
+def test_a_template_card_says_which_v1_label_it_replaces(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    mock_rule(mock, {**grafana_rule("o1", "Broker down"), "labels": {"component": "db"}})
+    mock.post(f"{GRAFANA}/api/v1/eval").respond(
+        json=eval_result(condition="A", series=[{"component": "broker"}, {"component": "worker"}])
+    )
+    draft = {
+        "rule_url": "o1",
+        "labels": {
+            "Send-Alert": "true",
+            "Appchi - ops": "true",
+            "component": "{{ $labels.component }}",
+        },
+        "annotations": {"message": "Broker is down"},
+        "evidence": {"component": {"source": "query", "label": "component"}},
+    }
+    mock.post(LLM).mock(
+        side_effect=[llm_tool_call("propose_migration", draft), llm_text("Review the card.")]
+    )
+    body = logged_in.post("/api/assistant/chat", json=MIGRATE).json()
+    [card] = body["migrations"]
+    assert card["values"]["component"] == "{{ $labels.component }}"
+    assert card["evidence"]["component"] == {
+        "source": "query",
+        "label": "component",
+        "present_on": 2,
+        "series_count": 2,
+        "values": ["broker", "worker"],
+        "match": {"layer": "exact", "word": "component"},
+        "replaces": {"label": "component", "value": "db"},
     }
 
 
