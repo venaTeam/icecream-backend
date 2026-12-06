@@ -41,6 +41,26 @@ The backend uses the shared library `alerts_bi_shared` 0.1.11 as a wheel in `ven
   `LOG_FORWARD_URL=http://alerts-bi-logs:9880`. Without the collector, Icecream still works and
   logs `log.forward_failed` (backend: `deploy/openshift/icecream.yaml`, `deploy/openshift/README.md`).
 
+### Optional: the label-injection build (`feat/label-injection`)
+
+`main` is the build this runbook deploys. The branch `feat/label-injection`, in **both**
+`venaTeam/icecream-backend` (head `1662ed0` plus the merge of `main`) and `venaTeam/icecream-frontend`
+(head `689e75d`), adds only assistant behaviour:
+
+- When asked to migrate a v1 rule, the assistant previews the rule's query once
+  (Grafana `POST /api/v1/eval`) and fills a field with `{{ $labels.<label> }}` first, when that label is
+  on every series and the field has no allowed-values list (never severity or environment). A fixed v1
+  label of the same key no longer hides it. The card shows the values the template gives today and, when
+  it replaces a v1 label, the line "Replaces the V1 label {label} = {value}".
+- Grafana evaluates a rule's query **at most once per rule version** (rule uid + `updated`), also when two
+  people ask at once. A preview is kept in memory until the rule is edited or the backend restarts. The
+  per-person folder View and data-source Query checks still run on every use.
+
+No new setting, secret, table or migration. To deploy it instead of `main`, check out
+`feat/label-injection` in **both** Icecream repos in section 2 and build them in section 6; every other
+step is the same. It matters only when the assistant is on (D4 = yes). To go back, redeploy `main`
+(section 11.1).
+
 ### The order of the work
 
 1. Collect the inputs (section 1), with the Grafana token (1.8) and the integration check (1.9).
