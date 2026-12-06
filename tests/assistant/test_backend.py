@@ -21,10 +21,12 @@ from icecream.assistant.backend import (
     IcecreamBackend,
     ToolError,
 )
+from icecream.assistant.evidence.cache import EvidenceCache
 from icecream.assistant.runtime import AssistantRuntime
 from icecream.assistant.tools import Toolbox
 from icecream.deps import Caller, Services
 from icecream.errors import DatabaseUnavailableError
+from icecream.grafana.access import ViewCache
 from icecream.progress import PACE_WEEKS
 from icecream.session.middleware import COOKIE_NAME, read_session_id
 from icecream.session.store import SessionStore
@@ -1156,6 +1158,50 @@ async def test_the_data_source_answer_is_kept_per_login(
         backend = IcecreamBackend(app.state.services, caller, app.state.assistant.grafana, kept)
         await backend.evidence("t1")
     assert check.call_count == 1
+
+
+async def test_kept_evidence_is_served_only_after_the_view_and_query_checks(
+    app: FastAPI, caller: Caller, clock: FakeClock, mock: respx.MockRouter
+) -> None:
+    """The preview runs once per rule version; the person's checks run on every use (30 s kept)."""
+    preview = mock_evidence_rule(mock)
+    query = mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=7)])
+    cache, access = EvidenceCache(clock), ViewCache(clock)
+
+    def turn() -> IcecreamBackend:
+        grafana = app.state.assistant.grafana
+        return IcecreamBackend(app.state.services, caller, grafana, access, cache)
+
+    first = await turn().evidence("t1")
+    assert await turn().evidence("t1") is first  # the next turn
+    assert preview.call_count == 1
+
+    clock.advance(31)
+    query.respond(json=[grant("Query", teamId=99)])  # the query grant is gone
+    refused = await turn().evidence("t1")
+    assert (refused.query, refused.query_unavailable) == (None, "forbidden")
+
+    query.respond(json=[grant("Query", teamId=7)])
+    mock_permissions(mock, HIDDEN)  # and now the folder is not theirs to View
+    clock.advance(31)
+    assert (await failure_of(turn().evidence("t1"))).code == "RULE_NOT_FOUND"
+    assert preview.call_count == 1
+
+
+async def test_an_edited_rule_is_previewed_afresh(
+    app: FastAPI, caller: Caller, clock: FakeClock, mock: respx.MockRouter
+) -> None:
+    preview = mock_evidence_rule(mock)
+    mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=7)])
+    cache = EvidenceCache(clock)
+    grafana, services = app.state.assistant.grafana, app.state.services
+    await IcecreamBackend(services, caller, grafana, None, cache).evidence("t1")
+    rule = mock.get(f"{RULES}/t1").respond(
+        json={**THRESHOLD_RULE, "updated": "2026-02-01T00:00:00Z"}
+    )
+    await IcecreamBackend(services, caller, grafana, None, cache).evidence("t1")
+    assert preview.call_count == 2
+    assert rule.called
 
 
 @pytest.mark.parametrize(

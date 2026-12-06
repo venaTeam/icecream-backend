@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from icecream import progress
 from icecream.actions.reads import get_standard, live_copy
 from icecream.assistant.dryrun import compare, incidents
+from icecream.assistant.evidence.cache import EvidenceCache
 from icecream.assistant.evidence.collect import rule_evidence
 from icecream.assistant.evidence.extract import Evidence
 from icecream.assistant.grafana import AssistantGrafana, BacktestDisabledError
@@ -145,6 +146,7 @@ class IcecreamBackend:
         caller: Caller,
         grafana: AssistantGrafana,
         query_access: ViewCache | None = None,
+        evidence_cache: EvidenceCache | None = None,
     ) -> None:
         self._services = services
         self._caller = caller
@@ -152,17 +154,24 @@ class IcecreamBackend:
         self._access = FolderAccess(services.admin, caller, services.view_cache)
         # Per (login, data source): whether the caller may query it. The app's, or this turn's.
         self._query_access = query_access or ViewCache(services.clock)
+        # The evidence of rules already read, by rule version, across turns (None: never kept).
+        self._evidence_cache = evidence_cache
         # The open team's rules in folders the caller may View, read once per turn.
         self._viewable: list[LiveRule] | None = None
+        # The rules read in this turn, by UID: the View check still runs on every use.
+        self._rules: dict[str, dict[str, Any]] = {}
 
-    async def _rule(self, rule_url: str) -> dict[str, Any]:
-        """The rule behind a link or UID, read fresh, once the caller may View its folder.
-        Nothing about the rule is used before that check passes."""
+    async def _rule(self, rule_url: str, *, fresh: bool = False) -> dict[str, Any]:
+        """The rule behind a link or UID, once the caller may View its folder. Read from Grafana
+        once per turn, or again when `fresh`; the View check runs on every call. Nothing about
+        the rule is used before that check passes."""
         uid = parse_rule_uid(rule_url)
         if uid is None:
             raise ToolError(NOT_A_RULE_URL, "INVALID_URL")
         try:
-            rule = await self._services.admin.get_rule(uid)
+            rule = None if fresh else self._rules.get(uid)
+            if rule is None:
+                rule = self._rules[uid] = await self._services.admin.get_rule(uid)
             folder = rule.get("folderUID")
             # A rule with no folder grants nothing: no call for an empty uid.
             allowed = bool(folder) and await self._access.check_view(str(folder))
@@ -435,12 +444,20 @@ class IcecreamBackend:
         }
 
     async def evidence(self, rule_url: str) -> Evidence:
-        """The rule's own evidence for its V2 values (spec Addendum 6)."""
+        """The rule's own evidence for its V2 values (spec Addendum 6). Grafana evaluates the
+        query once per rule version: later answers reuse it, after the same View and query checks."""
         rule = await self._rule(rule_url)
         may_query = await self._may_query(rule)
+        uid, updated = str(rule.get("uid") or ""), rule.get("updated")
+        cache = self._evidence_cache if may_query else None  # never a preview the caller can't run
+        if cache and (kept := cache.get(uid, updated)) is not None:
+            return kept
         try:
             schema = await get_standard(self._services)
-            return await rule_evidence(self._grafana, rule, schema=schema, may_query=may_query)
+            found = await rule_evidence(self._grafana, rule, schema=schema, may_query=may_query)
+            if cache:
+                cache.put(uid, updated, found)
+            return found
         except Exception as exc:
             raise _tool_error(exc) from exc
 
@@ -448,7 +465,7 @@ class IcecreamBackend:
         """The rule a migration would copy, read fresh: whether it already has a live copy,
         whether it is V2, and its `updated` for the card's conflict check (GR-6)."""
         services = self._services
-        rule = await self._rule(rule_url)
+        rule = await self._rule(rule_url, fresh=True)
         uid = str(rule.get("uid") or "")
         title = str(rule.get("title") or "")
         folder = str(rule.get("folderUID") or "")
