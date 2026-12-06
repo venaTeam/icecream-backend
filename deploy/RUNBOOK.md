@@ -28,7 +28,8 @@ The backend uses the shared library `alerts_bi_shared` 0.1.11 as a wheel in `ven
 
 - **SQL Server.** One database that admin's migrations own. Icecream has no schema of its own
   (backend: `README.md`, "SQL Server").
-- **Grafana.** Sign-in, folders and alert rules. Icecream never creates folders. Another system,
+- **Grafana.** Sign-in, folders and alert rules. For this first deploy, the **integration** Grafana,
+  not production (1.9). Which credential each component uses: 1.8. Icecream never creates folders. Another system,
   Pandora, owns them.
 - **The compliance service.** The backend reads the Alert Standard from it at `COMPLIANCE_URL`
   (backend: `icecream/compliance/client.py`, paths `/api/v1/standard/schema` and `/api/v1/evaluate`).
@@ -40,9 +41,29 @@ The backend uses the shared library `alerts_bi_shared` 0.1.11 as a wheel in `ven
   `LOG_FORWARD_URL=http://alerts-bi-logs:9880`. Without the collector, Icecream still works and
   logs `log.forward_failed` (backend: `deploy/openshift/icecream.yaml`, `deploy/openshift/README.md`).
 
+### Optional: the label-injection build (`feat/label-injection`)
+
+`main` is the build this runbook deploys. The branch `feat/label-injection`, in **both**
+`venaTeam/icecream-backend` (head `1662ed0` plus the merge of `main`) and `venaTeam/icecream-frontend`
+(head `689e75d`), adds only assistant behaviour:
+
+- When asked to migrate a v1 rule, the assistant previews the rule's query once
+  (Grafana `POST /api/v1/eval`) and fills a field with `{{ $labels.<label> }}` first, when that label is
+  on every series and the field has no allowed-values list (never severity or environment). A fixed v1
+  label of the same key no longer hides it. The card shows the values the template gives today and, when
+  it replaces a v1 label, the line "Replaces the V1 label {label} = {value}".
+- Grafana evaluates a rule's query **at most once per rule version** (rule uid + `updated`), also when two
+  people ask at once. A preview is kept in memory until the rule is edited or the backend restarts. The
+  per-person folder View and data-source Query checks still run on every use.
+
+No new setting, secret, table or migration. To deploy it instead of `main`, check out
+`feat/label-injection` in **both** Icecream repos in section 2 and build them in section 6; every other
+step is the same. It matters only when the assistant is on (D4 = yes). To go back, redeploy `main`
+(section 11.1).
+
 ### The order of the work
 
-1. Collect the inputs (section 1).
+1. Collect the inputs (section 1), with the Grafana token (1.8) and the integration check (1.9).
 2. Get the code (section 2).
 3. Database: migrations 023 to 027, then the teams import (section 3).
 4. Deploy admin and run the weekly job (section 4).
@@ -51,7 +72,7 @@ The backend uses the shared library `alerts_bi_shared` 0.1.11 as a wheel in `ven
 7. Deploy Icecream (section 7).
 8. Smoke test (section 8).
 9. Read the inventory of the old services (section 9).
-10. Cut over the old hosts, only when D5 = yes (section 10).
+10. Cut over the old hosts, only when D5 = yes (section 10). Never on the integration Grafana (1.9).
 
 ### The old services
 
@@ -166,7 +187,7 @@ the files named in the table. The AI assistant never sees them.
 | D2 | Fresh install or upgrade of alerts-bi-admin | 3.2 | Found by a command in 3.2. Do not ask. |
 | D3 | On an upgrade with pending migrations: the database owner's four written confirmations (backup, window size, window outside the weekly schedule, how to run the migrations) | 3.4 | admin: `deploy/openshift/README.md` 7.4. **STOP without them.** |
 | D4 | Turn on the Icecream assistant now? (`yes` or `no`) | 6.3, 7.4 | `no` skips 7.4 and 8.6. |
-| D5 | Cut over the old portal and migration-tool hosts now? (`yes` or `no`) | 10 | Default `no`. `yes` runs section 10 after section 8 passed, and needs the inputs of 1.7. It moves the old hosts to Icecream, imports the old rule-migration registry once, and scales the old portal and migration tool to 0 |
+| D5 | Cut over the old portal and migration-tool hosts now? (`yes` or `no`) | 10 | **`no` for this first deploy**, because it uses the integration Grafana (1.9). The cutover is for production only. Default `no`. `yes` runs section 10 after section 8 passed, and needs the inputs of 1.7. It moves the old hosts to Icecream, imports the old rule-migration registry once, and scales the old portal and migration tool to 0 |
 | D6 | Enable the weekly scheduler now? | 4.4 | On an upgrade, keep what runs today. With `LLM_ENABLED` false, unassessed weeks are published after three days (admin: README section 9). |
 
 ### 1.2 Cluster, registry and build
@@ -214,14 +235,14 @@ the files named in the table. The AI assistant never sees them.
 |---|---|---|---|
 | I1 | `HOST`: the Icecream host name, without a scheme | 7.2 | no |
 | I2 | `ORIGIN`: exactly `https://` followed by `HOST` | 7.2 | no |
-| I3 | `LEGACY_HOSTS`: the old portal and migration-tool hosts, comma separated. Only the cutover reads it | 7.2, 10 | no |
-| I4 | `GRAFANA_URL`: Grafana's base URL | 7.2 | no |
+| I3 | `LEGACY_HOSTS`: the old portal and migration-tool hosts, comma separated. Only the cutover reads it. **Empty for this first deploy** (D5 = no, 1.9) | 7.2, 10 | no |
+| I4 | `GRAFANA_URL`: Grafana's base URL. **Required, with no default.** For this first deploy it is the **integration** Grafana, confirmed in 1.9 (**STOP** without the confirmation). Every place that names Grafana uses the same one (1.9) | 1.8, 1.9, 7.2 | no |
 | I5 | `COMPLIANCE_URL`: the compliance service's base URL | 7.2 | no |
-| I6 | `GRAFANA_ADMIN_TOKEN`: a Grafana service-account token (`glsa_...`), see 5.5 | Icecream `secrets.env` | **yes** |
+| I6 | `GRAFANA_ADMIN_TOKEN`: a Grafana service-account token (`glsa_...`) of the integration Grafana. What it needs, how it is made and how it is proven: 1.8 | Icecream `secrets.env` | **yes** |
 | I7 | `SESSION_SECRET`: generated in 7.2 without being printed | Icecream `secrets.env` | **yes** |
 | I8 | `SSL_CERT_FILE`: empty, or `/etc/alerts-bi-ca/ca-bundle.crt` when a private CA is used | 7.2 | no |
-| I9 | Each team's Grafana folder links, to add in Icecream after the deploy (8.3) | 8.3 | no |
-| I10 | A Grafana test team, with one test folder that Pandora already made, and a throwaway v1 rule in it. Example names: team `orders-platform`, folder `kafka-consumers`, rule `orders-consumer lag high (runbook test)` | 8.4 | no |
+| I9 | Each team's Grafana folder links, to add in Icecream after the deploy (8.3). Links of the **integration** Grafana (1.9) | 8.3 | no |
+| I10 | A Grafana test team in the integration Grafana, with one test folder that Pandora already made, and a throwaway v1 rule in it. Their uids are `FOLDER_UID` and `RULE_UID` in 1.8 c. Example names: team `orders-platform`, folder `kafka-consumers`, rule `orders-consumer lag high (runbook test)` | 1.8, 8.4 | no |
 
 ### 1.6 Assistant (only when D4 = yes)
 
@@ -245,8 +266,325 @@ the files named in the table. The AI assistant never sees them.
 | X6 | `CUT_DIR`: a new private folder outside every repository. It will hold Route files that may contain private keys, and the registry copy | 10.1 | no (but private) |
 | X7 | Whether `oc debug` is allowed in the old project. If not, the project's owner copies `migrations.db` out of the PVC | 10.4 | no |
 
+### 1.8 Grafana access: which token or credential, for what
+
+Only Icecream's backend calls Grafana. The compliance service calls Grafana too, but only for
+Icecream, with Icecream's token. Admin, the portal and the old tool need nothing new.
+
+| # | Input | Used in | Secret |
+|---|---|---|---|
+| G1 | A host that reaches Grafana over HTTPS, with `curl` and `python3`: the build host (C7) or a bastion. The checks of 1.8 and 1.9 run there | 1.8, 1.9 | no |
+| G2 | The Grafana administrator has made the service account and its token in the **integration** Grafana, in the org that holds the team folders (steps below). The operator types the token into `$IVALUES/grafana-token` in an editor (one line, nothing else) | 1.8, 7.2 | **yes** |
+| G3 | The token's expiry date and who renews it. When it expires, every Grafana call after sign-in fails with HTTP 401 (table below) | 1.8 | no |
+| G4 | Does the integration Grafana accept a username and password for the people who will sign in? Icecream's sign-in sends them as HTTP Basic (backend: `icecream/grafana/client.py` `_authorization`, `icecream/routes/auth.py`). A person whose account has no Grafana password cannot sign in. **OPERATOR INPUT**, from the Grafana administrator | 8.2 | no |
+| G5 | The uid of a data source that the test rule (I10) queries. 1.8 c prints it. Only when D4 = yes | 1.8 c | no |
+
+#### a. Each component, and what it uses
+
+| Component | Env var or Secret key | Kind of credential | Rights it needs | What breaks without it, or when it is too weak |
+|---|---|---|---|---|
+| **Icecream backend: sign-in** | Nothing is stored. The person types their Grafana username and password on Icecream's sign-in page | The person's own **username and password**. They are sent once, as HTTP Basic, to `GET /api/user`, `GET /api/user/teams` and `GET /api/user/orgs`, then dropped (backend: `icecream/routes/auth.py`; `icecream/deps.py` `user_grafana`, "used only to check them at login") | The person must be a member of the org that the service account works in (`role_in_org`, with the org from `GET /api/org`). Section 5.1 makes them Viewer | Wrong password, or not in that org: "The username or password is not valid." Grafana down or refusing: "Grafana can't be reached. Try again." (`icecream/routes/auth.py`, `icecream/grafana/client.py`) |
+| **Icecream backend: every call after sign-in** | `GRAFANA_ADMIN_TOKEN`, a key of the Secret `icecream-secrets` (I6). It works with `GRAFANA_URL` in the ConfigMap `icecream-config` (I4) | A Grafana **service-account token** (`glsa_...`) (backend: `deploy/openshift/secrets.example.env`). The backend does not start without it: `GRAFANA_ADMIN_TOKEN must be set` (`icecream/config.py`) | Org role **Admin** in the org of the team folders, which is how the local stack makes it (backend: `local/seed_grafana.py`, `"role": "Admin"`; `local/README.md`). Each call is in table b. **OPEN ITEM** (5.5): whether a weaker role is enough. The checks in c prove every read | `/healthz` stays `ok`, because it does not call Grafana. But every team page, rule and write fails with "Grafana rejected the alerts-migration admin account (HTTP 401)" (or `403`), error `grafana_admin_error` (`icecream/grafana/errors.py`, `icecream/errors.py`). The Verify of 8.2 shows it |
+| **migration-compliance** | **None of its own.** On every call, Icecream sends `X-Grafana-Url` (its `GRAFANA_URL`) and `X-Grafana-Token` (its `GRAFANA_ADMIN_TOKEN`) (backend: `icecream/compliance/client.py`). The service reads `COMPLIANCE_GRAFANA_INSECURE_TLS` (default `false`). It also defines `COMPLIANCE_GRAFANA_URL`, but no route reads it, because `X-Grafana-Url` is a required header (compliance `feat/folder-uid-token-auth`: `src/config.py`, `src/api/grafana_credentials.py`) | Icecream's service-account token, forwarded. Only the build from `feat/folder-uid-token-auth` accepts a token (9.1) | The rights of Icecream's token. `evaluate` calls `GET /api/v1/provisioning/alert-rules/<uid>` and `GET /api/v1/provisioning/policies`; `notification-policies` calls the second (`src/api/evaluate.py`, `src/api/policies.py`, `src/grafana/client.py`). `backtest` calls `POST /api/v1/eval`, and on a 404 it falls back to `GET /api/datasources/proxy/uid/prometheus/api/v1/query_range` (`src/api/backtest.py`, `src/grafana/eval_client.py`) | The team policy list, backtest and the assistant's evaluate fail. A `main` build answers 422 (9.1) |
+| **alerts-bi-admin and its weekly run** | None | None | **None. Admin never calls Grafana.** No Grafana setting is in its code or deploy files (admin `feat/icecream`; `docs/upstream/contracts/teams.schema.json`: "The MVP never calls Grafana"). It reads the alerts from Elasticsearch (A4). It takes each rule's uid from the alert's `alert_rule_url` (admin: `packages/shared/src/alerts_bi_shared/insights/estimate.py` `rule_uid_of`; `src/engine/db/icecream_models.py` `_rule_uid`, stored in `run_icecream_alerts.rule_uid`) | Nothing |
+| **Old migration tool backend, at cutover** | Its own `GRAFANA_URL`, and `GRAFANA_ADMIN_TOKEN` or `GRAFANA_ADMIN_USERNAME` and `GRAFANA_ADMIN_PASSWORD` (migration-ui-backend `main`: `src/config.ts`, `src/grafana/client.ts`) | Already set in its Deployment | **Nothing new is made for it.** The cutover scales it to 0 and keeps its Secret, for rollback (10.3, 10.12). Its Grafana is the one its users work in today, so its registry names that Grafana's rules (1.9) | Nothing while it runs 0 replicas |
+| **alerts-bi-portal** | None | None | **None.** It only shows the rule links that are in the alerts (portal `main`: `src/tabs.py`). On `feat/migrate-button` it calls the old tool, not Grafana, with `PORTAL_MIGRATION_STATUS_TOKEN` (10.11) | Nothing |
+
+#### b. The calls of Icecream's service account, and what a person needs
+
+After sign-in, Grafana never sees the person's own credentials. For each action, Icecream uses
+the service account to read the grants of the folder, or of the data source, and checks that the
+person holds the level by role, team or user grant. Then the service account makes the call
+(backend: `icecream/permissions.py`, `icecream/grafana/access.py`, `icecream/deps.py`: "Every
+Grafana call after login goes through the admin account"). An org Admin passes every check
+(`is_org_admin`).
+
+| Call, made with `GRAFANA_ADMIN_TOKEN` | What it is for | Source (backend) |
+|---|---|---|
+| `GET /api/org` | The org the token works in. Sign-in accepts only people in this org | `icecream/grafana/client.py` `current_org_id`; `icecream/routes/auth.py` |
+| `GET /api/access-control/folders/<uid>` | The person's **View** check (a folder's rules, opening a rule, adding a folder to a team) and **Edit** check (create, edit, delete, the destination of Migrate) | `icecream/permissions.py` `check_folder_permission`; `icecream/grafana/access.py` `may_view` |
+| `GET /api/folders/<uid>` | A folder's title, and whether it exists | `icecream/grafana/client.py` `get_folder` |
+| `GET /api/ruler/grafana/api/v1/rules/<folder uid>` | A team folder's rules. The ruler API is used **only to read** | `icecream/grafana/client.py` `get_folder_rules` |
+| `GET /api/v1/provisioning/alert-rules/<uid>`, `GET /api/v1/provisioning/folder/<uid>/rule-groups/<group>` | One rule, and its group's interval | `icecream/grafana/client.py` `get_rule`, `get_rule_group` |
+| `POST /api/v1/provisioning/alert-rules`, `PUT /api/v1/provisioning/alert-rules/<uid>`, both with `X-Disable-Provenance: true` | Migrate, create and edit. The header keeps the rule editable in Grafana | `icecream/grafana/client.py` `create_editable_rule`, `update_rule` |
+| `DELETE /api/v1/provisioning/alert-rules/<uid>`, sent without that header | Delete, and the undo of a failed Migrate | `icecream/grafana/client.py` `delete_rule`; `icecream/actions/write.py` |
+| `GET /api/org/users/search`, `GET /api/teams/search`, `GET /api/teams/<id>/members` | The session re-check, every `SESSION_RECHECK_HOURS` (24) | `icecream/session/recheck.py` |
+| `GET /api/users/lookup`, `GET /api/users/<id>/orgs`, `GET /api/users/<id>/teams` | The same re-check when the account is a Grafana **server admin**. On a 403 it falls back to the row above. Optional | `icecream/grafana/client.py` `lookup_user` |
+| `GET /api/frontend/settings` | Assistant only: Grafana's edition, Open Source or Enterprise | `icecream/assistant/grafana.py` |
+| `GET /api/access-control/datasources/<uid>` | Assistant only: the person's **Query** check on each data source of a rule, before a preview or a backtest. On Open Source this answers 404, and there is no per-data-source check | `icecream/assistant/grafana.py` `datasource_permissions`; `icecream/assistant/backend.py` |
+| `POST /api/v1/eval` | Assistant only: the rule preview (read-only) | `icecream/assistant/grafana.py` `eval_rule` |
+| `POST /api/v1/rule/backtest` | Assistant only: the backtest (read-only). It needs Grafana's feature toggle `alertingBacktesting`. Without it, Grafana answers 404 and the assistant reports backtest as off | `icecream/assistant/grafana.py` |
+
+What a **person** needs in Grafana:
+
+| To | The person needs | Source (backend) |
+|---|---|---|
+| Sign in | A Grafana account with a password (G4) in the service account's org. Viewer is enough (5.1) | `icecream/routes/auth.py` |
+| See a team's rules, alerts and folders, and add a folder to a team | **View** on the folder. Without it, Icecream answers "Some details require Grafana folder access." or "You don't have access to that folder in Grafana." | `icecream/grafana/access.py`; `icecream/rules.py`; `icecream/teams.py` |
+| Migrate a rule | **View** on the rule's folder (**Edit** when the original is deleted), and **Edit** on the destination folder | `icecream/actions/migrate.py`; `icecream/actions/write.py` `destination` |
+| Create, edit or delete a rule | **Edit** on the rule's folder | `icecream/actions/write.py` `edit_folder`, `destination`; `icecream/actions/edit.py`; `icecream/actions/delete.py` |
+| Use the assistant (D4 = yes) | **View** on the folders of the rules it reads. For a preview or a backtest on Grafana Enterprise, also **Query** on each data source the rule uses | `icecream/assistant/backend.py` |
+
+Icecream matches team grants against the person's teams stored at sign-in. They are refreshed
+every 24 hours (12.5).
+
+#### c. Create the token (Grafana administrator), then prove it (operator)
+
+The Grafana administrator does these steps in the **integration** Grafana (1.9), in the org that
+holds the team folders:
+
+1. Administration, then Service accounts, then **Add service account**. Give it a name, for
+   example `icecream-backend`, and the role **Admin** (table a; **OPEN ITEM** in 5.5).
+2. On that service account, **Add service account token**. Choose an expiry and write it down (G3).
+3. Give the token to the operator by a private channel. **Never in chat**, and never to the AI
+   assistant.
+4. For the assistant's backtest (D4 = yes) only: the feature toggle `alertingBacktesting` must
+   be on. Without it, everything else still works.
+
+These steps use Grafana's own screens, which no repository describes. The operator puts the token
+into a file without showing it:
+
+```bash
+IVALUES=<INPUT:ICECREAM_VALUES_DIR>      # C4, private
+umask 077; mkdir -p "$IVALUES"
+# The operator opens "$IVALUES/grafana-token" in an editor and pastes the token: one line.
+chmod 600 "$IVALUES/grafana-token"
+grep -c '' "$IVALUES/grafana-token"; grep -c '^glsa_' "$IVALUES/grafana-token"
+```
+
+**Expect** `1` and `1`: one line that starts with `glsa_`. The token itself is never printed.
+
+**Verify** each read that Icecream makes, on G1. Run it in bash, with `set +x`:
+
+```bash
+set +x
+GRAFANA_URL=<INPUT:GRAFANA_URL>          # I4: the integration Grafana, confirmed in 1.9
+FOLDER_UID=<INPUT:FOLDER_UID>            # the test folder of I10
+RULE_UID=<INPUT:RULE_UID>                # the throwaway v1 rule of I10
+CACERT=<INPUT:CA bundle file or empty>   # C10; empty uses the default trust store
+G=${GRAFANA_URL%/}
+TOKEN=$(tr -d '\r\n' < "$IVALUES/grafana-token")
+code() { curl -sS ${CACERT:+--cacert "$CACERT"} -o /dev/null -w '%{http_code}' \
+  -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' -H 'Content-Type: application/json' "$@"; }
+for p in /api/org "/api/folders/$FOLDER_UID" "/api/access-control/folders/$FOLDER_UID" \
+         "/api/ruler/grafana/api/v1/rules/$FOLDER_UID" "/api/v1/provisioning/alert-rules/$RULE_UID" \
+         "/api/org/users/search?perpage=1&page=1" "/api/teams/search?perpage=1&page=1" \
+         /api/v1/provisioning/policies; do
+  echo "$(code "$G$p") GET $p"
+done
+```
+
+**Expect** `200` on every line. If the Grafana administrator has not made the throwaway rule yet
+(8.4), its line answers `404`: run that line again after the rule exists.
+
+- `401` on every line: the token is wrong, or it was made in another Grafana. **STOP.**
+- `403` on a line: the service account's role is too weak for that call. **STOP.** Send the
+  lines, never the token, to the Grafana administrator.
+- `404` on the folder or rule lines: a wrong uid, or the token works in another org than the
+  folder. **STOP.**
+
+Writes cannot be proven without writing. 8.4 proves them on the throwaway rule: a Migrate (`POST`
+with `X-Disable-Provenance`) and a delete (`DELETE`).
+
+**The compliance service, with the same token** (only when the compliance URL is reachable from
+G1; otherwise 7.5 runs the same check from the backend pod):
+
+```bash
+COMPLIANCE_URL=<INPUT:COMPLIANCE_URL>    # I5
+curl -sS ${CACERT:+--cacert "$CACERT"} -o /dev/null -w '%{http_code}\n' \
+  -H "X-Grafana-Url: $G" -H "X-Grafana-Token: $TOKEN" "${COMPLIANCE_URL%/}/api/v1/notification-policies?prefix=x"
+```
+
+**Expect** `200`. A `422` means a `main` build of the compliance service, which needs a username
+and password (9.1). **STOP**, and ask for the `feat/folder-uid-token-auth` build.
+
+**The assistant's calls** (only when D4 = yes). First, find the test rule's data sources and
+Grafana's edition (neither is secret):
+
+```bash
+curl -sS ${CACERT:+--cacert "$CACERT"} -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' \
+  "$G/api/v1/provisioning/alert-rules/$RULE_UID" \
+  | python3 -c 'import json,sys; print("data sources:", sorted({q.get("datasourceUid") for q in json.load(sys.stdin).get("data") or []} - {"__expr__"}))'
+curl -sS ${CACERT:+--cacert "$CACERT"} -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' \
+  "$G/api/frontend/settings" | python3 -c 'import json,sys; print("edition:", (json.load(sys.stdin).get("buildInfo") or {}).get("edition"))'
+```
+
+Use one of the printed uids as G5. Then:
+
+```bash
+DS_UID=<INPUT:G5>
+echo "$(code "$G/api/access-control/datasources/$DS_UID") GET data source permissions"
+echo "$(code -X POST --data '{"data":[],"condition":"A"}' "$G/api/v1/eval") POST /api/v1/eval (empty body on purpose)"
+echo "$(code -X POST --data '{}' "$G/api/v1/rule/backtest") POST /api/v1/rule/backtest (empty body on purpose)"
+unset TOKEN
+```
+
+**Expect:**
+
+- Data source permissions: `200` on Enterprise. On `edition: Open Source`, `404` is expected,
+  because Open Source has no per-data-source permissions.
+- `/api/v1/eval`: not `401`, `403` or `404`. The body is empty on purpose, so Grafana refuses it,
+  and a `400` is the normal answer.
+- `/api/v1/rule/backtest`: not `401` or `403`. A `404` means `alertingBacktesting` is off, so
+  the assistant's backtest is off (not a stop). Write it down.
+
+**STOP** on a `401` or `403` in any line.
+
+Keep `$IVALUES/grafana-token` until 7.2, which puts the token into the Secret and deletes the file.
+
+### 1.9 This first deploy uses the integration Grafana, not production
+
+For this first deploy, `GRAFANA_URL` (I4) is the **integration** Grafana. It has no default to
+fall back on:
+
+- the Template marks it `required` (backend: `deploy/openshift/icecream.yaml`, parameter `GRAFANA_URL`);
+- `values.example.env` holds only a placeholder.
+
+The code's own default, `http://localhost:3000` (`icecream/config.py`), never applies, because
+the ConfigMap always sets the value.
+
+**D5 must be `no`.** The cutover (section 10) is for production only:
+
+- the old hosts are the ones people use today;
+- the old registry names the rules of the Grafana the old tool works in (1.8 a);
+- importing that registry into an Icecream that reads another Grafana would mark the wrong rules.
+
+**Verify that this is the integration Grafana** (on G1; `/api/health` needs no token and is the
+health check of the local stack, backend: `local/docker-compose.yml`):
+
+```bash
+GRAFANA_URL=<INPUT:GRAFANA_URL>
+CACERT=<INPUT:CA bundle file or empty>
+python3 - "$GRAFANA_URL" "$CACERT" <<'PY'
+import json, ssl, sys, urllib.parse, urllib.request
+url, ca = sys.argv[1].rstrip("/"), sys.argv[2]
+parts = urllib.parse.urlsplit(url)
+ctx = ssl.create_default_context(cafile=ca or None)
+with urllib.request.urlopen(url + "/api/health", timeout=15, context=ctx) as answer:
+    health = json.load(answer)
+print("Grafana host:", parts.hostname, "port:", parts.port or "default", "path:", parts.path or "/")
+print("Grafana version:", health.get("version"), "database:", health.get("database"))
+PY
+```
+
+**Expect** the host, a version and `database: ok`. Then ask the operator, in these words:
+"Is `<host>` the **integration** Grafana, not production? Answer yes or no." Record the answer
+with the host and the version.
+
+**STOP** in any of these cases:
+
+- the answer is not a written yes;
+- the version is empty;
+- the call fails.
+
+Use the same `GRAFANA_URL` everywhere below.
+
+#### Every place the Grafana URL appears
+
+All of them must name the same integration Grafana:
+
+| Place | What it holds | For this deploy |
+|---|---|---|
+| Icecream `values.env` `GRAFANA_URL`, which goes into the ConfigMap `icecream-config` (7.2, 7.3) | The base URL | The integration URL confirmed above |
+| Icecream Secret `icecream-secrets`, key `GRAFANA_ADMIN_TOKEN` | The token of 1.8 | Made in the integration Grafana (1.8 c) |
+| The compliance service | It is given the Grafana on each call: Icecream sends `X-Grafana-Url` = `GRAFANA_URL` (backend: `icecream/compliance/client.py`). Its own `COMPLIANCE_GRAFANA_URL` is not read by any route (1.8 a) | Nothing to set. If its Deployment sets `COMPLIANCE_GRAFANA_URL`, its owner sets the same URL there, so that nobody is misled |
+| Team folder links, added in each team window (8.3) | Stored as the folder uid. The link is rebuilt from `GRAFANA_URL` on every read (backend: `icecream/teams.py` `_read`, `icecream/urls.py` `folder_url`). A link of another Grafana is refused: "That isn't a Grafana folder URL. Copy it from the folder's page; it contains /dashboards/f/." (`icecream/urls.py` `parse_folder_url`; `icecream/teams.py`) | Integration folder links only (I9, I10) |
+| The folder link that Migrate and the assistant accept | The same `parse_folder_url` (`icecream/actions/migrate.py`; `icecream/assistant/backend.py`) | Integration folder links only |
+| Rule links that Icecream shows | Built from `GRAFANA_URL` (`icecream/assistant/backend.py`, `icecream/assistant/routes.py`) | Follows by itself |
+| The CA bundle (`SSL_CERT_FILE`, ConfigMap `alerts-bi-ca-bundle`, C10) | The CAs the backend trusts for Grafana and the compliance service (`deploy/openshift/icecream.yaml`) | Must trust the integration Grafana's certificate |
+| `ORIGIN` (the backend's `CORS_ORIGIN`) | **Not a Grafana URL.** It is Icecream's own `https://<HOST>` (`deploy/openshift/icecream.yaml`) | Unchanged by the choice of Grafana |
+| The frontend | **No Grafana URL.** Its CSP is `default-src 'self'` (frontend: `deploy/nginx.conf.template`), and the browser talks only to Icecream | Nothing |
+| alerts-bi-admin | **No Grafana URL** (1.8 a). It reads Elasticsearch (`ES_URL`, A4) | See the data consequences below |
+| `LEGACY_HOSTS` and section 10 | The old hosts. Only section 10 reads them | D5 = `no`. Leave `LEGACY_HOSTS` empty in `values.env`. The Template does not read it (`deploy/openshift/icecream.yaml` has no such parameter) |
+
+#### What the data will look like
+
+| # | Input | Used in | Secret |
+|---|---|---|---|
+| G6 | Which Elasticsearch, and which indexes, admin reads (A4): integration's or production's? **OPERATOR INPUT** | 1.9 | no |
+| G7 | Do the integration Grafana's rules have the same uids as production's (for example, a copy made from production)? **OPEN ITEM**, for the Grafana administrator | 1.9 | no |
+
+- **Rules.** The rules Icecream lists, opens and migrates are the integration Grafana's: the
+  team folders (8.3) and every call go there (1.8 b).
+- **Writes.** The test migration of 8.4 and any later one write only to integration. Their
+  records are in the shared database (S3): `rule_migrations` rows with `source = 'icecream'`,
+  and `rule_changes` rows. `rule_changes` refuses UPDATE and DELETE (8.4).
+- **Alerts.** The weekly run's alerts come from admin's Elasticsearch (G6). Each alert is given
+  to a team by its operator (`team_operators`, 3.6), not by Grafana. It is linked to a rule only
+  by the uid in its `alert_rule_url` (1.8 a). Two cases:
+  - If G6 is production, the alerts carry production's rule uids. They match integration's rules
+    only when G7 is yes.
+  - If G6 is integration, they match integration's rules, but there may be few alerts or none.
+
+When the uids differ, this is what the code leads to. It is an **OPEN ITEM** to confirm on the
+first deploy (write down what you see in 8.3):
+
+- **Rules page.** A rule that fired in the alerts but that the team's integration folders do not
+  hold is listed under **"Not in your folders"**, named by its alert's message. Sources:
+  - backend `icecream/rules.py` (`team_uids`, and `load_team_rules`: "Only a fired rule the
+    snapshot doesn't hold is named from its alerts");
+  - frontend `src/components/rules/FolderSection.tsx`.
+- **Opening or migrating that rule.** Grafana answers 404, so Icecream answers **"This rule was
+  deleted."** (backend: `icecream/actions/reads.py` `open_rule`, `icecream/actions/write.py`
+  `fresh_rule`, `icecream/rules.py` `RULE_DELETED`).
+- **Integration rules that fire in none of the alerts.** They are listed in their folder, quiet,
+  with no alerts.
+- **Overview and Action plan.** They count the alerts and these "Not in your folders" rules.
+- **When G7 is yes.** The uids match, and Icecream shows the integration copy of each rule (its
+  title and folder) beside the alerts. A Migrate then changes the **integration** copy only.
+
+#### Switching from integration to production later
+
+Do this only after Yarin's written go. Each step reuses a section of this runbook:
+
+1. **Grafana prerequisites again, on production.** Run section 5 on the production Grafana. The
+   Grafana administrator confirms it in writing.
+2. **A new service account and token in production.** Run 1.8 c against the production URL,
+   with every Verify. The integration token does not work there. After the switch, the Grafana
+   administrator revokes the integration token.
+3. **The values.** In `values.env`:
+   - set `GRAFANA_URL` to production;
+   - change the CA bundle (C10) if production's certificate has another CA.
+
+   Run the 1.9 Verify, and this time the operator answers "production". Keep `values.previous.env` for rollback (11.1).
+4. **The Secret.** Make a new `secrets.env` with the production `GRAFANA_ADMIN_TOKEN` and a newly
+   generated `SESSION_SECRET` (7.2). Every cookie is signed with `SESSION_SECRET`, so changing it
+   signs everyone out (backend: `deploy/openshift/README.md`, "Install"; `icecream/session/middleware.py`).
+   Everyone then signs in again against production.
+5. **Apply and restart.** Render and apply as in 7.3. Then
+   `oc rollout restart deployment/icecream-backend -n "$NS"`: a changed Secret or ConfigMap is
+   read only when a pod starts (backend: `deploy/openshift/README.md`). Run 7.5.
+6. **The team folders, entered again.** Each team's `team_folders` rows hold integration's folder
+   uids, and the links are rebuilt with the new host (1.9, "Every place"). In each team window,
+   remove every folder and add the production folder links (8.3). List them before and after:
+
+   ```bash
+   sql_query "SELECT team_id, folder_uid FROM team_folders ORDER BY team_id, position"
+   ```
+
+   **Expect** after the switch only production folder uids, each opening in production Grafana.
+7. **The integration test records.** The `rule_migrations` rows with `source = 'icecream'` made
+   on integration name integration rules. List them:
+
+   ```bash
+   sql_query "SELECT original_title, created_title, folder_uid, migrated_at FROM rule_migrations WHERE source = N'icecream' ORDER BY migrated_at"
+   ```
+
+   **OPEN ITEM, for Yarin:** whether the database owner removes these rows before production. This
+   runbook never deletes data. The `rule_changes` rows stay, because the table refuses deletes.
+8. **Elasticsearch.** If G6 was integration, admin's `ES_URL` and indexes move to production
+   (admin `config.env`, A4, and its README).
+9. **The compliance service.** Nothing to change: it gets the URL and token on each call. If its
+   Deployment sets `COMPLIANCE_GRAFANA_URL`, or trusts Grafana's CA, its owner updates them.
+10. **Hosts and Routes.** `HOST` and `ORIGIN` stay, unless production uses another host (then
+    7.2 and 7.3). Only now may D5 be `yes`: fill `LEGACY_HOSTS` and run section 10.
+11. **Smoke test.** Run section 8 again in production, with a production test team, folder and
+    throwaway rule (I10).
+
 **Verify (section 1):** every row above has a value, or is marked "not used" with a reason.
-D1 is recorded in writing. When D5 = yes, the rows of 1.7 that are not found later have a value too. **Expect:** no empty row. **STOP** if D1 is missing.
+D1 is recorded in writing. When D5 = yes, the rows of 1.7 that are not found later have a value too.
+The rows G1 to G7 have a value, 1.8 c passed, and the operator confirmed in writing that I4 is the
+integration Grafana (1.9). **Expect:** no empty row. **STOP** if D1 or the integration confirmation is missing.
 
 ---
 
@@ -716,21 +1054,12 @@ Pandora creates and owns the folders. Icecream only uses folders that already ex
 ### 5.5 The service account Icecream uses
 
 Icecream calls Grafana with one service-account token, `GRAFANA_ADMIN_TOKEN`, for every call
-after sign-in (backend: `icecream/config.py`, `icecream/grafana/client.py`). The token must allow:
-
-| Call | Why |
-|---|---|
-| `GET /api/access-control/folders/<uid>` | the folder permission check before every write and opened rule |
-| `GET /api/ruler/grafana/api/v1/rules/<folder uid>` | reading a team folder's rules (ruler API) |
-| `GET /api/v1/provisioning/alert-rules/<uid>` | reading one rule |
-| `POST`, `PUT`, `DELETE /api/v1/provisioning/alert-rules[/<uid>]`, with `X-Disable-Provenance: true` | creating, editing and deleting rules. **Writes use the provisioning API, not the ruler API** |
-| `GET /api/folders/<uid>`, `GET /api/org` | folder titles, the org id |
-| `GET /api/org/users/search`, `GET /api/teams/search`, `GET /api/teams/<id>/members` | the daily session re-check |
-| `GET /api/users/lookup` (optional) | needs a Grafana server admin. On 403 the code falls back to the org calls above (`icecream/session/recheck.py`) |
-| `GET /api/frontend/settings`, `GET /api/access-control/datasources/<uid>`, `POST /api/v1/eval`, `POST /api/v1/rule/backtest` | the assistant only (`icecream/assistant/grafana.py`) |
-
-The token is also sent to the compliance service as `X-Grafana-Token` (backend:
-`icecream/compliance/client.py`).
+after sign-in (backend: `icecream/config.py`, `icecream/grafana/client.py`). Every call it makes, what
+each is for, what a person needs, how the token is made and how it is proven are in **1.8**. In short:
+reads of folders, permissions and rules (the ruler API only reads), writes through the provisioning
+API (`POST` and `PUT` with `X-Disable-Provenance: true`, `DELETE` without it), the daily session
+re-check, and the assistant's calls. The token is also sent to the compliance service as
+`X-Grafana-Token` (backend: `icecream/compliance/client.py`).
 
 **OPEN ITEM:** the deploy files name no role for this service account. The local stack creates it
 with org role **Admin**, not a server admin (backend: `local/seed_grafana.py`; handoff
@@ -872,8 +1201,8 @@ The operator fills `values.env` in an editor. Replace every `example.internal` v
 BACKEND_IMAGE=<from 6.1>
 FRONTEND_IMAGE=<from 6.4>
 HOST=<I1>
-LEGACY_HOSTS=<I3>              # read only by the cutover (section 10)
-GRAFANA_URL=<I4>
+LEGACY_HOSTS=                  # I3: empty for this first deploy (D5 = no, 1.9); only section 10 reads it
+GRAFANA_URL=<I4>               # the integration Grafana confirmed in 1.9, exactly as used there
 COMPLIANCE_URL=<I5>            # the backend reads it as COMPLIANCE_SERVICE_URL
 ORIGIN=https://<I1>            # the backend reads it as CORS_ORIGIN
 SQL_SERVER=<S1>                # the backend reads it as SQL_HOST
@@ -885,7 +1214,8 @@ ROUTE_TIMEOUT=30m
 LOG_LEVEL=info
 ```
 
-The operator fills `secrets.env`: `GRAFANA_ADMIN_TOKEN` (I6), `SQL_USER` and `SQL_PASSWORD` (S6).
+The operator fills `secrets.env`: `GRAFANA_ADMIN_TOKEN` (I6, the token proven in 1.8 c, copied from
+`$IVALUES/grafana-token` in the editor), `SQL_USER` and `SQL_PASSWORD` (S6).
 When D4 = yes, they add one line `LLM_API_KEY=<L3>`. It may stay empty when the gateway needs no
 key. Then generate `SESSION_SECRET` into the file without printing it (16 or more characters;
 backend: `icecream/config.py`):
@@ -905,7 +1235,7 @@ PY
 ```bash
 grep -oE '^[A-Z_]+=.' "$IVALUES/secrets.env" | cut -d= -f1
 grep -c 'example.internal' "$IVALUES/values.env"
-grep -E '^(HOST|ORIGIN|SQL_ENCRYPT|SSL_CERT_FILE)=' "$IVALUES/values.env"
+grep -E '^(HOST|ORIGIN|GRAFANA_URL|LEGACY_HOSTS|SQL_ENCRYPT|SSL_CERT_FILE)=' "$IVALUES/values.env"
 ```
 
 **Expect:**
@@ -913,6 +1243,7 @@ grep -E '^(HOST|ORIGIN|SQL_ENCRYPT|SSL_CERT_FILE)=' "$IVALUES/values.env"
 - the key names include `GRAFANA_ADMIN_TOKEN`, `SESSION_SECRET`, `SQL_USER` and `SQL_PASSWORD`;
 - `0` lines with `example.internal`;
 - `ORIGIN` is exactly `https://` plus `HOST`, with no trailing `/`;
+- `GRAFANA_URL` is exactly the integration URL confirmed in 1.9, and `LEGACY_HOSTS=` is empty;
 - `SQL_ENCRYPT` equals admin's.
 
 If `SSL_CERT_FILE` is set, the ConfigMap `alerts-bi-ca-bundle` must exist first and hold every CA
@@ -929,7 +1260,7 @@ Create the Secret, then delete the filled file (backend: README, "Install" step 
 ```bash
 oc create secret generic icecream-secrets -n "$NS" --from-env-file="$IVALUES/secrets.env" \
   --dry-run=client -o yaml | oc apply -n "$NS" -f -
-rm "$IVALUES/secrets.env"
+rm "$IVALUES/secrets.env" "$IVALUES/grafana-token"
 oc get secret icecream-secrets -n "$NS" -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
 ```
 
@@ -1023,6 +1354,19 @@ oc exec -n "$NS" deploy/icecream-backend -- python -c 'import os,urllib.request 
 **Expect** `grafana 200` and `compliance 200`. An `SSL` or certificate error means the CA bundle
 (7.2). A 401 means a wrong token.
 
+The Grafana host the pod uses, and the compliance service with the token (1.8 a):
+
+```bash
+oc exec -n "$NS" deploy/icecream-backend -- python -c 'import os,urllib.parse as p; print("grafana host", p.urlsplit(os.environ["GRAFANA_URL"]).hostname)'
+oc exec -n "$NS" deploy/icecream-backend -- python -c 'import os,urllib.request as u, urllib.error as e; r=u.Request(os.environ["COMPLIANCE_SERVICE_URL"].rstrip("/")+"/api/v1/notification-policies?prefix=x", headers={"Accept":"application/json","X-Grafana-Url":os.environ["GRAFANA_URL"],"X-Grafana-Token":os.environ["GRAFANA_ADMIN_TOKEN"]})
+try: print("policies", u.urlopen(r, timeout=15).status)
+except e.HTTPError as x: print("policies", x.code)'
+```
+
+**Expect** the integration host confirmed in 1.9, and `policies 200`. **STOP** on another host.
+`policies 422` means a `main` build of the compliance service (9.1): **STOP** and ask for the
+`feat/folder-uid-token-auth` build.
+
 Folder grants for one team folder (5.2 and 5.3). Run it for each team folder, or at least the test folder:
 
 ```bash
@@ -1088,13 +1432,22 @@ curl -sk -w '\n%{http_code}\n' "https://<INPUT:HOST>/api/auth/me"
   Teams page.
 - [ ] A Grafana error on the sign-in page means `GRAFANA_URL` or the token is wrong:
   `oc logs -n "$NS" deploy/icecream-backend` names the failed call.
+- [ ] Sign-in sends the person's username and password to the integration Grafana (1.8 a).
+  "The username or password is not valid." for a correct password means the account is not in
+  the service account's org, or Grafana does not accept a password for it (G4).
+- [ ] After sign-in, a page that answers "Grafana rejected the alerts-migration admin account
+  (HTTP 401)" or "(HTTP 403)" means the token (1.8 c). **STOP.**
 
 ### 8.3 Team pages load, and the team folders are added
 
 - [ ] The Teams page lists the imported teams.
 - [ ] Open the test team (I10). On its Overview, open the team window ("Edit <team>") and add the
   team's Grafana folder links (I9). The person needs View on each folder, or the save is refused
-  (backend: `icecream/routes/teams.py`).
+  (backend: `icecream/routes/teams.py`). The links must be of the integration Grafana. A link of
+  another Grafana is refused with "That isn't a Grafana folder URL." (1.9).
+- [ ] **OPEN ITEM (1.9, "What the data will look like"):** on the Rules page, write down how many
+  rules are under "Not in your folders", and what opening one of them answers. Report it to Yarin
+  with the answers to G6 and G7.
 - [ ] Open Overview, Action plan, Alerts, Rules and History. Each loads with no error. Write down
   how long each one takes (see 13).
 - [ ] Reload a page, and open a rule's address in a new tab. Both show the app, not an nginx error.
@@ -1218,6 +1571,9 @@ After cutover:
 This section is the backend's `deploy/openshift/README.md`, "Install" step 5 and "Import the old
 registry at cutover", written out with the checks this runbook adds. Run it only when D5 = yes,
 after section 8 passed on `HOST`.
+
+**STOP** if `GRAFANA_URL` is the integration Grafana. The cutover is for production only (1.9),
+after "Switching from integration to production later" is done.
 
 During 10.8 the old hosts answer 503, from the moment the old Routes are deleted until the new
 ones are admitted. Run 10.8 as one block.
@@ -1760,6 +2116,10 @@ A 401 "wrong account" can also mean the user is not in the service account's org
 | Symptom | Fix |
 |---|---|
 | `CreateContainerConfigError`, or "couldn't find key" | A Secret key is missing from `icecream-secrets` (7.2) |
+| Every page after sign-in answers "Grafana rejected the alerts-migration admin account (HTTP 401)" or "(HTTP 403)" | The token is wrong, expired, made in another Grafana, or its role is too weak. Run 1.8 c with a new token file, then remake the Secret (7.2) and restart the backend |
+| "That isn't a Grafana folder URL." for a link that opens in the browser | The link is of another Grafana than `GRAFANA_URL`, for example production while Icecream reads integration (1.9) |
+| Rules under "Not in your folders" answer "This rule was deleted." | The alerts name rules that this Grafana does not have, for example production alerts on the integration Grafana (1.9, G6, G7) |
+| The assistant says backtest is off | Grafana's feature toggle `alertingBacktesting` is off (1.8 c) |
 | A legacy Route shows `False` / `HostAlreadyClaimed` | An old Route still holds the host. Find it (10.2 c), save it and delete it (10.8 a, b) |
 | `import-registry` prints `The old registry file can't be read. Nothing was imported.` or `The import failed. Nothing was imported.` | See 10.6. Check 10.5's limits and the copy's SHA-256 (10.4) |
 | The team policy list, backtest or the assistant's evaluate fail, while `/api/v1/standard/schema` works | The compliance service is a `main` build that needs a username and password (9.1, 10.2 g) |
@@ -1782,3 +2142,6 @@ A 401 "wrong account" can also mean the user is not in the service account's org
 - **"Hidden in panel"** shows, but **"Check fixed"** is not built.
 - **"Migrated this week"** is the 4-week average.
 - The old portal's **migration-status route was removed**.
+- **This first deploy reads the integration Grafana.** Its rules may not match the rule uids in the
+  weekly alerts (1.9). Switching to production needs new tokens, the team folders entered again and
+  a new smoke test (1.9, "Switching from integration to production later").
