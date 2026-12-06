@@ -502,6 +502,28 @@ def test_a_rule_is_evaluated_once_across_gathers_and_turns(
     assert grafana_calls(mock, start) == {RULE_READ: 1}
 
 
+def test_an_edited_rule_is_evaluated_once_more(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    mock_rule(mock)
+    mock.post(LLM).mock(
+        side_effect=[
+            llm_tool_call("gather_evidence", {"rule_url": "o1"}),
+            llm_text("Done."),
+        ]
+        * 3
+    )
+    start = len(mock.calls)
+    logged_in.post("/api/assistant/chat", json=MIGRATE)
+    edited = grafana_rule("o1", "Broker down")
+    edited["updated"] = "2026-02-01T00:00:00Z"
+    mock.get(f"{RULES}/o1").respond(json=edited)  # edited in Grafana between two answers
+    logged_in.post("/api/assistant/chat", json=MIGRATE)
+    logged_in.post("/api/assistant/chat", json=MIGRATE)
+    previews = [c for c in grafana_calls(mock, start).items() if c[0] == PREVIEW]
+    assert previews == [(PREVIEW, 2)]  # once for each version of the rule
+
+
 def test_a_whole_migrate_answer_reads_the_rule_twice(
     logged_in: TestClient, mock: respx.MockRouter
 ) -> None:

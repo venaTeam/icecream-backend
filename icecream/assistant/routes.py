@@ -464,7 +464,7 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
         grafana,
         usage,
         query_access=ViewCache(services.clock),
-        evidence_cache=EvidenceCache(services.clock),
+        evidence_cache=EvidenceCache(),
     )
     # Through Icecream's own log (a stdlib INFO line is dropped). The model's name only: never
     # LLM_BASE_URL (it may hold credentials) or the key.

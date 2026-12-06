@@ -1166,7 +1166,7 @@ async def test_kept_evidence_is_served_only_after_the_view_and_query_checks(
     """The preview runs once per rule version; the person's checks run on every use (30 s kept)."""
     preview = mock_evidence_rule(mock)
     query = mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=7)])
-    cache, access = EvidenceCache(clock), ViewCache(clock)
+    cache, access = EvidenceCache(), ViewCache(clock)
 
     def turn() -> IcecreamBackend:
         grafana = app.state.assistant.grafana
@@ -1188,20 +1188,26 @@ async def test_kept_evidence_is_served_only_after_the_view_and_query_checks(
     assert preview.call_count == 1
 
 
-async def test_an_edited_rule_is_previewed_afresh(
+async def test_an_edited_rule_is_previewed_afresh_once(
     app: FastAPI, caller: Caller, clock: FakeClock, mock: respx.MockRouter
 ) -> None:
+    """Kept until the rule is edited, however long after; an edit costs one more preview."""
     preview = mock_evidence_rule(mock)
     mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=7)])
-    cache = EvidenceCache(clock)
+    cache = EvidenceCache()
     grafana, services = app.state.assistant.grafana, app.state.services
-    await IcecreamBackend(services, caller, grafana, None, cache).evidence("t1")
-    rule = mock.get(f"{RULES}/t1").respond(
-        json={**THRESHOLD_RULE, "updated": "2026-02-01T00:00:00Z"}
-    )
-    await IcecreamBackend(services, caller, grafana, None, cache).evidence("t1")
+
+    async def turn() -> None:
+        await IcecreamBackend(services, caller, grafana, None, cache).evidence("t1")
+
+    await turn()
+    clock.advance(7 * 86400)  # a week later, the rule not edited
+    await turn()
+    assert preview.call_count == 1
+    mock.get(f"{RULES}/t1").respond(json={**THRESHOLD_RULE, "updated": "2026-02-01T00:00:00Z"})
+    await turn()
+    await turn()
     assert preview.call_count == 2
-    assert rule.called
 
 
 @pytest.mark.parametrize(
