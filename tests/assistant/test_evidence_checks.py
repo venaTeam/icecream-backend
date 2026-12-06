@@ -93,6 +93,7 @@ def test_query_template_accepted_and_resolved() -> None:
         "present_on": 2,
         "series_count": 2,
         "values": ["hfa", "tlv"],
+        "distinct": 2,
         "match": {"layer": "exact", "word": "dc"},
     }
 
@@ -123,6 +124,27 @@ def test_template_says_which_v1_label_it_replaces() -> None:
         )
         label, value = v1["site"]
         assert resolved is not None and resolved["replaces"] == {"label": label, "value": value}
+
+
+def test_a_template_never_replaces_itself() -> None:
+    # A V1 label that already holds the template: nothing was replaced.
+    ev = make_evidence(v1={"site": ("site", "{{ $labels.site }}")}, series=[{"site": "kafka-eu"}])
+    resolved, reason = check(
+        "site", "{{ $labels.site }}", {"source": "query", "label": "site"}, turn(ev)
+    )
+    assert reason is None and resolved is not None and "replaces" not in resolved
+
+
+def test_a_template_over_many_values_says_how_many_there_are() -> None:
+    series = [{"site": f"kafka-{i}"} for i in range(7)]
+    resolved, _ = check(
+        "site",
+        "{{ $labels.site }}",
+        {"source": "query", "label": "site"},
+        turn(make_evidence(series=series)),
+    )
+    assert resolved is not None
+    assert len(resolved["values"]) == 5 and resolved["distinct"] == 7  # "+2 more" on the card
 
 
 def test_template_has_no_replaces_without_a_v1_label() -> None:

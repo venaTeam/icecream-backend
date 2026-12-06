@@ -25,7 +25,7 @@ from icecream.actions.write import CHANGED
 from icecream.assistant.agent import TurnTimeoutError, run_turn
 from icecream.assistant.backend import BACKTEST_TIMEOUT_S, IcecreamBackend
 from icecream.assistant.config import AssistantSettings
-from icecream.assistant.evidence.cache import EvidenceCache
+from icecream.assistant.evidence.cache import PreviewCache
 from icecream.assistant.grafana import AssistantGrafana
 from icecream.assistant.llm import ChatModel, ModelError, build_client
 from icecream.assistant.prompt import OpenItem, build_system_prompt
@@ -165,7 +165,7 @@ async def chat(
             settings = runtime.settings
             toolbox = Toolbox(
                 IcecreamBackend(
-                    services, caller, runtime.grafana, runtime.query_access, runtime.evidence_cache
+                    services, caller, runtime.grafana, runtime.query_access, runtime.previews
                 ),
                 schema,
                 team=body.context.team if body.context else None,
@@ -464,7 +464,7 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
         grafana,
         usage,
         query_access=ViewCache(services.clock),
-        evidence_cache=EvidenceCache(),
+        previews=PreviewCache(),
     )
     # Through Icecream's own log (a stdlib INFO line is dropped). The model's name only: never
     # LLM_BASE_URL (it may hold credentials) or the key.

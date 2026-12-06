@@ -18,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from icecream import progress
 from icecream.actions.reads import get_standard, live_copy
 from icecream.assistant.dryrun import compare, incidents
-from icecream.assistant.evidence.cache import EvidenceCache
+from icecream.assistant.evidence.cache import PreviewCache
 from icecream.assistant.evidence.collect import rule_evidence
 from icecream.assistant.evidence.extract import Evidence
 from icecream.assistant.grafana import AssistantGrafana, BacktestDisabledError
@@ -146,7 +146,7 @@ class IcecreamBackend:
         caller: Caller,
         grafana: AssistantGrafana,
         query_access: ViewCache | None = None,
-        evidence_cache: EvidenceCache | None = None,
+        previews: PreviewCache | None = None,
     ) -> None:
         self._services = services
         self._caller = caller
@@ -154,8 +154,8 @@ class IcecreamBackend:
         self._access = FolderAccess(services.admin, caller, services.view_cache)
         # Per (login, data source): whether the caller may query it. The app's, or this turn's.
         self._query_access = query_access or ViewCache(services.clock)
-        # The evidence of rules already read, by rule version, across turns (None: never kept).
-        self._evidence_cache = evidence_cache
+        # The previews of rules already run, by rule version, across turns (None: never kept).
+        self._previews = previews
         # The open team's rules in folders the caller may View, read once per turn.
         self._viewable: list[LiveRule] | None = None
         # The rules read in this turn, by UID: the View check still runs on every use.
@@ -445,19 +445,15 @@ class IcecreamBackend:
 
     async def evidence(self, rule_url: str) -> Evidence:
         """The rule's own evidence for its V2 values (spec Addendum 6). Grafana evaluates the
-        query once per rule version: later answers reuse it, after the same View and query checks."""
+        query once per rule version: later answers reuse its result, after the same View and
+        query checks. The rest of the evidence is read afresh."""
         rule = await self._rule(rule_url)
         may_query = await self._may_query(rule)
-        uid, updated = str(rule.get("uid") or ""), rule.get("updated")
-        cache = self._evidence_cache if may_query else None  # never a preview the caller can't run
-        if cache and (kept := cache.get(uid, updated)) is not None:
-            return kept
         try:
             schema = await get_standard(self._services)
-            found = await rule_evidence(self._grafana, rule, schema=schema, may_query=may_query)
-            if cache:
-                cache.put(uid, updated, found)
-            return found
+            return await rule_evidence(
+                self._grafana, rule, schema=schema, may_query=may_query, previews=self._previews
+            )
         except Exception as exc:
             raise _tool_error(exc) from exc
 

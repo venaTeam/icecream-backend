@@ -498,9 +498,9 @@ def test_a_rule_is_evaluated_once_across_gathers_and_turns(
         "context": MIGRATE["context"],
     }
     assert logged_in.post("/api/assistant/chat", json=follow_up).json()["reply"]
-    # The person's View check runs again (kept 30 s); the rule is read for its `updated`, which
-    # finds the evidence kept: no group read and no preview.
-    assert grafana_calls(mock, start) == {RULE_READ: 1}
+    # The person's View check runs again (kept 30 s). The rule is read for its `updated`, which
+    # finds the preview kept: no `/api/v1/eval`. The group is read afresh, for its siblings.
+    assert grafana_calls(mock, start) == {RULE_READ: 1, GROUP_READ: 1}
 
 
 def test_an_edited_rule_is_evaluated_once_more(
@@ -589,6 +589,7 @@ def test_a_template_card_says_which_v1_label_it_replaces(
         "present_on": 2,
         "series_count": 2,
         "values": ["broker", "worker"],
+        "distinct": 2,
         "match": {"layer": "exact", "word": "component"},
         "replaces": {"label": "component", "value": "db"},
     }
