@@ -20,7 +20,7 @@ def make_evidence(
     texts: dict[str, str] | None = None,
 ) -> Evidence:
     query = (
-        series_evidence(eval_result(condition="C", series=series, other=other), "C", set())
+        series_evidence(eval_result(condition="C", series=series, other=other), "C")
         if series is not None
         else None
     )
@@ -98,13 +98,16 @@ def test_query_template_accepted_and_resolved() -> None:
 
 
 def test_template_accepted_when_the_v1_rule_has_its_own_label() -> None:
-    # The template goes ahead of a V1 label's fixed value (Yarin 2026-12-06); nothing refuses it.
-    # (A V1 label with the series label's own key hides it from the evidence: extract._stats.)
-    ev = make_evidence(v1={"site": ("dc", "tlv")}, series=[{"site": "tlv"}, {"site": "hfa"}])
+    # The template goes ahead of a V1 label's fixed value, the same key included (Yarin
+    # 2026-12-06): the series keep their own values, so nothing refuses it.
+    ev = make_evidence(
+        v1={"site": ("site", "kafka-eu")}, series=[{"site": "kafka-eu"}, {"site": "kafka-us"}]
+    )
     resolved, reason = check(
         "site", "{{ $labels.site }}", {"source": "query", "label": "site"}, turn(ev)
     )
     assert reason is None and resolved is not None and resolved["source"] == "query"
+    assert resolved["values"] == ["kafka-eu", "kafka-us"]
 
 
 def test_template_needs_the_label_on_every_series() -> None:

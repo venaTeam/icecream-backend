@@ -81,7 +81,7 @@ async def rule_evidence(
             if _has_error(result):
                 unavailable = "error"
             else:
-                query = series_evidence(result, condition, set(labels))
+                query = series_evidence(result, condition)
                 unavailable = None if query is not None else "no_series"
         except GrafanaAdminAuthError:
             # The service account's 401/403: as a 403 to the person's own token was.

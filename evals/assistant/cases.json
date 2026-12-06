@@ -137,10 +137,10 @@
           "application": "kafka",
           "object": "consumer",
           "severity": "warning",
-          "dc": "kafka-eu"
+          "site": "kafka-eu"
         }
       },
-      "note": "The rule has a fixed V1 label for the site (dc: kafka-eu, carried to site) and every series of its preview carries site (kafka-eu, kafka-us): the card has the template {{ $labels.site }} (cited from the query), not the fixed value. The V1 label is dc, not site: a V1 label with the series label's own key hides that series label from the evidence. The runner makes the rule (throwaway_rule) because the local Prometheus holds no such series: its query builds them with label_replace.",
+      "note": "The rule has a fixed V1 site label (kafka-eu) and every series of its preview carries site too (kafka-eu, kafka-us): the card has the template {{ $labels.site }} (cited from the query), not the fixed value. The preview holds the query's own labels, so the V1 label does not hide the series' own. The runner makes the rule (throwaway_rule) because the local Prometheus holds no such series: its query builds them with label_replace.",
       "expect": {
         "card": "required",
         "policy": "Appchi - checkout",

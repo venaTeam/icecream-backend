@@ -168,12 +168,12 @@ def _is_time(value_field: dict[str, Any]) -> bool:
     return str(value_field.get("name", "")).lower() == "time"
 
 
-def _stats(series: list[dict[str, str]], skip: set[str]) -> dict[str, LabelStats]:
+def _stats(series: list[dict[str, str]]) -> dict[str, LabelStats]:
     counts: dict[str, Counter[str]] = {}
     present: Counter[str] = Counter()
     for labels in series:
         for key, value in labels.items():
-            if key == "__name__" or key in skip:
+            if key == "__name__":
                 continue
             present[key] += 1
             counts.setdefault(key, Counter())[value] += 1
@@ -190,11 +190,12 @@ def _stats(series: list[dict[str, str]], skip: set[str]) -> dict[str, LabelStats
     }
 
 
-def series_evidence(
-    result: dict[str, Any], condition: str, rule_label_keys: set[str]
-) -> QueryEvidence | None:
+def series_evidence(result: dict[str, Any], condition: str) -> QueryEvidence | None:
     """Labels on the condition step's series (what each alert carries), and the labels seen
-    only on the other queries' series. None when the preview returned no frames at all."""
+    only on the other queries' series. None when the preview returned no frames at all.
+
+    The labels are the query's own, even when the rule has a label of the same key: the preview
+    is asked for the queries and the condition only, so the rule's labels are never in it."""
     results = result.get("results") if isinstance(result, dict) else None
     if not isinstance(results, dict) or not any(
         isinstance(r, dict) and r.get("frames") for r in results.values()
@@ -207,8 +208,8 @@ def series_evidence(
         if ref != condition and isinstance(r, dict)
         for labels in _series(r.get("frames"))
     ]
-    labels = _stats(on_condition, rule_label_keys)
-    other_stats = _stats(others, rule_label_keys)
+    labels = _stats(on_condition)
+    other_stats = _stats(others)
     return QueryEvidence(
         series_count=len(on_condition),
         labels=labels,

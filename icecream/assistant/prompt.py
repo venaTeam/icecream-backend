@@ -50,7 +50,8 @@ How to work:
      template {{ $labels.<label> }} (query), when the label's name fits the field and the field
      has no allowed values (never severity or environment): one rule often covers several
      sites, and the template keeps each alert's own value. It goes ahead of a V1 label's fixed
-     value (the two are not a disagreement to ask about); next the V1 rule's own label
+     value, even one with the series label's own key (the two are not a disagreement to ask
+     about; say in one line which fixed value it replaces); next the V1 rule's own label
      (v1_label); a value quoted from the title or annotations (message); the user's own words
      (user); and only then list_known_values. Cite the source in each item's evidence and
      tell the user where each value came from. A value the user states wins over the rule's

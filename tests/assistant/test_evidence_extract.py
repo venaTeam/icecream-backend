@@ -38,7 +38,6 @@ def test_condition_series_labels_counted() -> None:
     q = series_evidence(
         eval_result(condition="C", series=[{"dc": "tlv", "host": "a"}, {"dc": "hfa", "host": "b"}]),
         "C",
-        set(),
     )
     assert q is not None
     assert q.series_count == 2
@@ -49,32 +48,35 @@ def test_values_most_common_first() -> None:
     q = series_evidence(
         eval_result(condition="C", series=[{"dc": "tlv"}, {"dc": "hfa"}, {"dc": "tlv"}]),
         "C",
-        set(),
     )
     assert q is not None and q.labels["dc"].values == ["tlv", "hfa"]
 
 
-def test_name_and_rule_label_keys_dropped() -> None:
+def test_name_dropped() -> None:
     q = series_evidence(
-        eval_result(condition="C", series=[{"__name__": "up", "team": "x", "dc": "tlv"}]),
-        "C",
-        {"team"},
+        eval_result(condition="C", series=[{"__name__": "up", "team": "x", "dc": "tlv"}]), "C"
     )
-    assert q is not None and set(q.labels) == {"dc"}
+    assert q is not None and set(q.labels) == {"team", "dc"}
+
+
+def test_a_series_label_is_kept_whatever_the_rule_labels_hold() -> None:
+    # The rule's own `site: kafka-eu` is not in the preview, so the series keep their own values.
+    q = series_evidence(
+        eval_result(condition="C", series=[{"site": "kafka-eu"}, {"site": "kafka-us"}]), "C"
+    )
+    assert q is not None and q.labels["site"] == LabelStats(
+        present_on=2, values=["kafka-eu", "kafka-us"]
+    )
 
 
 def test_label_missing_on_some_series() -> None:
-    q = series_evidence(
-        eval_result(condition="C", series=[{"dc": "tlv"}, {"host": "b"}]), "C", set()
-    )
+    q = series_evidence(eval_result(condition="C", series=[{"dc": "tlv"}, {"host": "b"}]), "C")
     assert q is not None
     assert q.series_count == 2 and q.labels["dc"].present_on == 1
 
 
 def test_other_refid_labels_are_query_only() -> None:
-    q = series_evidence(
-        eval_result(condition="C", series=[{}], other={"A": [{"dc": "tlv"}]}), "C", set()
-    )
+    q = series_evidence(eval_result(condition="C", series=[{}], other={"A": [{"dc": "tlv"}]}), "C")
     assert q is not None
     assert "dc" not in q.labels and q.query_only["dc"].values == ["tlv"]
 
@@ -83,7 +85,6 @@ def test_classic_condition_gives_no_template() -> None:
     q = series_evidence(
         eval_result(condition="C", series=[None], other={"A": [{"dc": "tlv"}, {"dc": "tlv"}]}),
         "C",
-        set(),
     )
     assert q is not None
     assert q.labels == {}
@@ -91,16 +92,16 @@ def test_classic_condition_gives_no_template() -> None:
 
 
 def test_no_frames_is_none() -> None:
-    assert series_evidence({"results": {}}, "C", set()) is None
-    assert series_evidence({"results": {"C": {"frames": []}}}, "C", set()) is None
+    assert series_evidence({"results": {}}, "C") is None
+    assert series_evidence({"results": {"C": {"frames": []}}}, "C") is None
 
 
 def test_values_capped_at_20_and_keys_at_50() -> None:
     many_values = [{"dc": f"d{i:02}"} for i in range(30)]
-    q = series_evidence(eval_result(condition="C", series=many_values), "C", set())
+    q = series_evidence(eval_result(condition="C", series=many_values), "C")
     assert q is not None and len(q.labels["dc"].values) == 20
     many_keys = [{f"k{i:02}": "v" for i in range(60)}]
-    q = series_evidence(eval_result(condition="C", series=many_keys), "C", set())
+    q = series_evidence(eval_result(condition="C", series=many_keys), "C")
     assert q is not None and len(q.labels) == 50
 
 
@@ -151,7 +152,7 @@ def test_expression_frames_have_no_time_field() -> None:
             "C": {"frames": [number("C", {"dc": "dc0"}), number("C", {"dc": "dc1"})]},
         }
     }
-    q = series_evidence(result, "C", set())
+    q = series_evidence(result, "C")
     assert q is not None
     assert q.series_count == 2
     assert q.labels["dc"] == LabelStats(present_on=2, values=["dc0", "dc1"])
@@ -182,7 +183,7 @@ def test_evidence_json_leads_with_texts_and_fits_the_budget() -> None:
     many = [{f"k{k:02}": f"value-{s}-{k}-" + "x" * 30 for k in range(40)} for s in range(40)]
     for s in many:
         s["dc"] = "tlv"
-    q = series_evidence(eval_result(condition="C", series=many), "C", set())
+    q = series_evidence(eval_result(condition="C", series=many), "C")
     texts = {"title": "[TLV] checkout down"}
     ev = Evidence(
         rule_uid="r1",
@@ -270,7 +271,7 @@ def test_impact_line_found() -> None:
 
 def test_distinct_count() -> None:
     many = [{"dc": f"d{i:02}"} for i in range(30)]
-    q = series_evidence(eval_result(condition="C", series=many), "C", set())
+    q = series_evidence(eval_result(condition="C", series=many), "C")
     assert q is not None and q.labels["dc"].distinct == 30 and len(q.labels["dc"].values) == 20
 
 
