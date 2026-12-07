@@ -48,6 +48,8 @@ type Todo = Literal[
 ]
 # The week's review phase (admin's `phase_derived`).
 type Phase = Literal["no_data", "phase_0", "phase_1", "phase_2", "done"]
+# A team's level: LVL2 teams serve LVL3 teams. A team with no level takes part in neither.
+type Level = Literal["L2", "L3"]
 
 
 class ErrorBody(BaseModel):
@@ -90,9 +92,28 @@ class FolderRef(BaseModel):
     url: str
 
 
+class TeamLink(BaseModel):
+    """The other end of a link: for an LVL3 team its LVL2 team, for an LVL2 team its LVL3 team."""
+
+    team_id: str
+    name: str
+    level: Level = Field(description="The level of the linked team.")
+    applications: list[str] = Field(
+        description="What the LVL2 team serves of the LVL3 team, as typed; none means every "
+        "application."
+    )
+
+
+class TeamLinkIn(BaseModel):
+    team_id: str
+    applications: list[str] = []
+
+
 class TeamSummary(BaseModel):
     team_id: str
     name: str
+    level: Level | None
+    links: list[TeamLink]
 
 
 class Team(BaseModel):
@@ -102,6 +123,10 @@ class Team(BaseModel):
     v2_operators: list[str]
     folders: list[FolderRef]
     version: int
+    level: Level | None
+    links: list[TeamLink] = Field(
+        description="An LVL3 team's LVL2 teams, or an LVL2 team's LVL3 teams (read-only)."
+    )
 
 
 class TeamIn(BaseModel):
@@ -110,6 +135,16 @@ class TeamIn(BaseModel):
     v2_operators: list[str]
     folders: list[str] = Field(description="Folder URLs.")
     version: int | None = None
+    level: Level | None = Field(
+        default=None,
+        description="Admins only. Leave the key out to keep the stored level; null clears it, "
+        "and with it the team's links.",
+    )
+    links: list[TeamLinkIn] | None = Field(
+        default=None,
+        description="Admins only, on an LVL3 team: its LVL2 teams. Null (or no key) keeps the "
+        "stored links.",
+    )
 
 
 class Policy(BaseModel):

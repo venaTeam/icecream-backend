@@ -92,6 +92,8 @@ def team(*folders: str) -> TeamRecord:
         v2_operators=[],
         folders=[FolderRef(uid=f, title=f, url=f"{GRAFANA}/dashboards/f/{f}/") for f in folders],
         version=1,
+        level=None,
+        links=[],
         folder_uids=list(folders),
     )
 

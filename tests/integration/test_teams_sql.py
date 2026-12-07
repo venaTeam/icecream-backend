@@ -25,6 +25,7 @@ import icecream.teams
 from icecream.config import Settings
 from icecream.contract.models import TeamIn
 from icecream.errors import ApiError, DatabaseUnavailableError
+from icecream.links import ADMIN_ONLY
 from icecream.main import create_app
 from icecream.sql import open_pool, utc_naive
 from icecream.teams import NAME_TAKEN, NO_FOLDER_ACCESS, VERSION_CHANGED, TeamStore
@@ -56,6 +57,11 @@ def sql_settings(settings: Settings) -> Settings:
 
 def delete_test_rows(pool: WebDatabasePool) -> None:
     with pool.connect() as db, db.transaction():
+        # The applications of a link go with it (ON DELETE CASCADE).
+        db.execute(
+            "DELETE FROM team_links WHERE l3_team_id LIKE :prefix OR l2_team_id LIKE :prefix",
+            {"prefix": f"{ID_PREFIX}%"},
+        )
         for table in (*CHILD_TABLES, "teams"):
             db.execute(
                 f"DELETE FROM {table} WHERE team_id LIKE :prefix", {"prefix": f"{ID_PREFIX}%"}
@@ -384,6 +390,8 @@ def test_change_recorded(store: TeamStore, pool: WebDatabasePool, clock: FakeClo
         "v1_operators": ["kafka-a"],
         "v2_operators": ["Appchi - kafka"],
         "folders": [f"{G}/dashboards/f/a/"],
+        "level": None,
+        "links": [],
     }
     assert (second["changed_by"], second["changed_at"]) == ("bob", utc_naive(NOW + 60))
     assert second["before_"] == first["after"]
@@ -392,6 +400,8 @@ def test_change_recorded(store: TeamStore, pool: WebDatabasePool, clock: FakeClo
         "v1_operators": ["kafka-a", "kafka-b"],
         "v2_operators": [],
         "folders": [f"{G}/dashboards/f/a/", f"{G}/dashboards/f/b/"],
+        "level": None,
+        "links": [],
     }
 
 
@@ -410,6 +420,8 @@ def test_the_first_edit_of_an_imported_team_records_what_it_had(
         "v1_operators": ["imported-v1"],
         "v2_operators": ["Appchi - imported"],
         "folders": [],
+        "level": None,
+        "links": [],
     }
 
 
@@ -635,6 +647,277 @@ def test_concurrent_saves_of_one_version_one_wins(pool: WebDatabasePool, clock: 
     assert count(pool, "team_operators") == 1
 
 
+# Level and links (the LVL2 / LVL3 design).
+
+OPS, DOPS, STRM = "Icecream IT Ops", "Icecream IT Dops", "Icecream IT Streaming"
+
+
+def link(record: Any, *applications: str) -> dict[str, Any]:
+    return {"team_id": record.team_id, "applications": list(applications)}
+
+
+def l2_team(store: TeamStore, name: str = OPS) -> Any:
+    return store.create(team(name, level="L2"), "admin")
+
+
+def l3_team(store: TeamStore, *links: dict[str, Any], name: str = STRM) -> Any:
+    return store.create(team(name, level="L3", links=list(links)), "admin")
+
+
+def shape(links: list[Any]) -> list[tuple[str, str, str, list[str]]]:
+    return [(item.team_id, item.name, item.level, item.applications) for item in links]
+
+
+def test_a_team_has_no_level_and_no_links_until_set(store: TeamStore) -> None:
+    created = store.create(team(), "alice")
+
+    assert (created.level, created.links) == (None, [])
+    (summary,) = [s for s in store.list() if s.team_id == created.team_id]
+    assert (summary.level, summary.links) == (None, [])
+
+
+def test_links_are_read_from_both_ends(store: TeamStore) -> None:
+    ops, dops = l2_team(store), l2_team(store, DOPS)
+
+    strm = l3_team(store, link(ops, "Kafka", " S3 "), link(dops, "Flink"))
+
+    assert strm.level == "L3"
+    # By name, ignoring case; applications trimmed, in the order typed.
+    assert shape(strm.links) == [
+        (dops.team_id, DOPS, "L2", ["Flink"]),
+        (ops.team_id, OPS, "L2", ["Kafka", "S3"]),
+    ]
+    assert store.get(strm.team_id) == strm
+    assert shape(store.get(ops.team_id).links) == [(strm.team_id, STRM, "L3", ["Kafka", "S3"])]  # type: ignore[union-attr]
+    assert store.get(ops.team_id).level == "L2"  # type: ignore[union-attr]
+    by_id = {s.team_id: s for s in store.list()}
+    assert by_id[strm.team_id].level == "L3"
+    assert shape(by_id[strm.team_id].links) == shape(strm.links)
+    assert shape(by_id[dops.team_id].links) == [(strm.team_id, STRM, "L3", ["Flink"])]
+
+
+def test_the_linked_teams_with_their_applications(store: TeamStore) -> None:
+    ops, dops = l2_team(store), l2_team(store, DOPS)
+    strm = l3_team(store, link(ops, "Kafka"), link(dops, "Flink", "S3"))
+
+    served_by = store.linked_l2(strm.team_id)
+    serves = store.linked_l3(ops.team_id)
+
+    assert [(x.team.team_id, x.applications) for x in served_by] == [
+        (dops.team_id, ("Flink", "S3")),
+        (ops.team_id, ("Kafka",)),
+    ]
+    assert [(x.team.team_id, x.applications) for x in serves] == [(strm.team_id, ("Kafka",))]
+    # Each side asks only for its own kind; an unlinked or unknown team has none.
+    assert store.linked_l3(strm.team_id) == store.linked_l2(ops.team_id) == []
+    assert store.linked_l2(f"{ID_PREFIX}nobody") == []
+
+
+def test_a_link_with_no_applications_serves_every_application(store: TeamStore) -> None:
+    ops = l2_team(store)
+
+    strm = l3_team(store, link(ops))
+
+    assert shape(strm.links) == [(ops.team_id, OPS, "L2", [])]
+    assert store.linked_l2(strm.team_id)[0].applications == ()
+
+
+def test_update_without_level_or_links_keeps_them(store: TeamStore) -> None:  # Review focus 1
+    ops = l2_team(store)
+    strm = l3_team(store, link(ops, "kafka"))
+
+    kept = store.update(strm.team_id, team(STRM, v1_operators=["x"], version=1), "alice")
+    again = store.update(strm.team_id, team(STRM, level="L3", version=2), "alice")
+
+    assert (kept.level, [item.team_id for item in kept.links]) == ("L3", [ops.team_id])
+    assert again.links == kept.links
+    assert store.get(ops.team_id).links[0].applications == ["kafka"]  # type: ignore[union-attr]
+
+
+def test_update_replaces_the_links(store: TeamStore, pool: WebDatabasePool) -> None:
+    ops, dops = l2_team(store), l2_team(store, DOPS)
+    strm = l3_team(store, link(ops, "Kafka", "Flink"))
+
+    updated = store.update(
+        strm.team_id, team(STRM, level="L3", links=[link(dops, " S3 ", "Kafka")], version=1), "bob"
+    )
+
+    assert shape(updated.links) == [(dops.team_id, DOPS, "L2", ["S3", "Kafka"])]
+    assert store.get(ops.team_id).links == []  # type: ignore[union-attr]
+    stored = rows(
+        pool,
+        "SELECT l2_team_id, position, application, name_key FROM team_link_applications "
+        "WHERE l3_team_id = :t ORDER BY position",
+        t=strm.team_id,
+    )
+    assert [(r["l2_team_id"], r["position"], r["application"], r["name_key"]) for r in stored] == [
+        (dops.team_id, 0, "S3", "s3"),
+        (dops.team_id, 1, "Kafka", "kafka"),
+    ]
+
+
+def test_an_empty_list_removes_every_link(store: TeamStore) -> None:
+    ops = l2_team(store)
+    strm = l3_team(store, link(ops, "kafka"))
+
+    updated = store.update(strm.team_id, team(STRM, links=[], version=1), "bob")
+
+    assert (updated.level, updated.links) == ("L3", [])
+    assert store.get(ops.team_id).links == []  # type: ignore[union-attr]
+
+
+def test_leaving_l2_removes_the_links_to_it(store: TeamStore, pool: WebDatabasePool) -> None:
+    ops, dops = l2_team(store), l2_team(store, DOPS)
+    strm = l3_team(store, link(ops, "kafka"), link(dops, "flink"))
+
+    left = store.update(ops.team_id, team(OPS, level=None, version=1), "admin")
+
+    assert (left.level, left.links) == (None, [])
+    assert shape(store.get(strm.team_id).links) == [(dops.team_id, DOPS, "L2", ["flink"])]  # type: ignore[union-attr]
+    # The application rows went with the link: the name is free for another team of this LVL3.
+    moved = store.update(
+        strm.team_id, team(STRM, links=[link(dops, "flink", "kafka")], version=1), "admin"
+    )
+    assert moved.links[0].applications == ["flink", "kafka"]
+
+
+def test_becoming_l3_from_l2_removes_the_links_to_it(store: TeamStore) -> None:
+    ops = l2_team(store)
+    strm = l3_team(store, link(ops, "kafka"))
+
+    store.update(ops.team_id, team(OPS, level="L3", version=1), "admin")
+
+    assert store.get(strm.team_id).links == []  # type: ignore[union-attr]
+    assert store.get(ops.team_id).links == []  # type: ignore[union-attr]
+
+
+def test_leaving_l3_removes_its_links(store: TeamStore) -> None:
+    ops = l2_team(store)
+    strm = l3_team(store, link(ops, "kafka"))
+
+    left = store.update(strm.team_id, team(STRM, level="L2", version=1), "admin")
+
+    assert (left.level, left.links) == ("L2", [])
+    assert store.get(ops.team_id).links == []  # type: ignore[union-attr]
+
+
+def test_level_null_clears_the_level_and_absent_keeps_it(store: TeamStore) -> None:
+    ops = l2_team(store)
+
+    kept = store.update(ops.team_id, team(OPS, version=1), "a")
+    cleared = store.update(ops.team_id, team(OPS, level=None, version=2), "a")
+
+    assert (kept.level, cleared.level) == ("L2", None)
+
+
+@pytest.mark.parametrize(
+    "bad", ["a team with no level", "an LVL3 team", "itself", "an unknown team"]
+)
+def test_a_link_the_rules_refuse_saves_nothing(
+    store: TeamStore, pool: WebDatabasePool, bad: str
+) -> None:
+    ops = l2_team(store)
+    strm = l3_team(store, link(ops, "kafka"))
+    target = {
+        "a team with no level": store.create(team("Icecream IT Plain"), "a").team_id,
+        "an LVL3 team": l3_team(store, name="Icecream IT Other L3").team_id,
+        "itself": strm.team_id,
+        "an unknown team": f"{ID_PREFIX}nobody",
+    }[bad]
+    recorded = count(pool, "team_changes")
+
+    with pytest.raises(ApiError) as caught:
+        store.update(strm.team_id, team(STRM, links=[{"team_id": target}], version=1), "bob")
+
+    assert (caught.value.status, list(caught.value.fields or {})) == (422, ["links"])
+    assert store.get(strm.team_id) == strm  # the version too
+    assert count(pool, "team_changes") == recorded
+
+
+def test_two_links_need_applications_and_an_application_goes_to_one(store: TeamStore) -> None:
+    ops, dops = l2_team(store), l2_team(store, DOPS)
+    strm = l3_team(store)
+
+    with pytest.raises(ApiError) as bare:
+        store.update(
+            strm.team_id, team(STRM, links=[link(ops), link(dops, "flink")], version=1), "a"
+        )
+    with pytest.raises(ApiError) as twice:
+        store.update(
+            strm.team_id,
+            team(STRM, links=[link(ops, "kafka"), link(dops, "Flink", " KAFKA")], version=1),
+            "a",
+        )
+
+    assert (bare.value.fields or {})["links"].startswith("With more than one LVL2 team")
+    assert (twice.value.fields or {})["links"].startswith("KAFKA is listed for two LVL2 teams")
+    assert store.get(strm.team_id).links == []  # type: ignore[union-attr]
+
+
+def test_links_only_with_an_l3_level(store: TeamStore) -> None:
+    ops = l2_team(store)
+    plain = store.create(team("Icecream IT Plain"), "a")
+
+    with pytest.raises(ApiError) as caught:
+        store.update(plain.team_id, team("Icecream IT Plain", links=[link(ops)], version=1), "a")
+    with pytest.raises(ApiError) as created:
+        store.create(team("Icecream IT Created", links=[link(ops)]), "a")
+
+    assert caught.value.status == created.value.status == 422
+    assert store.get(plain.team_id).links == []  # type: ignore[union-attr]
+
+
+def test_an_application_may_go_to_two_lvl3_teams(store: TeamStore) -> None:
+    ops = l2_team(store)
+
+    one = l3_team(store, link(ops, "kafka"), name="Icecream IT One")
+    two = l3_team(store, link(ops, "kafka"), name="Icecream IT Two")
+
+    assert one.links[0].applications == two.links[0].applications == ["kafka"]
+    assert [x.team.team_id for x in store.linked_l3(ops.team_id)] == [one.team_id, two.team_id]
+
+
+def test_a_new_team_with_a_bad_link_is_not_created(store: TeamStore, pool: WebDatabasePool) -> None:
+    with pytest.raises(ApiError):
+        store.create(team(level="L3", links=[{"team_id": f"{ID_PREFIX}nobody"}]), "a")
+
+    assert (count(pool, "teams"), count(pool, "team_changes")) == (0, 0)
+
+
+def changes_of(pool: WebDatabasePool, team_id: str) -> list[tuple[Any, Any]]:
+    """What `team_changes` kept of a team: (before, after), oldest first."""
+    found = rows(
+        pool,
+        "SELECT [before] AS before_, after FROM team_changes WHERE team_id = :t ORDER BY id",
+        t=team_id,
+    )
+    return [
+        (json.loads(r["before_"]) if r["before_"] else None, json.loads(r["after"])) for r in found
+    ]
+
+
+def test_team_changes_records_level_and_links(store: TeamStore, pool: WebDatabasePool) -> None:
+    ops = l2_team(store)
+    strm = l3_team(store)
+
+    store.update(
+        strm.team_id, team(STRM, level="L3", links=[link(ops, "Kafka", "S3")], version=1), "bob"
+    )
+    store.update(ops.team_id, team(OPS, level=None, version=1), "carol")
+
+    created, edited = changes_of(pool, strm.team_id)
+    assert (created[1]["level"], created[1]["links"]) == ("L3", [])
+    assert edited[0] == created[1]
+    assert edited[1]["links"] == [{"team_id": ops.team_id, "applications": ["Kafka", "S3"]}]
+    assert edited[1] != edited[0]
+    # The L2 team's own change shows what leaving L2 took with it.
+    ops_created, ops_left = changes_of(pool, ops.team_id)
+    assert (ops_created[1]["level"], ops_created[1]["links"]) == ("L2", [])
+    assert ops_left[0]["level"] == "L2"
+    assert [x["team_id"] for x in ops_left[0]["links"]] == [strm.team_id]
+    assert (ops_left[1]["level"], ops_left[1]["links"]) == (None, [])
+
+
 # The routes, on the same database.
 
 
@@ -699,6 +982,8 @@ def test_routes_create_get_update(client: TestClient, pool: WebDatabasePool) -> 
             {"uid": "unlisted", "title": "unlisted", "url": f"{G}/dashboards/f/unlisted/"},
         ],
         "version": 1,
+        "level": None,
+        "links": [],
     }
     assert created.json() == expected
     assert client.get("/api/teams/icecream-it-checkout-platform").json() == expected
@@ -880,3 +1165,169 @@ def test_routes_refuse_a_folder_url_of_another_host(
     assert created.status_code == 422
     assert list(created.json()["fields"]) == ["folders"]
     assert count(pool, "teams") == 0
+
+
+# Level and links over the routes: only an org Admin may change them.
+
+
+@pytest.fixture
+def linked(store: TeamStore) -> tuple[Any, Any]:
+    """An LVL2 team and the LVL3 team it serves for Kafka."""
+    ops = l2_team(store)
+    return ops, l3_team(store, link(ops, "kafka"))
+
+
+def test_a_non_admin_cannot_change_the_level_or_the_links(
+    sign_in: Callable[[str], TestClient], store: TeamStore, linked: tuple[Any, Any]
+) -> None:
+    ops, strm = linked
+    editor = sign_in("Editor")
+    path = f"/api/teams/{strm.team_id}"
+
+    for change in (
+        {"level": "L2"},
+        {"level": None},
+        {"links": []},
+        {"links": [{"team_id": ops.team_id, "applications": ["flink"]}]},
+    ):
+        answer = editor.put(path, json=body(STRM, version=1, **change))
+        assert (answer.status_code, answer.json()) == (
+            403,
+            {"error": "admin_only", "message": ADMIN_ONLY},
+        )
+    assert ADMIN_ONLY == "Only admins can change the level and the LVL2 teams."
+    assert store.get(strm.team_id) == strm  # nothing saved, not even the version
+
+
+def test_a_non_admin_cannot_create_a_team_with_a_level_or_links(
+    sign_in: Callable[[str], TestClient], store: TeamStore, linked: tuple[Any, Any]
+) -> None:
+    ops, _ = linked
+    editor = sign_in("Editor")
+
+    with_level = editor.post("/api/teams", json=body("Icecream IT New", level="L2"))
+    with_links = editor.post(
+        "/api/teams", json=body("Icecream IT New", links=[{"team_id": ops.team_id}])
+    )
+    plain = editor.post("/api/teams", json=body("Icecream IT New", level=None, links=[]))
+
+    assert [r.status_code for r in (with_level, with_links, plain)] == [403, 403, 200]
+    assert with_level.json()["error"] == "admin_only"
+    assert (plain.json()["level"], plain.json()["links"]) == (None, [])
+
+
+def test_a_non_admin_can_still_save_the_other_fields(
+    sign_in: Callable[[str], TestClient], store: TeamStore, linked: tuple[Any, Any]
+) -> None:
+    ops, strm = linked
+    editor = sign_in("Editor")
+    path = f"/api/teams/{strm.team_id}"
+
+    without = editor.put(path, json=body(STRM, v1_operators=["kafka-a"], version=1))
+    sent_back = editor.put(
+        path,
+        json=body(
+            STRM,
+            v1_operators=["kafka-b"],
+            level="L3",
+            links=[{"team_id": ops.team_id, "applications": [" kafka "]}],
+            version=2,
+        ),
+    )
+
+    assert (without.status_code, sent_back.status_code) == (200, 200)
+    saved = store.get(strm.team_id)
+    assert saved is not None
+    assert (saved.version, saved.v1_operators, saved.level) == (3, ["kafka-b"], "L3")
+    assert shape(saved.links) == [(ops.team_id, OPS, "L2", ["kafka"])]
+
+
+def test_a_stale_form_is_told_to_reload_before_anything_about_admins(
+    sign_in: Callable[[str], TestClient], store: TeamStore, linked: tuple[Any, Any]
+) -> None:
+    _, strm = linked
+    editor = sign_in("Editor")
+
+    stale = editor.put(f"/api/teams/{strm.team_id}", json=body(STRM, level="L2", version=7))
+
+    assert (stale.status_code, stale.json()["error"]) == (409, "version_changed")
+
+
+def test_an_admin_changes_the_level_and_the_links(
+    client: TestClient, store: TeamStore, linked: tuple[Any, Any]
+) -> None:
+    ops, strm = linked
+    dops = l2_team(store, DOPS)
+    path = f"/api/teams/{strm.team_id}"
+
+    saved = client.put(
+        path,
+        json=body(
+            STRM,
+            level="L3",
+            links=[
+                {"team_id": ops.team_id, "applications": ["kafka"]},
+                {"team_id": dops.team_id, "applications": ["flink"]},
+            ],
+            version=1,
+        ),
+    )
+
+    assert saved.status_code == 200
+    assert saved.json()["level"] == "L3"
+    assert saved.json()["links"] == [
+        {"team_id": dops.team_id, "name": DOPS, "level": "L2", "applications": ["flink"]},
+        {"team_id": ops.team_id, "name": OPS, "level": "L2", "applications": ["kafka"]},
+    ]
+    assert client.get(path).json() == saved.json()
+    listed = {t["team_id"]: t for t in client.get("/api/teams").json()}
+    assert listed[strm.team_id]["links"] == saved.json()["links"]
+    assert listed[ops.team_id]["level"] == "L2"
+    assert listed[ops.team_id]["links"] == [
+        {"team_id": strm.team_id, "name": STRM, "level": "L3", "applications": ["kafka"]}
+    ]
+
+
+def test_an_admin_creates_a_team_with_a_level_and_links(
+    client: TestClient, store: TeamStore, linked: tuple[Any, Any]
+) -> None:
+    ops, _ = linked
+
+    created = client.post(
+        "/api/teams",
+        json=body("Icecream IT Created", level="L3", links=[{"team_id": ops.team_id}]),
+    )
+
+    assert created.status_code == 200
+    assert created.json()["level"] == "L3"
+    assert [(x["team_id"], x["applications"]) for x in created.json()["links"]] == [
+        (ops.team_id, [])
+    ]
+
+
+def test_the_links_the_rules_refuse_are_a_422_under_links(
+    client: TestClient, store: TeamStore, linked: tuple[Any, Any], pool: WebDatabasePool
+) -> None:
+    ops, strm = linked
+    dops = l2_team(store, DOPS)
+    path = f"/api/teams/{strm.team_id}"
+    recorded = count(pool, "team_changes")
+
+    refused = client.put(
+        path,
+        json=body(
+            STRM,
+            links=[{"team_id": ops.team_id}, {"team_id": dops.team_id, "applications": ["a"]}],
+            version=1,
+        ),
+    )
+    too_long = client.put(
+        path,
+        json=body(STRM, links=[{"team_id": ops.team_id, "applications": ["k" * 201]}], version=1),
+    )
+
+    for answer in (refused, too_long):
+        assert answer.status_code == 422
+        assert list(answer.json()["fields"]) == ["links"]
+    assert store.get(strm.team_id) == strm
+    assert count(pool, "team_changes") == recorded

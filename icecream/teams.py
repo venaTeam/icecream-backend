@@ -5,6 +5,9 @@ and `team_changes`. `panels`, `weekly_enabled` and `v1_rule_effort_days` belong 
 loader and its console: a team is created with the defaults and an edit never touches them (TM-5).
 `panels` is never read here, so whatever text the loader wrote stays as it is.
 
+Migration 028 adds the team's level (`team_level`) and the links between an LVL3 team and the
+LVL2 teams that serve it (`team_links`, `team_link_applications`); `links.py` has their rules.
+
 Every failure of the database is `DatabaseUnavailableError` (503). A refusal is an `ApiError`:
 422 with `fields` (the window's rules), 404, or 409 `name_taken` / `version_changed`.
 """
@@ -15,7 +18,7 @@ import json
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,8 +26,17 @@ from datetime import datetime
 from alerts_bi_shared.db.connection import Database, WebDatabasePool
 from alerts_bi_shared.logging_setup import log
 
-from icecream.contract.models import FolderRef, Team, TeamIn, TeamSummary
-from icecream.errors import ApiError, DatabaseUnavailableError
+from icecream.contract.models import (
+    FolderRef,
+    Level,
+    Team,
+    TeamIn,
+    TeamLink,
+    TeamLinkIn,
+    TeamSummary,
+)
+from icecream.errors import INVALID, ApiError, DatabaseUnavailableError
+from icecream.links import LinkedTeam, clean_links
 from icecream.sql import utc_naive
 from icecream.urls import folder_url, parse_folder_url
 
@@ -39,7 +51,6 @@ OPERATOR_EMPTY = "An operator can't be empty."
 VERSION_REQUIRED = "Send the version you loaded."
 TEAM_NOT_FOUND = "Team not found."
 NO_FOLDER_ACCESS = "You don't have access to that folder in Grafana."
-INVALID = "Some fields are not valid."  # the message of every 422
 
 
 def too_long(limit: int) -> str:
@@ -47,7 +58,7 @@ def too_long(limit: int) -> str:
 
 
 # The column widths of migration 023, in UTF-16 units as SQL Server counts them.
-NAME_MAX, OPERATOR_MAX = 200, 256
+NAME_MAX, OPERATOR_MAX, APPLICATION_MAX = 200, 256, 200
 
 _NOT_ID = re.compile(r"[^a-z0-9]+")
 # The window's own: a collation that ignores case, whatever the database default is.
@@ -71,6 +82,8 @@ class TeamRecord(Team):
                 for f in self.folders
             ],
             version=self.version,
+            level=self.level,
+            links=self.links,
         )
 
 
@@ -91,11 +104,6 @@ class CleanTeam:
     def key(self) -> str:
         """What two names are compared by (TM-3)."""
         return self.name.lower()
-
-    def snapshot(self) -> str:
-        return _snapshot(
-            self.name, self.v1_operators, self.v2_operators, [url for _, url in self.folders]
-        )
 
 
 def _units(text: str) -> int:
@@ -132,6 +140,15 @@ def validate_team(body: TeamIn, grafana_url: str, *, saving: bool = False) -> Cl
         elif any(_units(operator) > OPERATOR_MAX for operator in operators):
             fields[field] = too_long(OPERATOR_MAX)
 
+    # The name of an application and its key (trimmed, lower-cased) are columns of that width.
+    for link in body.links or []:
+        for application in (a.strip() for a in link.applications):
+            if (
+                _units(application) > APPLICATION_MAX
+                or _units(application.lower()) > APPLICATION_MAX
+            ):
+                fields["links"] = too_long(APPLICATION_MAX)
+
     if saving and body.version is None:
         fields["version"] = VERSION_REQUIRED
     if fields:
@@ -151,19 +168,62 @@ def new_team_id(name: str, taken: Collection[str]) -> str:
     return team_id
 
 
-def _snapshot(name: str, v1: list[str], v2: list[str], urls: list[str]) -> str:
-    """What `team_changes` keeps of a team: what the window edits."""
+def _snapshot(team: Team) -> str:
+    """What `team_changes` keeps of a team: what the window edits, its level and its links."""
     return json.dumps(
-        {"name": name, "v1_operators": v1, "v2_operators": v2, "folders": urls},
+        {
+            "name": team.name,
+            "v1_operators": team.v1_operators,
+            "v2_operators": team.v2_operators,
+            "folders": [folder.url for folder in team.folders],
+            "level": team.level,
+            "links": [
+                {"team_id": link.team_id, "applications": link.applications} for link in team.links
+            ],
+        },
         separators=(",", ":"),
         ensure_ascii=False,
     )
 
 
+def _links(db: Database, only: str | None = None) -> dict[str, list[TeamLink]]:
+    """The links of every team, or of `only`, by team id: an LVL3 team's LVL2 teams, an LVL2
+    team's LVL3 teams, each by name ignoring case. Two queries, however many links there are."""
+    where = "WHERE l3_team_id = :id OR l2_team_id = :id" if only else ""
+    params = {"id": only} if only else None
+    pairs = db.query(
+        f"""SELECT l3_team_id, l2_team_id, a.display_name AS l3_name, b.display_name AS l2_name
+            FROM team_links
+            JOIN teams a ON a.team_id = l3_team_id
+            JOIN teams b ON b.team_id = l2_team_id {where}""",
+        params,
+    )
+    served: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
+    for row in db.query(
+        f"SELECT l3_team_id, l2_team_id, application FROM team_link_applications {where} "
+        "ORDER BY position",
+        params,
+    ):
+        served[row["l3_team_id"], row["l2_team_id"]].append(row["application"])
+    by_team: defaultdict[str, list[TeamLink]] = defaultdict(list)
+    for pair in pairs:
+        l3, l2 = pair["l3_team_id"], pair["l2_team_id"]
+        applications = served[l3, l2]
+        by_team[l3].append(
+            TeamLink(team_id=l2, name=pair["l2_name"], level="L2", applications=applications)
+        )
+        by_team[l2].append(
+            TeamLink(team_id=l3, name=pair["l3_name"], level="L3", applications=applications)
+        )
+    for links in by_team.values():
+        links.sort(key=lambda link: (link.name.casefold(), link.team_id))
+    return by_team
+
+
 def _read(db: Database, team_id: str, grafana_url: str, *, lock: bool = False) -> TeamRecord | None:
     row = db.query_one(
-        f"SELECT display_name, version FROM teams {'WITH (UPDLOCK) ' if lock else ''}"
-        "WHERE team_id = :id",
+        f"SELECT display_name, version, team_level FROM teams "
+        f"{'WITH (UPDLOCK) ' if lock else ''}WHERE team_id = :id",
         {"id": team_id},
     )
     if row is None:
@@ -192,6 +252,8 @@ def _read(db: Database, team_id: str, grafana_url: str, *, lock: bool = False) -
             for f in folders
         ],
         version=row["version"],
+        level=row["team_level"],
+        links=_links(db, team_id).get(team_id, []),
         folder_uids=[f["folder_uid"] for f in folders],
     )
 
@@ -232,6 +294,57 @@ def _write_children(db: Database, team_id: str, team: CleanTeam) -> None:
         [
             {"team_id": team_id, "position": position, "folder_uid": uid, "url": url}
             for position, (uid, url) in enumerate(team.folders)
+        ],
+    )
+
+
+def _levels(db: Database, links: Sequence[TeamLinkIn]) -> dict[str, Level | None]:
+    """The level of each team the links name, held to the end of the transaction: none of them
+    stops being L2 before the links are written."""
+    binds = {f"t{n}": link.team_id for n, link in enumerate(links)}
+    if not binds:
+        return {}
+    rows = db.query(
+        "SELECT team_id, team_level FROM teams WITH (HOLDLOCK) "
+        f"WHERE team_id IN ({', '.join(f':{name}' for name in binds)})",
+        binds,
+    )
+    return {row["team_id"]: row["team_level"] for row in rows}
+
+
+def _set_links(
+    db: Database,
+    team_id: str,
+    was: Level | None,
+    level: Level | None,
+    links: Sequence[TeamLinkIn] | None,
+) -> None:
+    """The team's links after a save: `links` (None keeps them) replace the team's own as an LVL3
+    team, and a team that stops being L3 or L2 loses the links of that kind. `was` is its level
+    before, `level` the one just written. Nothing is written when `links` are refused."""
+    wanted = [] if links is None else clean_links(level, links, _levels(db, links), team_id)
+    # The applications of a deleted link go with it (ON DELETE CASCADE).
+    if links is not None or (was == "L3" and level != "L3"):
+        db.execute("DELETE FROM team_links WHERE l3_team_id = :id", {"id": team_id})
+    if was == "L2" and level != "L2":
+        db.execute("DELETE FROM team_links WHERE l2_team_id = :id", {"id": team_id})
+    db.execute_many(
+        "INSERT INTO team_links (l3_team_id, l2_team_id) VALUES (:l3, :l2)",
+        [{"l3": team_id, "l2": link.team_id} for link in wanted],
+    )
+    db.execute_many(
+        "INSERT INTO team_link_applications (l3_team_id, l2_team_id, position, application, "
+        "name_key) VALUES (:l3, :l2, :position, :application, :key)",
+        [
+            {
+                "l3": team_id,
+                "l2": link.team_id,
+                "position": position,
+                "application": name,
+                "key": name.lower(),
+            }
+            for link in wanted
+            for position, name in enumerate(link.applications)
         ],
     )
 
@@ -286,19 +399,22 @@ class TeamStore:
             db.execute(
                 """INSERT INTO teams (team_id, display_name, name_key, weekly_enabled,
                                       v1_rule_effort_days, panels, version, created_at,
-                                      updated_at, updated_by)
-                   VALUES (:team_id, :name, :key, 1, NULL, N'[]', 1, :now, :now, :actor)""",
+                                      updated_at, updated_by, team_level)
+                   VALUES (:team_id, :name, :key, 1, NULL, N'[]', 1, :now, :now, :actor, :level)""",
                 {
                     "team_id": team_id,
                     "name": team.name,
                     "key": team.key,
                     "now": now,
                     "actor": actor,
+                    "level": body.level,
                 },
             )
             _write_children(db, team_id, team)
-            _record_change(db, team_id, actor, now, None, team.snapshot())
-            return _written(_read(db, team_id, self._grafana_url))
+            _set_links(db, team_id, None, body.level, body.links)
+            record = _written(_read(db, team_id, self._grafana_url))
+            _record_change(db, team_id, actor, now, None, _snapshot(record))
+            return record
 
     def update(self, team_id: str, body: TeamIn, actor: str) -> TeamRecord:
         team = validate_team(body, self._grafana_url, saving=True)
@@ -311,9 +427,11 @@ class TeamStore:
             if before.version != body.version:
                 raise ApiError(409, "version_changed", VERSION_CHANGED)
             _refuse_taken_name(db, team, team_id)
+            # A key left out keeps what is stored; `level: null` clears it.
+            level = body.level if "level" in body.model_fields_set else before.level
             moved = db.query(
                 """UPDATE teams SET display_name = :name, name_key = :key, version = version + 1,
-                                    updated_at = :now, updated_by = :actor
+                                    updated_at = :now, updated_by = :actor, team_level = :level
                    OUTPUT inserted.version
                    WHERE team_id = :team_id AND version = :version""",
                 {
@@ -322,6 +440,7 @@ class TeamStore:
                     "key": team.key,
                     "now": now,
                     "actor": actor,
+                    "level": level,
                     "version": body.version,
                 },
             )
@@ -330,14 +449,28 @@ class TeamStore:
             db.execute("DELETE FROM team_operators WHERE team_id = :id", {"id": team_id})
             db.execute("DELETE FROM team_folders WHERE team_id = :id", {"id": team_id})
             _write_children(db, team_id, team)
-            was = _snapshot(
-                before.name,
-                before.v1_operators,
-                before.v2_operators,
-                [folder.url for folder in before.folders],
-            )
-            _record_change(db, team_id, actor, now, was, team.snapshot())
-            return _written(_read(db, team_id, self._grafana_url))
+            _set_links(db, team_id, before.level, level, body.links)
+            record = _written(_read(db, team_id, self._grafana_url))
+            _record_change(db, team_id, actor, now, _snapshot(before), _snapshot(record))
+            return record
+
+    def _linked(self, team_id: str, level: Level) -> list[LinkedTeam]:
+        with self._db() as db:
+            team = _read(db, team_id, self._grafana_url)
+            linked = [
+                (link, _read(db, link.team_id, self._grafana_url))
+                for link in (team.links if team else [])
+                if link.level == level
+            ]
+        return [LinkedTeam(other, tuple(link.applications)) for link, other in linked if other]
+
+    def linked_l2(self, team_id: str) -> list[LinkedTeam]:
+        """The LVL2 teams that serve an LVL3 team, by name, with their applications."""
+        return self._linked(team_id, "L2")
+
+    def linked_l3(self, team_id: str) -> list[LinkedTeam]:
+        """The LVL3 teams an LVL2 team serves, by name, with their applications."""
+        return self._linked(team_id, "L3")
 
     def v2_users(self) -> dict[str, list[str]]:
         """Each policy a team uses as a v2 operator, with the teams' names in order."""
@@ -360,7 +493,16 @@ class TeamStore:
         """Every team by name, ignoring case (TM-1)."""
         with self._db() as db:
             rows = db.query(
-                f"SELECT team_id, display_name FROM teams "
+                f"SELECT team_id, display_name, team_level FROM teams "
                 f"ORDER BY display_name {_ALPHABETICAL}, team_id"
             )
-        return [TeamSummary(team_id=row["team_id"], name=row["display_name"]) for row in rows]
+            links = _links(db)
+        return [
+            TeamSummary(
+                team_id=row["team_id"],
+                name=row["display_name"],
+                level=row["team_level"],
+                links=links.get(row["team_id"], []),
+            )
+            for row in rows
+        ]

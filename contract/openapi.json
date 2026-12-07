@@ -436,7 +436,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "`admin_only`: the body changes the level or the LVL2 teams and the caller is not an org Admin (a key left out, or the stored value sent back, changes nothing).",
             "content": {
               "application/json": {
                 "schema": {
@@ -622,14 +622,14 @@
             "description": "Unauthorized"
           },
           "403": {
+            "description": "`admin_only`: the body changes the level or the LVL2 teams and the caller is not an org Admin (a key left out, or the stored value sent back, changes nothing).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 }
               }
-            },
-            "description": "Forbidden"
+            }
           },
           "404": {
             "content": {
@@ -3660,6 +3660,13 @@
         ],
         "title": "LaneColumn"
       },
+      "Level": {
+        "type": "string",
+        "enum": [
+          "L2",
+          "L3"
+        ]
+      },
       "LoginIn": {
         "properties": {
           "username": {
@@ -4969,6 +4976,24 @@
           "version": {
             "type": "integer",
             "title": "Version"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Level"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/TeamLink"
+            },
+            "type": "array",
+            "title": "Links",
+            "description": "An LVL3 team's LVL2 teams, or an LVL2 team's LVL3 teams (read-only)."
           }
         },
         "type": "object",
@@ -4978,7 +5003,9 @@
           "v1_operators",
           "v2_operators",
           "folders",
-          "version"
+          "version",
+          "level",
+          "links"
         ],
         "title": "Team"
       },
@@ -5020,6 +5047,32 @@
               }
             ],
             "title": "Version"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Level"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Admins only. Leave the key out to keep the stored level; null clears it, and with it the team's links."
+          },
+          "links": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TeamLinkIn"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Links",
+            "description": "Admins only, on an LVL3 team: its LVL2 teams. Null (or no key) keeps the stored links."
           }
         },
         "type": "object",
@@ -5031,6 +5084,60 @@
         ],
         "title": "TeamIn"
       },
+      "TeamLink": {
+        "properties": {
+          "team_id": {
+            "type": "string",
+            "title": "Team Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "level": {
+            "$ref": "#/components/schemas/Level",
+            "description": "The level of the linked team."
+          },
+          "applications": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Applications",
+            "description": "What the LVL2 team serves of the LVL3 team, as typed; none means every application."
+          }
+        },
+        "type": "object",
+        "required": [
+          "team_id",
+          "name",
+          "level",
+          "applications"
+        ],
+        "title": "TeamLink",
+        "description": "The other end of a link: for an LVL3 team its LVL2 team, for an LVL2 team its LVL3 team."
+      },
+      "TeamLinkIn": {
+        "properties": {
+          "team_id": {
+            "type": "string",
+            "title": "Team Id"
+          },
+          "applications": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Applications",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "team_id"
+        ],
+        "title": "TeamLinkIn"
+      },
       "TeamSummary": {
         "properties": {
           "team_id": {
@@ -5040,12 +5147,31 @@
           "name": {
             "type": "string",
             "title": "Name"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Level"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/TeamLink"
+            },
+            "type": "array",
+            "title": "Links"
           }
         },
         "type": "object",
         "required": [
           "team_id",
-          "name"
+          "name",
+          "level",
+          "links"
         ],
         "title": "TeamSummary"
       },

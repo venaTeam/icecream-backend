@@ -48,6 +48,8 @@ class MappedTeams:
             v2_operators=["Appchi - ops"],
             folders=[],
             version=1,
+            level=None,
+            links=[],
             folder_uids=list(self.folders),
         )
 

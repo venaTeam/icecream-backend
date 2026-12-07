@@ -332,6 +332,17 @@ def test_the_widest_values_pass() -> None:
     assert (len(clean.name), len(clean.v1_operators[0])) == (200, 256)
 
 
+def test_an_application_wider_than_its_column_is_refused_under_links() -> None:
+    def links(*applications: str) -> list[dict[str, Any]]:
+        return [{"team_id": "ops", "applications": list(applications)}]
+
+    assert refused(team(links=links("k" * 200, "a" * 201))) == {"links": too_long(200)}
+    # In UTF-16 units, and the lower-cased key too ("\u0130" lower-cases to two characters).
+    assert refused(team(links=links("\U0001f600" * 101))) == {"links": too_long(200)}
+    assert refused(team(links=links("\u0130" * 101))) == {"links": too_long(200)}
+    validated(team(links=links(" " + "k" * 200 + " ", "\U0001f600" * 100)))  # trimmed first
+
+
 # The routes: what is answered before a database is asked.
 
 

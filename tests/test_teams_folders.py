@@ -36,6 +36,8 @@ def record(*uids: str, version: int = 1) -> TeamRecord:
         v2_operators=[],
         folders=folders,
         version=version,
+        level=None,
+        links=[],
         folder_uids=list(uids),
     )
 

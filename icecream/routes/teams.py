@@ -18,6 +18,7 @@ from icecream.contract.models import Policy, RulesPage, State, Team, TeamIn, Tea
 from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
 from icecream.errors import (
     COMPLIANCE_FAILED,
+    INVALID,
     ApiError,
     compliance_error,
     error_response,
@@ -27,10 +28,11 @@ from icecream.grafana.access import FolderAccess, may_view
 from icecream.grafana.client import GRAFANA_UNREACHABLE
 from icecream.grafana.errors import GrafanaAdminAuthError, failure
 from icecream.grafana.rule_cache import GrafanaUnavailable
+from icecream.links import ADMIN_ONLY, changes_level_or_links
+from icecream.permissions import is_org_admin
 from icecream.rules import load_team_rules, rules_page
 from icecream.standard import OPERATOR_LABEL_PREFIX
 from icecream.teams import (
-    INVALID,
     NO_FOLDER_ACCESS,
     TEAM_NOT_FOUND,
     VERSION_CHANGED,
@@ -42,6 +44,11 @@ from icecream.urls import quote_component
 log = logging.getLogger(__name__)
 
 router = APIRouter(dependencies=[Depends(require_session)])
+
+SAVE_CODES = {
+    403: "`admin_only`: the body changes the level or the LVL2 teams and the caller is not an org "
+    "Admin (a key left out, or the stored value sent back, changes nothing)."
+}
 
 
 async def _folder_titles(services: Services, record: TeamRecord) -> Mapping[str, str]:
@@ -123,11 +130,13 @@ async def get_team(team_id: str, caller: CallerDep, services: ServicesDep) -> Te
     return await _answer(services, access.can_view_all, record)
 
 
-@router.post("/api/teams", response_model=Team, responses=errors(409))
+@router.post("/api/teams", response_model=Team, responses=errors(409, codes=SAVE_CODES))
 async def create_team(
     body: TeamIn, caller: CallerDep, services: ServicesDep
 ) -> Team | JSONResponse:
     clean = validate_team(body, services.settings.grafana_url)
+    if changes_level_or_links(body, None) and not is_org_admin(caller):
+        raise ApiError(403, "admin_only", ADMIN_ONLY)
     views = _Views(services, caller)
     if (refusal := await _refuse_unviewable(views, clean.folder_uids)) is not None:
         return refusal
@@ -135,7 +144,9 @@ async def create_team(
     return await _answer(services, views.may_view, record)
 
 
-@router.put("/api/teams/{team_id}", response_model=Team, responses=errors(404, 409))
+@router.put(
+    "/api/teams/{team_id}", response_model=Team, responses=errors(404, 409, codes=SAVE_CODES)
+)
 async def update_team(
     team_id: str, body: TeamIn, caller: CallerDep, services: ServicesDep
 ) -> Team | JSONResponse:
@@ -147,6 +158,10 @@ async def update_team(
     # compared with what is written.
     if body.version != current.version:
         raise ApiError(409, "version_changed", VERSION_CHANGED)
+    # After the version: a stale form carries the level and links it loaded, which another save
+    # may have changed since, and it is told to reload before anything else.
+    if changes_level_or_links(body, current) and not is_org_admin(caller):
+        raise ApiError(403, "admin_only", ADMIN_ONLY)
     views = _Views(services, caller)
     # Folders the team already has are not asked about again.
     added = [uid for uid in clean.folder_uids if uid not in current.folder_uids]

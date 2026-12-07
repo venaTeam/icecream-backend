@@ -48,6 +48,8 @@ def kafka_team(*folders: str, team_id: str = "kafka") -> TeamRecord:
         v2_operators=[],
         folders=[],
         version=1,
+        level=None,
+        links=[],
         folder_uids=list(folders),
     )
 

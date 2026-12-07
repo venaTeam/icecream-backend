@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 ADMIN_ERROR = "grafana_admin_error"
 COMPLIANCE_FAILED = "The compliance service failed."
 SOMETHING_WRONG = "Something went wrong."
+INVALID = "Some fields are not valid."  # the message of every 422
 
 
 class ApiError(Exception):
@@ -145,7 +146,7 @@ def register_error_handlers(app: FastAPI) -> None:
             loc = problem["loc"]
             parts = loc[1:] if loc[0] == "body" else loc
             fields.setdefault(".".join(str(part) for part in parts) or "body", problem["msg"])
-        return error_response(422, "invalid_request", "Some fields are not valid.", fields)
+        return error_response(422, "invalid_request", INVALID, fields)
 
     @app.exception_handler(HTTPException)
     async def _http_error(_request: Request, exc: HTTPException) -> Response:
