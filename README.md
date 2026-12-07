@@ -35,6 +35,12 @@ and optionally `SQL_ENCRYPT`, `SQL_TRUST_SERVER_CERTIFICATE` and `SQL_REQUEST_TI
 and 503 `{"error": "schema_missing", ...}` when SQL Server can't be reached or a migration is
 missing. It needs no session.
 
+`GET /metrics` serves Prometheus metrics (`prometheus_client`), with no token: the frontend's
+nginx forwards `/api/` only, so Prometheus scrapes the backend Service inside the cluster.
+- `http_requests_total{method, route, status}` and `http_request_duration_seconds{method, route}`
+  for every request. `route` is the route's template (`/api/rules/{uid}`), or `unmatched`.
+- With the assistant on, its usage metrics too (`assistant_turns_total`, `alert_migrations_total`, ...).
+
 Logs go to stderr through `alerts_bi_shared` as stream `icecream` (`LOG_LEVEL`, `LOG_FORMAT`,
 `LOG_FORWARD_URL`), one `http.request` record per request.
 
@@ -67,7 +73,7 @@ reads these, and the backend won't start when one is wrong:
 | `ASSISTANT_MAX_CONCURRENCY` | `4` | answers in flight, at most one per person; more get 429 `busy` |
 | `ASSISTANT_TURN_DEADLINE_MS` | `240000` | one answer, at least `30000`; under the Route and nginx timeouts |
 | `ASSISTANT_DRY_RUN_ENABLED` | `false` | offers the Grafana backtest tool |
-| `ASSISTANT_METRICS_TOKEN` | unset | bearer token for `GET /api/assistant/metrics` (Prometheus); unset, that route is 404 |
+| `ASSISTANT_METRICS_TOKEN` | unset | bearer token for `GET /api/assistant/metrics` (Prometheus); unset, that route is 404. The same metrics are on `GET /metrics` |
 
 The metrics carry counts and answer times only: no login, team, message, answer, label or
 annotation.

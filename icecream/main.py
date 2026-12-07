@@ -16,8 +16,9 @@ from alerts_bi_shared.request_logging import RequestLogMiddleware
 from anyio import to_thread
 from dotenv import load_dotenv
 from fastapi import FastAPI
+from prometheus_client import CollectorRegistry
 
-from icecream import health
+from icecream import health, metrics
 from icecream.audit import RuleChanges
 from icecream.compliance.client import COMPLIANCE_TIMEOUT, ComplianceClient
 from icecream.config import ADMIN_TOKEN_REQUIRED, Settings
@@ -29,6 +30,7 @@ from icecream.grafana.client import GrafanaClient
 from icecream.grafana.rule_cache import TeamRuleCache
 from icecream.jsonio import BodyLimitMiddleware
 from icecream.logs import configure
+from icecream.metrics import MetricsMiddleware
 from icecream.registry.store import RegistryStore, SqlRegistry
 from icecream.routes import (
     auth,
@@ -150,9 +152,11 @@ def create_app(
         separate_input_output_schemas=False,
     )
     app.state.services = services
+    app.state.metrics = CollectorRegistry()
     register_error_handlers(app)
 
     for module in (
+        metrics,
         health,
         auth,
         standard,
@@ -182,6 +186,7 @@ def create_app(
     app.add_middleware(OriginCheckMiddleware, origins=settings.cors_origins)
     app.add_middleware(CorsMiddleware, origins=settings.cors_origins)
     app.add_middleware(BodyLimitMiddleware)
+    app.add_middleware(MetricsMiddleware, registry=app.state.metrics)
     # Outermost: one `http.request` record for every request, whatever answers it.
     app.add_middleware(RequestLogMiddleware)
     return app
