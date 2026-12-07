@@ -1,9 +1,10 @@
 """GET /metrics: the app's Prometheus metrics, through prometheus_client.
 
-One CollectorRegistry per app (not the process-global one), on `app.state.metrics`; the
-assistant adds its usage metrics to the same one. Open, as Prometheus expects: the frontend's
-nginx forwards `/api/` only, so the path is reachable inside the cluster and not from a browser.
-No login, team or raw path in any metric: the route label is the route's template.
+One CollectorRegistry per app (not the process-global one), on `app.state.metrics`. Open, as
+Prometheus expects: the frontend's nginx forwards `/api/` only, so the path is reachable inside
+the cluster and not from a browser. It holds request counts and times only; the assistant's
+usage metrics stay behind their token on /api/assistant/metrics.
+No login, team or raw path in any metric: every label comes from a fixed set.
 """
 
 from __future__ import annotations
@@ -16,9 +17,10 @@ from prometheus_client.exposition import choose_encoder
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 router = APIRouter(include_in_schema=False)
+# A client can send any method name: the rest are one series, not one each.
+METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 
 
-# Sync, so it runs in the threadpool: the assistant's migration totals read SQL at each scrape.
 @router.get("/metrics")
 def metrics(request: Request) -> Response:
     encoder, content_type = choose_encoder(request.headers.get("accept", ""))
@@ -61,6 +63,6 @@ class MetricsMiddleware:
         finally:
             # The template, never the path: a rule uid in a label would make a series per rule.
             route = getattr(scope.get("route"), "path", "unmatched")
-            method = str(scope["method"])
+            method = scope["method"] if scope["method"] in METHODS else "other"
             self._requests.labels(method, route, str(status)).inc()
             self._seconds.labels(method, route).observe(perf_counter() - started)

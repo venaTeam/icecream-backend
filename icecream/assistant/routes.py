@@ -455,7 +455,7 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
         admin=True,
         timeout=BACKTEST_TIMEOUT_S,
     )
-    usage = Usage(lambda: migration_counts(services.pool), services.clock, app.state.metrics)
+    usage = Usage(lambda: migration_counts(services.pool), services.clock)
     runtime = AssistantRuntime(
         settings,
         asyncio.Semaphore(settings.max_concurrency),

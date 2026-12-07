@@ -69,19 +69,16 @@ class _Scraped(Collector):
 
 
 class Usage:
-    """One per app, on the app's CollectorRegistry (not the process-global one)."""
+    """One per app, on its own CollectorRegistry (not the process-global one)."""
 
     def __init__(
-        self,
-        migration_counts: Callable[[], dict[str, int]],
-        clock: Callable[[], float],
-        metrics: CollectorRegistry | None = None,
+        self, migration_counts: Callable[[], dict[str, int]], clock: Callable[[], float]
     ) -> None:
         self.migration_counts = migration_counts
         self.clock = clock
         # shortcut: in memory, so a restart starts the count again; move to SQL with EA-5's tables
         self.last_turn: dict[str, float] = {}
-        self.metrics = metrics or CollectorRegistry()
+        self.metrics = CollectorRegistry()
         self._turns = Counter("assistant_turns", "Chat answers given.", registry=self.metrics)
         self._shown = Counter(
             "assistant_cards_shown", "Suggestion cards shown.", registry=self.metrics

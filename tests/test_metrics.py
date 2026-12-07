@@ -22,6 +22,7 @@ def test_requests_are_counted_by_route_template_and_status(settings: Settings) -
         assert client.get("/api/rules/uid-one").status_code == 401
         assert client.get("/api/rules/uid-two").status_code == 401
         assert client.get("/no/such/page").status_code == 404
+        client.request("MADEUP", "/healthz")
         response = client.get("/metrics")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/plain")
@@ -33,3 +34,7 @@ def test_requests_are_counted_by_route_template_and_status(settings: Settings) -
     timed = (("method", "GET"), ("route", "/api/rules/{uid}"))
     assert found[("http_request_duration_seconds_count", timed)] == 2
     assert "uid-one" not in response.text
+    assert "MADEUP" not in response.text
+    assert any(dict(labels).get("method") == "other" for _, labels in found)
+    # The assistant's usage metrics keep their token: none here.
+    assert "assistant_" not in response.text
