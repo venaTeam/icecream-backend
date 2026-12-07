@@ -58,11 +58,19 @@ def test_schema_tables_are_the_agreed_nine() -> None:
         "icecream_weeks",
         "portal_reviews",
         "rule_changes",
+        "team_links",
+        "team_link_applications",
+        "migration_requests",
     ]
     # `schema` is a reserved word: every column is bracketed in the probe.
     db = FakeDb()
     schema_problems(db)  # type: ignore[arg-type]
     assert "[schema]" in next(sql for sql in db.sql if "[team_operators]" in sql)
+
+
+def test_health_expects_link_and_request_tables() -> None:
+    assert {"team_links", "team_link_applications", "migration_requests"} <= set(SCHEMA_TABLES)
+    assert "team_level" in SCHEMA_TABLES["teams"]
 
 
 def test_logs_go_to_icecream_stream(
