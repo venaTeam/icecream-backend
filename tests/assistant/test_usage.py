@@ -146,3 +146,19 @@ def test_the_migration_totals_read_sql_at_most_once_in_15_s() -> None:
     clock.advance(15)
     usage.expose(None)
     assert len(reads) == 2
+
+
+def test_a_failing_read_is_not_tried_again_for_15_s() -> None:
+    clock, reads = FakeClock(), []
+
+    def failing() -> dict[str, int]:
+        reads.append(1)
+        raise RuntimeError("down")
+
+    usage = Usage(failing, clock)
+    for _ in range(3):
+        assert "assistant_turns_total" in usage.expose(None)[0].decode()
+    assert len(reads) == 1
+    clock.advance(15)
+    usage.expose(None)
+    assert len(reads) == 2

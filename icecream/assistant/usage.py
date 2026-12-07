@@ -8,6 +8,7 @@ annotation in any metric (NF-5, NF-6).
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable, Iterator
 
 from alerts_bi_shared.db.connection import WebDatabasePool
@@ -86,6 +87,7 @@ class Usage:
         self.metrics = metrics or CollectorRegistry()
         self._counts: dict[str, int] = {}
         self._counted_at = float("-inf")
+        self._counts_lock = threading.Lock()
         self._turns = Counter("assistant_turns", "Chat answers given.", registry=self.metrics)
         self._shown = Counter(
             "assistant_cards_shown", "Suggestion cards shown.", registry=self.metrics
@@ -110,10 +112,13 @@ class Usage:
         }
 
     def cached_migration_counts(self) -> dict[str, int]:
-        now = self.clock()
-        if now - self._counted_at >= COUNTS_TTL_S:
-            self._counts, self._counted_at = self.migration_counts(), now
-        return self._counts
+        # One read at a time, and a failed read waits its 15 s too: scrapes can't pile up on SQL.
+        with self._counts_lock:
+            now = self.clock()
+            if now - self._counted_at >= COUNTS_TTL_S:
+                self._counted_at = now
+                self._counts = self.migration_counts()
+            return self._counts
 
     def expose(self, accept: str | None) -> tuple[bytes, str]:
         """The scrape body and its content type, in the format Prometheus asked for."""

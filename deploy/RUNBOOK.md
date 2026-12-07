@@ -196,7 +196,7 @@ the files named in the table. The AI assistant never sees them.
 | C4 | `ADMIN_VALUES_DIR` and `ICECREAM_VALUES_DIR`: two private folders outside every repository | 3, 7 | no (they will hold secrets) |
 | C5 | The registry and repository for each image, for example `<registry>/alerts-bi/icecream-backend` | 3.1, 6 | no |
 | C6 | Registry login for `podman login` / `docker login` | 3.1, 6 | **yes** (the operator types it) |
-| C7 | A build host with podman or docker that can pull `python:3.12-slim`, `node:22-alpine` and `nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03` (from the three Dockerfiles), directly or through a mirror | 3.1, 6 | no |
+| C7 | A build host with podman or docker that can pull `python:3.12-slim`, `node:22-alpine` and `nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03` (from the three Dockerfiles), directly or through a mirror. Also `nginx/nginx-prometheus-exporter:1.4.2`, which is not built: it is copied to the registry as it is, for `NGINX_EXPORTER_IMAGE` (7) | 3.1, 6 | no |
 | C8 | Package mirrors. They must serve the three lockfiles: admin `poetry.lock`, backend `poetry.lock` (plus the vendored wheel), frontend `package-lock.json` | 3.1, 6 | Yarin's own concern. The backend build takes `PIP_INDEX_URL` as a build argument. The admin and frontend Dockerfiles have no mirror argument (**OPEN ITEM**, for Yarin). |
 | C9 | Does the admin image come from the private GitLab pipeline, or is it built by hand? | 3.1 | admin: README section 2 says CI or GitLab builds it |
 | C10 | A private CA bundle file (PEM), if Elasticsearch, the model gateway, Grafana or the compliance service uses a private CA | 3.3, 7.2 | no |
@@ -1196,7 +1196,7 @@ The operator fills `values.env` in an editor. Replace every `example.internal` v
 ```text
 BACKEND_IMAGE=<from 6.1>
 FRONTEND_IMAGE=<from 6.4>
-NGINX_EXPORTER_IMAGE=<nginx/nginx-prometheus-exporter:1.4.2 mirrored to the registry, by digest>
+NGINX_EXPORTER_IMAGE=<C7: nginx/nginx-prometheus-exporter:1.4.2 copied to the registry, by digest (`oc image info` prints it)>
 HOST=<I1>
 LEGACY_HOSTS=                  # I3: empty for this first deploy (D5 = no, 1.9); only section 10 reads it
 GRAFANA_URL=<I4>               # the integration Grafana confirmed in 1.9, exactly as used there

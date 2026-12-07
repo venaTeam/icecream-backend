@@ -38,8 +38,10 @@ missing. It needs no session.
 `GET /metrics` serves Prometheus metrics (`prometheus_client`), with no token: the frontend's
 nginx forwards `/api/` only, so Prometheus scrapes the backend Service inside the cluster.
 - `http_requests_total{method, route, status}` and `http_request_duration_seconds{method, route}`
-  for every request. `route` is the route's template (`/api/rules/{uid}`), or `unmatched`;
-  `method` is a standard method, or `other`.
+  for every request. `route` is the route's template (`/api/rules/{uid}`); `method` is a
+  standard method, or `other`. `route="unmatched"` is everything no API route answered: a 404,
+  a preflight, a request the origin check or the session load refused (a 503 from every
+  signed-in request when SQL is down shows here), and `/api/openapi.json`.
 - The frontend pod has its own: the `nginx-exporter` container serves nginx's counters
   (`nginx_http_requests_total`, `nginx_connections_*`) on the `icecream-frontend` Service, port
   `9113`, path `/metrics`. The backend's are on the `icecream-backend` Service, port `3000`.
