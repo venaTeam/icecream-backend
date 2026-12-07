@@ -96,7 +96,7 @@ oc get project "$NS"                          # Expect: the project is listed
    grep -c '@sha256:' "$VALUES_DIR/icecream.rendered.yaml"
    ```
 
-   Expect `2`: both images are pinned by digest.
+   Expect `3`: the backend, frontend and exporter images are pinned by digest.
 
 4. Apply it.
 
@@ -165,7 +165,8 @@ oc rollout status deployment/icecream-frontend -n "$NS" --timeout=5m
    oc get pods -n "$NS" -l app.kubernetes.io/part-of=icecream
    ```
 
-   Expect `icecream-backend-…` and `icecream-frontend-…`, both `1/1 Running`. The Routes are
+   Expect `icecream-backend-…` `1/1 Running` and `icecream-frontend-…` `2/2 Running` (nginx and its
+   metrics exporter). The Routes are
    admitted:
 
    ```bash

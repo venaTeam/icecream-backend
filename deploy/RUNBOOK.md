@@ -57,6 +57,30 @@ Icecream repos. It adds only assistant behaviour:
 
 No new setting, secret, table or migration. It matters only when the assistant is on (D4 = yes).
 
+### Metrics (part of `main` since 2026-12-07)
+
+`main` adds Prometheus metrics. Each service has its own `/metrics`, with no token, reachable
+inside the cluster only (the Route and nginx's `/api/` do not reach either):
+
+| Service | Port | What it serves |
+|---|---|---|
+| `icecream-backend` | 3000 | Requests by method, route and status, and their times. With the assistant on, its usage too (answers, cards shown, answer time, active users, migrations by surface) |
+| `icecream-frontend` | 9113 | nginx's own counters (requests, connections), from the container `nginx-exporter` in the frontend pod |
+
+What changes for this deploy:
+
+- **A third image.** `nginx-exporter` runs the official `nginx/nginx-prometheus-exporter`, version
+  `1.4.2`. It is not built from this package. It must come from the image mirror of the air-gapped
+  network: 6.5 finds it. The Template has a new required parameter, `NGINX_EXPORTER_IMAGE`.
+- **The frontend pod has two containers**, so it shows `2/2 Running`.
+- **Both repos must be at or after these commits**, or the frontend's metrics show `nginx_up 0`:
+  backend `567f81f`, frontend `7a75332`. The commits in the table above are older.
+  **OPERATOR INPUT:** Yarin confirms the commits to build before section 6.
+- `ASSISTANT_METRICS_TOKEN` and `GET /api/assistant/metrics` no longer exist. Remove the variable
+  if an older deploy set it.
+- No new secret, table or migration. Prometheus itself is not part of this package: 8.7 checks
+  the two endpoints, and pointing Prometheus at them is the cluster's own work (section 13).
+
 ### The order of the work
 
 1. Collect the inputs (section 1), with the Grafana token (1.8) and the integration check (1.9).
@@ -64,7 +88,7 @@ No new setting, secret, table or migration. It matters only when the assistant i
 3. Database: migrations 023 to 027, then the teams import (section 3).
 4. Deploy admin and run the weekly job (section 4).
 5. Grafana prerequisites (section 5).
-6. Build the Icecream images (section 6).
+6. Build the Icecream images, and find the exporter image in the mirror (section 6).
 7. Deploy Icecream (section 7).
 8. Smoke test (section 8).
 9. Read the inventory of the old services (section 9).
@@ -196,10 +220,11 @@ the files named in the table. The AI assistant never sees them.
 | C4 | `ADMIN_VALUES_DIR` and `ICECREAM_VALUES_DIR`: two private folders outside every repository | 3, 7 | no (they will hold secrets) |
 | C5 | The registry and repository for each image, for example `<registry>/alerts-bi/icecream-backend` | 3.1, 6 | no |
 | C6 | Registry login for `podman login` / `docker login` | 3.1, 6 | **yes** (the operator types it) |
-| C7 | A build host with podman or docker that can pull `python:3.12-slim`, `node:22-alpine` and `nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03` (from the three Dockerfiles), directly or through a mirror. Also `nginx/nginx-prometheus-exporter:1.4.2`, which is not built: it is copied to the registry as it is, for `NGINX_EXPORTER_IMAGE` (7) | 3.1, 6 | no |
+| C7 | A build host with podman or docker that can pull `python:3.12-slim`, `node:22-alpine` and `nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03` (from the three Dockerfiles), directly or through a mirror | 3.1, 6 | no |
 | C8 | Package mirrors. They must serve the three lockfiles: admin `poetry.lock`, backend `poetry.lock` (plus the vendored wheel), frontend `package-lock.json` | 3.1, 6 | Yarin's own concern. The backend build takes `PIP_INDEX_URL` as a build argument. The admin and frontend Dockerfiles have no mirror argument (**OPEN ITEM**, for Yarin). |
 | C9 | Does the admin image come from the private GitLab pipeline, or is it built by hand? | 3.1 | admin: README section 2 says CI or GitLab builds it |
 | C10 | A private CA bundle file (PEM), if Elasticsearch, the model gateway, Grafana or the compliance service uses a private CA | 3.3, 7.2 | no |
+| C11 | `IMAGE_MIRROR`: the registry (and path prefix) where the air-gapped network mirrors Docker Hub images, and whether pods of the cluster can pull from it. Used to find `nginx/nginx-prometheus-exporter` | 6.5 | no |
 
 ### 1.3 Database (SQL Server)
 
@@ -1143,6 +1168,64 @@ Write down `FRONTEND_IMAGE=<INPUT:FRONTEND_REPOSITORY>@sha256:<64 hex>`.
 **STOP** if `npm ci` fails. That is the npm mirror, which the Dockerfile has no argument for
 (C8, Yarin's concern).
 
+### 6.5 The nginx exporter image: find it in the air-gapped mirror
+
+This image is not built. It is the official `nginx/nginx-prometheus-exporter`, version `1.4.2`
+(on Docker Hub its multi-platform digest is
+`sha256:6edfb73afd11f2d83ea4e8007f5068c3ffaa38078a6b0ad1339e5bd2f637aacd`; a mirror that
+repacks images shows another digest). The network has no internet: **never** pull from
+`docker.io`, and never build a replacement. Look for the mirrored copy:
+
+```bash
+MIRROR=<INPUT:IMAGE_MIRROR>
+oc image info --filter-by-os=linux/amd64 "$MIRROR/nginx/nginx-prometheus-exporter:1.4.2"
+```
+
+**Expect:** a `Digest: sha256:<64 hex>` line. Then go to "Verify" below.
+
+**If the image is not found**, look for what the mirror does hold, in this order:
+
+1. The same name under another path of the mirror. Ask the operator how the mirror names Docker
+   Hub images (for example with a `docker.io/` or `dockerhub/` prefix), and try again.
+2. Another version. List the tags and take the newest `1.x`:
+
+   ```bash
+   podman search --list-tags --limit 100 "$MIRROR/nginx/nginx-prometheus-exporter"
+   ```
+
+   Use a `1.x` tag only. Tell the operator which tag you took, and write it down.
+3. **STOP** when the mirror has no `1.x` version. Report to Yarin that
+   `nginx/nginx-prometheus-exporter:1.4.2` must be added to the mirror (the mirror is his
+   concern, as in C8). Do not remove the `nginx-exporter` container from the Template, and do
+   not continue to section 7: `oc process` fails without `NGINX_EXPORTER_IMAGE`.
+
+**Verify** the image that was found:
+
+```bash
+EXPORTER_TAG="$MIRROR/nginx/nginx-prometheus-exporter:<the tag found>"
+podman pull "$EXPORTER_TAG"
+podman run --rm "$EXPORTER_TAG" --version
+```
+
+**Expect:** a first line that starts `nginx_exporter, version 1.`.
+
+Then, by what C11 says:
+
+- **Pods can pull from the mirror:** write down
+  `NGINX_EXPORTER_IMAGE=<the mirror's image name>@sha256:<64 hex>`, with the digest that
+  `oc image info` printed.
+- **Pods cannot pull from the mirror:** copy the image to the registry of C5, unchanged, and
+  take the digest there:
+
+  ```bash
+  EXPORTER_COPY=<INPUT:REGISTRY>/<the repository C5 gives>/nginx-prometheus-exporter:<the tag found>
+  podman tag "$EXPORTER_TAG" "$EXPORTER_COPY"
+  podman push "$EXPORTER_COPY"
+  oc image info "$EXPORTER_COPY"
+  ```
+
+  Write down `NGINX_EXPORTER_IMAGE=<that repository>@sha256:<64 hex>`.
+
 ---
 
 ## 7. Deploy Icecream on OpenShift
@@ -1196,7 +1279,7 @@ The operator fills `values.env` in an editor. Replace every `example.internal` v
 ```text
 BACKEND_IMAGE=<from 6.1>
 FRONTEND_IMAGE=<from 6.4>
-NGINX_EXPORTER_IMAGE=<C7: nginx/nginx-prometheus-exporter:1.4.2 copied to the registry, by digest (`oc image info` prints it)>
+NGINX_EXPORTER_IMAGE=<from 6.5>
 HOST=<I1>
 LEGACY_HOSTS=                  # I3: empty for this first deploy (D5 = no, 1.9); only section 10 reads it
 GRAFANA_URL=<I4>               # the integration Grafana confirmed in 1.9, exactly as used there
@@ -1276,7 +1359,7 @@ oc exec -n "$NS" deploy/icecream-backend -- python -c "import urllib.request as 
 
 **Expect:**
 
-- `2` from `grep`: both images are pinned by digest;
+- `3` from `grep`: the backend, frontend and exporter images are pinned by digest;
 - `successfully rolled out` twice;
 - `{"status":"ok"}` from `/healthz`.
 
@@ -1416,7 +1499,8 @@ curl -sk -o /dev/null -w '%{http_code}\n' "https://<INPUT:HOST>/"
 curl -sk -w '\n%{http_code}\n' "https://<INPUT:HOST>/api/auth/me"
 ```
 
-- [ ] `icecream-backend-...` and `icecream-frontend-...` are both `1/1 Running`.
+- [ ] `icecream-backend-...` is `1/1 Running` and `icecream-frontend-...` is `2/2 Running` (nginx and
+  `nginx-exporter`).
 - [ ] Every Route shows `True`.
 - [ ] `/healthz` returns `{"status":"ok"}`. Note that `https://<HOST>/healthz` is the app's page,
   not this check (backend: README, "Check" step 2).
@@ -1508,6 +1592,25 @@ Then in the browser:
 - [ ] Ask: "Which fields does the Alert Standard require?" Expect an answer that names the
   standard's fields within a few minutes. The turn limit is 240 s.
 - [ ] Do not let the assistant migrate anything during the smoke test.
+
+---
+
+### 8.7 Metrics
+
+The first two commands run inside the cluster: neither path is reachable through the Route.
+
+```bash
+oc exec -n "$NS" deploy/icecream-backend -- python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:3000/metrics').read().decode())" | grep -c '^http_requests_total'
+oc exec -n "$NS" deploy/icecream-backend -- python -c "import urllib.request as u; print(u.urlopen('http://icecream-frontend:9113/metrics').read().decode())" | grep -E '^nginx_(up|http_requests_total) '
+curl -sk "https://<INPUT:HOST>/metrics" | grep -cE '^(nginx_|http_requests_total)'
+```
+
+- [ ] The first prints `1` or more.
+- [ ] The second prints `nginx_up 1` and a `nginx_http_requests_total` line. `nginx_up 0`: go to 12.5.
+- [ ] The third prints `0`: through the Route, `/metrics` is the app's page, not the metrics.
+- [ ] With the assistant on (D4 = yes), the first command's output also has `assistant_turns_total`.
+
+Pointing Prometheus at the two Services is not done here (section 13).
 
 ---
 
@@ -2113,6 +2216,9 @@ A 401 "wrong account" can also mean the user is not in the service account's org
 | Symptom | Fix |
 |---|---|
 | `CreateContainerConfigError`, or "couldn't find key" | A Secret key is missing from `icecream-secrets` (7.2) |
+| `oc process` answers that `NGINX_EXPORTER_IMAGE` is required | The line is missing from `values.env`. Do 6.5, then 7.2 |
+| The frontend pod stays `1/2`, and `nginx-exporter` shows `ImagePullBackOff` | The cluster cannot pull `NGINX_EXPORTER_IMAGE`. Use the "pods cannot pull from the mirror" branch of 6.5 |
+| The frontend's `/metrics` shows `nginx_up 0` | The frontend image is older than commit `7a75332`, so nginx has no status listener on `127.0.0.1:8081`. Build the frontend from the right commit (6.2 to 6.4). The site itself is not affected |
 | Every page after sign-in answers "Grafana rejected the alerts-migration admin account (HTTP 401)" or "(HTTP 403)" | The token is wrong, expired, made in another Grafana, or its role is too weak. Run 1.8 c with a new token file, then remake the Secret (7.2) and restart the backend |
 | "That isn't a Grafana folder URL." for a link that opens in the browser | The link is of another Grafana than `GRAFANA_URL`, for example production while Icecream reads integration (1.9) |
 | Rules under "Not in your folders" answer "This rule was deleted." | The alerts name rules that this Grafana does not have, for example production alerts on the integration Grafana (1.9, G6, G7) |
@@ -2132,6 +2238,9 @@ A 401 "wrong account" can also mean the user is not in the service account's org
 
 ## 13. Known limits
 
+- **Prometheus is not configured by this runbook.** The metrics are served (8.7), but nothing
+  scrapes them until the cluster's Prometheus is pointed at `icecream-backend:3000/metrics` and
+  `icecream-frontend:9113/metrics`. **OPEN ITEM**, for Yarin: which mechanism the cluster uses.
 - The speed targets are not yet measured on a production SQL host. Watch **Overview**, **Action
   plan** and **Alerts** and report slow pages.
 - A clone-and-delete into a folder outside the team's folders shows the copy as **Deleted**.
