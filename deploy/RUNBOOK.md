@@ -1297,7 +1297,7 @@ tool calling (backend: `icecream/assistant/llm.py`). `LLM_PROVIDER` is admin's s
 | `LLM_MODEL` | container env | L2 |
 | `LLM_API_KEY` | Secret `icecream-secrets`, key `LLM_API_KEY` | L3 (empty or missing: the SDK sends `not-used`) |
 | `LLM_MAX_TOKENS_FIELD` | container env, optional | `max_tokens` (default) or `max_completion_tokens` |
-| `LLM_MAX_COMPLETION_TOKENS`, `LLM_TIMEOUT_MS`, `ASSISTANT_MAX_TOOL_STEPS`, `ASSISTANT_MAX_TOOL_CALLS`, `ASSISTANT_MAX_CONCURRENCY`, `ASSISTANT_TURN_DEADLINE_MS`, `ASSISTANT_DRY_RUN_ENABLED`, `ASSISTANT_METRICS_TOKEN` | optional | keep the defaults (16384, 120000, 6, 16, 4, 240000, false, unset). `ASSISTANT_TURN_DEADLINE_MS` must stay under nginx's `proxy_read_timeout 300s` (frontend: `deploy/nginx.conf.template`) and the Route's `30m` |
+| `LLM_MAX_COMPLETION_TOKENS`, `LLM_TIMEOUT_MS`, `ASSISTANT_MAX_TOOL_STEPS`, `ASSISTANT_MAX_TOOL_CALLS`, `ASSISTANT_MAX_CONCURRENCY`, `ASSISTANT_TURN_DEADLINE_MS`, `ASSISTANT_DRY_RUN_ENABLED` | optional | keep the defaults (16384, 120000, 6, 16, 4, 240000, false). `ASSISTANT_TURN_DEADLINE_MS` must stay under nginx's `proxy_read_timeout 300s` (frontend: `deploy/nginx.conf.template`) and the Route's `30m` |
 
 The frontend needs nothing at runtime. Its switch is the build argument of 6.3.
 

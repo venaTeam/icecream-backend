@@ -1,4 +1,4 @@
-"""The assistant's usage metrics and the token-guarded route that serves them."""
+"""The assistant's usage metrics, and their place on the app's /metrics."""
 
 from __future__ import annotations
 
@@ -8,12 +8,10 @@ from fastapi.testclient import TestClient
 from prometheus_client.parser import text_string_to_metric_families
 
 from icecream.assistant.usage import DAY_S, Usage
-from icecream.config import Settings
 from tests.assistant.test_routes import LLM, ask, llm_text, llm_tool_call
-from tests.conftest import USERNAME, FakeClock, memory_app, mock_schema
+from tests.conftest import USERNAME, FakeClock, mock_schema
 
-TOKEN = {"Authorization": "Bearer metrics-token-0123"}
-METRICS = "/api/assistant/metrics"
+METRICS = "/metrics"
 
 
 def samples(body: bytes) -> dict[tuple[str, tuple[tuple[str, str], ...]], float]:
@@ -30,7 +28,7 @@ def value(usage: Usage, name: str, **labels: str) -> float:
 
 
 def scrape(client: TestClient) -> bytes:
-    response = client.get(METRICS, headers=TOKEN)
+    response = client.get(METRICS)
     assert response.status_code == 200
     return response.content
 
@@ -110,37 +108,9 @@ def test_a_failed_count_leaves_the_rest_of_the_scrape(caplog: pytest.LogCaptureF
 # The route
 
 
-def test_metrics_need_the_token(client: TestClient) -> None:
-    assert client.get(METRICS).status_code == 401
-    wrong = client.get(METRICS, headers={"Authorization": "Bearer wrong"})
-    assert (wrong.status_code, wrong.json()) == (
-        401,
-        {"error": "unauthorized", "message": "Invalid service token."},
-    )
-    # A non-ASCII token is refused, not a 500 (A19).
-    assert (
-        client.get(METRICS, headers={"Authorization": "Bearer tökén".encode()}).status_code == 401
-    )
-    ok = client.get(METRICS, headers=TOKEN)
-    assert ok.status_code == 200 and b"assistant_turns_total" in ok.content
-    assert ok.headers["content-type"].startswith("text/plain")
-
-
-def test_metrics_are_off_without_a_token(
-    settings: Settings, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("ASSISTANT_METRICS_TOKEN")
-    with TestClient(memory_app(settings)) as off:
-        response = off.get(METRICS, headers=TOKEN)
-    assert (response.status_code, response.json()) == (
-        404,
-        {"error": "not_found", "message": "Not found."},
-    )
-
-
 def test_metrics_speak_openmetrics_when_asked(client: TestClient) -> None:
     response = client.get(
-        METRICS, headers={**TOKEN, "Accept": "application/openmetrics-text; version=1.0.0"}
+        METRICS, headers={"Accept": "application/openmetrics-text; version=1.0.0"}
     )
     assert response.headers["content-type"].startswith("application/openmetrics-text")
     assert response.text.endswith("# EOF\n")

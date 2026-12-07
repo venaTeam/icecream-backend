@@ -23,7 +23,7 @@ class AssistantSettings:
     # Any OpenAI-compatible /chat/completions endpoint.
     llm_base_url: str
     llm_model: str
-    # SecretStr: neither this nor the metrics token shows in a repr or a log line.
+    # SecretStr: it never shows in a repr or a log line.
     llm_api_key: SecretStr | None = None
     llm_timeout_ms: float = 120000
     # A cap on each model reply (EA-4): it bounds a steered one. A reasoning model counts its
@@ -42,8 +42,6 @@ class AssistantSettings:
     turn_deadline_ms: float = 240000
     # The Grafana backtest ("dry run") tool.
     dry_run_enabled: bool = False
-    # Bearer token for /api/assistant/metrics; the route is off when unset.
-    metrics_token: SecretStr | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> AssistantSettings:
@@ -91,7 +89,6 @@ class AssistantSettings:
             max_concurrency=whole("ASSISTANT_MAX_CONCURRENCY", cls.max_concurrency),
             turn_deadline_ms=number("ASSISTANT_TURN_DEADLINE_MS", cls.turn_deadline_ms),
             dry_run_enabled=env.get("ASSISTANT_DRY_RUN_ENABLED") == "true",
-            metrics_token=secret("ASSISTANT_METRICS_TOKEN"),
         )
         if parse_absolute_url(base_url) is None:
             errors.append("LLM_BASE_URL must be a URL")

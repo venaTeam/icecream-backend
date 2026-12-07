@@ -40,8 +40,8 @@ nginx forwards `/api/` only, so Prometheus scrapes the backend Service inside th
 - `http_requests_total{method, route, status}` and `http_request_duration_seconds{method, route}`
   for every request. `route` is the route's template (`/api/rules/{uid}`), or `unmatched`;
   `method` is a standard method, or `other`.
-- The assistant's usage metrics are not here: they stay on `GET /api/assistant/metrics`, behind
-  `ASSISTANT_METRICS_TOKEN`.
+- With the assistant on, its usage metrics too (`assistant_turns_total`, `alert_migrations_total`,
+  ...): counts and answer times only, no login, team, message, answer, label or annotation.
 
 Logs go to stderr through `alerts_bi_shared` as stream `icecream` (`LOG_LEVEL`, `LOG_FORMAT`,
 `LOG_FORWARD_URL`), one `http.request` record per request.
@@ -75,10 +75,6 @@ reads these, and the backend won't start when one is wrong:
 | `ASSISTANT_MAX_CONCURRENCY` | `4` | answers in flight, at most one per person; more get 429 `busy` |
 | `ASSISTANT_TURN_DEADLINE_MS` | `240000` | one answer, at least `30000`; under the Route and nginx timeouts |
 | `ASSISTANT_DRY_RUN_ENABLED` | `false` | offers the Grafana backtest tool |
-| `ASSISTANT_METRICS_TOKEN` | unset | bearer token for `GET /api/assistant/metrics` (Prometheus); unset, that route is 404 |
-
-The metrics carry counts and answer times only: no login, team, message, answer, label or
-annotation.
 
 The per-person limits (one answer in flight, 20 context searches per 10 s) are kept in the
 process: they hold for one replica only. An answer stops when the person disconnects.

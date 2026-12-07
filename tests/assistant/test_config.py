@@ -28,8 +28,6 @@ def test_reads_all_values() -> None:
     assert settings.llm_model == "test-model"
     assert settings.llm_api_key is not None
     assert settings.llm_api_key.get_secret_value() == "sk-LLMKEY-canary"
-    assert settings.metrics_token is not None
-    assert settings.metrics_token.get_secret_value() == "metrics-token-0123"
     assert settings.llm_timeout_ms == 5000
     assert settings.llm_max_completion_tokens == 4096
     assert settings.llm_max_tokens_field == "max_completion_tokens"
@@ -43,7 +41,6 @@ def test_defaults() -> None:
         {"LLM_BASE_URL": "http://llm.test/v1", "LLM_MODEL": "test-model"}
     )
     assert settings.llm_api_key is None
-    assert settings.metrics_token is None
     assert (settings.llm_timeout_ms, settings.llm_max_completion_tokens) == (120000, 16384)
     assert settings.max_tool_calls == 16
     assert settings.llm_max_tokens_field == "max_tokens"
@@ -112,10 +109,9 @@ def test_a_misconfigured_assistant_stops_the_app(
         memory_app(settings)
 
 
-def test_the_key_and_token_never_show_in_repr() -> None:
+def test_the_key_never_shows_in_repr() -> None:
     shown = repr(AssistantSettings.from_env(ASSISTANT_ENV))
     assert "sk-LLMKEY-canary" not in shown
-    assert "metrics-token-0123" not in shown
 
 
 def test_the_runtime_allows_max_concurrency_turns(

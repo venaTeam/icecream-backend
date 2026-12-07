@@ -16,7 +16,6 @@ ASSISTANT_ENV = {
     "LLM_BASE_URL": "http://llm.test/v1",
     "LLM_MODEL": "test-model",
     "LLM_API_KEY": "sk-LLMKEY-canary",
-    "ASSISTANT_METRICS_TOKEN": "metrics-token-0123",
 }
 
 

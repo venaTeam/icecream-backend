@@ -132,7 +132,6 @@ def mock_rule(mock: respx.MockRouter, rule: dict[str, Any] | None = None) -> Non
         ("POST", "/api/assistant/chat"),
         ("POST", "/api/assistant/context-search"),
         ("POST", "/api/assistant/migrations/o1"),
-        ("GET", "/api/assistant/metrics"),
     ],
 )
 def test_every_route_is_404_when_off(
@@ -1096,10 +1095,7 @@ def test_mount_says_the_assistant_is_on_and_names_only_the_model(
     memory_app(settings)
     text = capsys.readouterr().err
     [line] = [line for line in text.splitlines() if "assistant.on" in line]
-    assert (
-        "Assistant on: model test-model, token limit 16384 per model call, dry run off, metrics on"
-        in line
-    )
+    assert "Assistant on: model test-model, token limit 16384 per model call, dry run off" in line
     assert "sk-LLMKEY-canary" not in text and "llm.test" not in text
 
 

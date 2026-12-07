@@ -32,7 +32,7 @@ class AssistantRuntime:
     client: AsyncOpenAI
     # Icecream's service account, with the backtest's longer timeout; on Icecream's HTTP client.
     grafana: AssistantGrafana
-    # Usage metrics for /api/assistant/metrics.
+    # Usage metrics, served on /metrics.
     usage: Usage
     # Whether each login may query each data source, 30 s per (login, data source UID).
     query_access: ViewCache | None = None

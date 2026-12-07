@@ -1,9 +1,9 @@
 """GET /metrics: the app's Prometheus metrics, through prometheus_client.
 
-One CollectorRegistry per app (not the process-global one), on `app.state.metrics`. Open, as
-Prometheus expects: the frontend's nginx forwards `/api/` only, so the path is reachable inside
-the cluster and not from a browser. It holds request counts and times only; the assistant's
-usage metrics stay behind their token on /api/assistant/metrics.
+One CollectorRegistry per app (not the process-global one), on `app.state.metrics`; the
+assistant adds its usage metrics to the same one. No token, as Prometheus expects: the
+frontend's nginx forwards `/api/` only, so this path is reachable inside the cluster and not
+from a browser. Keep it outside `/api/`.
 No login, team or raw path in any metric: every label comes from a fixed set.
 """
 
@@ -21,6 +21,7 @@ router = APIRouter(include_in_schema=False)
 METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 
 
+# Sync, so it runs in the threadpool: the assistant's migration totals read SQL at each scrape.
 @router.get("/metrics")
 def metrics(request: Request) -> Response:
     encoder, content_type = choose_encoder(request.headers.get("accept", ""))

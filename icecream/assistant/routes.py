@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import logging
 import os
 import time
@@ -17,7 +16,6 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import ConfigDict, Field, model_validator
 from starlette.concurrency import run_in_threadpool
-from starlette.exceptions import HTTPException
 
 from icecream.actions.migrate import migrate
 from icecream.actions.reads import get_standard, get_team, open_rule
@@ -54,8 +52,6 @@ log = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/assistant", dependencies=[Depends(require_session)], include_in_schema=False
 )
-# Scraped by Prometheus with its own bearer token, so no session (A19).
-metrics_router = APIRouter(prefix="/api/assistant", include_in_schema=False)
 
 
 @router.get("/status")
@@ -414,28 +410,6 @@ async def create_from_card(
     return JSONResponse(migrated.model_dump(mode="json", by_alias=True))
 
 
-def _bearer_token_matches(request: Request, token: str) -> bool:
-    scheme, _, given = request.headers.get("authorization", "").partition(" ")
-    return scheme.lower() == "bearer" and hmac.compare_digest(
-        given.strip().encode(), token.encode()
-    )
-
-
-@metrics_router.get("/metrics")
-async def metrics(request: Request, runtime: RuntimeDep) -> Response:
-    """Assistant usage for Prometheus; off (404) unless ASSISTANT_METRICS_TOKEN is set."""
-    token = runtime.settings.metrics_token
-    if token is None:
-        raise HTTPException(404)
-    if not _bearer_token_matches(request, token.get_secret_value()):
-        return error_response(401, "unauthorized", "Invalid service token.")
-    # The migration totals read SQL.
-    body, content_type = await run_in_threadpool(
-        runtime.usage.expose, request.headers.get("accept")
-    )
-    return Response(body, media_type=content_type)
-
-
 def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None) -> None:
     """Build the runtime and add the routes; raises ValueError for a bad assistant configuration."""
     settings = AssistantSettings.from_env(os.environ if env is None else env)
@@ -455,7 +429,7 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
         admin=True,
         timeout=BACKTEST_TIMEOUT_S,
     )
-    usage = Usage(lambda: migration_counts(services.pool), services.clock)
+    usage = Usage(lambda: migration_counts(services.pool), services.clock, app.state.metrics)
     runtime = AssistantRuntime(
         settings,
         asyncio.Semaphore(settings.max_concurrency),
@@ -470,17 +444,14 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
     # LLM_BASE_URL (it may hold credentials) or the key.
     shared_log.info(
         "assistant.on",
-        "Assistant on: model {model}, token limit {token_limit} per model call, "
-        "dry run {dry_run}, metrics {metrics}",
+        "Assistant on: model {model}, token limit {token_limit} per model call, dry run {dry_run}",
         model=settings.llm_model,
         # The default applies when LLM_MAX_COMPLETION_TOKENS is unset: say which is in force.
         token_limit=settings.llm_max_completion_tokens or "not sent",
         dry_run="on" if settings.dry_run_enabled else "off",
-        metrics="on" if settings.metrics_token is not None else "off",
     )
     app.state.assistant = runtime
     app.include_router(router)
-    app.include_router(metrics_router)
 
     # Wrapped, not edited: Icecream's lifespan stays as it is, and the runtime closes after it.
     icecream_lifespan = app.router.lifespan_context
