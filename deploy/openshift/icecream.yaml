@@ -168,6 +168,19 @@ objects:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
                 capabilities: {drop: [ALL]}
+            # The official nginx exporter: reads nginx's counters over loopback (frontend:
+            # deploy/nginx.conf.template) and serves them as Prometheus metrics on /metrics.
+            - name: nginx-exporter
+              image: "${NGINX_EXPORTER_IMAGE}"
+              args: ["--nginx.scrape-uri=http://127.0.0.1:8081/stub_status"]
+              ports: [{name: metrics, containerPort: 9113}]
+              resources:
+                requests: {cpu: 10m, memory: 16Mi}
+                limits: {memory: 64Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
           volumes:
             - {name: tmp, emptyDir: {}}
             - {name: conf, emptyDir: {}}
@@ -181,6 +194,8 @@ objects:
       selector: {app: icecream-frontend}
       ports:
         - {name: http, port: 8080, targetPort: http}
+        # For Prometheus inside the cluster; the Route below names `http`, so it is not public.
+        - {name: metrics, port: 9113, targetPort: metrics}
 
   # The address people use. The old hosts are Routes to this same Service (legacy-route.yaml).
   - apiVersion: route.openshift.io/v1
@@ -202,6 +217,9 @@ parameters:
     required: true
   - name: FRONTEND_IMAGE
     description: icecream-frontend image by digest, <registry>/<repository>@sha256:<64 hex>.
+    required: true
+  - name: NGINX_EXPORTER_IMAGE
+    description: nginx/nginx-prometheus-exporter image (1.4.2) by digest, mirrored to the registry.
     required: true
   - name: HOST
     description: The address of Icecream, a host name without a scheme. The Route for it ends TLS.

@@ -24,6 +24,8 @@ log = logging.getLogger(__name__)
 BUCKETS = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 90.0, 120.0, 180.0, 240.0)
 WINDOWS = {"1d": 1, "7d": 7, "30d": 30}
 DAY_S = 86400.0
+# /metrics takes no token: however often it is asked, SQL is read at most this often.
+COUNTS_TTL_S = 15.0
 MIGRATION_COUNTS = """
 SELECT CASE WHEN created_via = N'assistant' THEN 'assistant' ELSE 'form' END AS via, COUNT(*) AS n
 FROM rule_migrations
@@ -54,7 +56,7 @@ class _Scraped(Collector):
             users.add_metric([window], sum(1 for t in last_turns if now - t < days * DAY_S))
         yield users
         try:
-            counts = self._usage.migration_counts()
+            counts = self._usage.cached_migration_counts()
         except Exception as exc:
             log.warning("[assistant] migration counts unavailable: %s", failure(exc))
             return
@@ -82,6 +84,8 @@ class Usage:
         # shortcut: in memory, so a restart starts the count again; move to SQL with EA-5's tables
         self.last_turn: dict[str, float] = {}
         self.metrics = metrics or CollectorRegistry()
+        self._counts: dict[str, int] = {}
+        self._counted_at = float("-inf")
         self._turns = Counter("assistant_turns", "Chat answers given.", registry=self.metrics)
         self._shown = Counter(
             "assistant_cards_shown", "Suggestion cards shown.", registry=self.metrics
@@ -104,6 +108,12 @@ class Usage:
             **{who: t for who, t in self.last_turn.items() if now - t < WINDOWS["30d"] * DAY_S},
             login: now,
         }
+
+    def cached_migration_counts(self) -> dict[str, int]:
+        now = self.clock()
+        if now - self._counted_at >= COUNTS_TTL_S:
+            self._counts, self._counted_at = self.migration_counts(), now
+        return self._counts
 
     def expose(self, accept: str | None) -> tuple[bytes, str]:
         """The scrape body and its content type, in the format Prometheus asked for."""

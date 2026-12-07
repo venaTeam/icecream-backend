@@ -40,6 +40,9 @@ nginx forwards `/api/` only, so Prometheus scrapes the backend Service inside th
 - `http_requests_total{method, route, status}` and `http_request_duration_seconds{method, route}`
   for every request. `route` is the route's template (`/api/rules/{uid}`), or `unmatched`;
   `method` is a standard method, or `other`.
+- The frontend pod has its own: the `nginx-exporter` container serves nginx's counters
+  (`nginx_http_requests_total`, `nginx_connections_*`) on the `icecream-frontend` Service, port
+  `9113`, path `/metrics`. The backend's are on the `icecream-backend` Service, port `3000`.
 - With the assistant on, its usage metrics too (`assistant_turns_total`, `alert_migrations_total`,
   ...): counts and answer times only, no login, team, message, answer, label or annotation.
 

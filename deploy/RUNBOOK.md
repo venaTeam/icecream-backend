@@ -1196,6 +1196,7 @@ The operator fills `values.env` in an editor. Replace every `example.internal` v
 ```text
 BACKEND_IMAGE=<from 6.1>
 FRONTEND_IMAGE=<from 6.4>
+NGINX_EXPORTER_IMAGE=<nginx/nginx-prometheus-exporter:1.4.2 mirrored to the registry, by digest>
 HOST=<I1>
 LEGACY_HOSTS=                  # I3: empty for this first deploy (D5 = no, 1.9); only section 10 reads it
 GRAFANA_URL=<I4>               # the integration Grafana confirmed in 1.9, exactly as used there

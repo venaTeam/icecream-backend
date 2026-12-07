@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "deploy" / "openshift"
 BACKEND = "icecream-backend"
 FRONTEND = "icecream-frontend"
+EXPORTER = "nginx-exporter"
 SECRET = "icecream-secrets"
 CONFIG = "icecream-config"
 # A secret setting's name: a token, a password, a secret, a key, or the SQL login.
@@ -141,13 +142,17 @@ def test_the_example_values_are_exactly_the_template_parameters() -> None:
 
 def test_both_images_are_taken_by_digest() -> None:
     values = _env_file("values.example.env")
-    for name in ("BACKEND_IMAGE", "FRONTEND_IMAGE"):
+    for name in ("BACKEND_IMAGE", "FRONTEND_IMAGE", "NGINX_EXPORTER_IMAGE"):
         assert re.search(r"@sha256:[0-9a-f]{64}$", values[name]), name
     template = _template()
     images = {
         c["name"]: c["image"] for name in (BACKEND, FRONTEND) for c in _pod(name)["containers"]
     }
-    assert images == {BACKEND: values["BACKEND_IMAGE"], FRONTEND: values["FRONTEND_IMAGE"]}
+    assert images == {
+        BACKEND: values["BACKEND_IMAGE"],
+        FRONTEND: values["FRONTEND_IMAGE"],
+        EXPORTER: values["NGINX_EXPORTER_IMAGE"],
+    }
     assert template["kind"] == "Template"
 
 
@@ -179,16 +184,24 @@ def test_the_backend_listens_where_the_template_says() -> None:
     assert _objects("Service")[BACKEND]["spec"]["ports"] == [
         {"name": "http", "port": port, "targetPort": "http"}
     ]
-    (frontend,) = _pod(FRONTEND)["containers"]
+    frontend, _exporter = _pod(FRONTEND)["containers"]
     assert _env(frontend)["BACKEND_URL"]["value"] == f"http://{BACKEND}:{port}"
 
 
 def test_the_frontend_listens_on_8080() -> None:
-    (frontend,) = _pod(FRONTEND)["containers"]
+    frontend, exporter = _pod(FRONTEND)["containers"]
     assert frontend["ports"] == [{"name": "http", "containerPort": 8080}]
     assert _objects("Service")[FRONTEND]["spec"]["ports"] == [
-        {"name": "http", "port": 8080, "targetPort": "http"}
+        {"name": "http", "port": 8080, "targetPort": "http"},
+        {"name": "metrics", "port": 9113, "targetPort": "metrics"},
     ]
+    # The exporter's /metrics is for the cluster: every Route names the `http` port.
+    assert exporter["name"] == EXPORTER
+    assert exporter["ports"] == [{"name": "metrics", "containerPort": 9113}]
+    for file in ("icecream.yaml", "legacy-route.yaml"):
+        raw = yaml.safe_load((DEPLOY / file).read_text("utf-8"))["objects"]
+        for route in (o for o in raw if o["kind"] == "Route"):
+            assert route["spec"]["port"] == {"targetPort": "http"}, file
 
 
 def test_the_secret_keys_are_the_secret_settings_the_code_reads() -> None:
@@ -362,12 +375,12 @@ def test_every_route_has_the_router_timeout() -> None:
 def test_both_containers_have_small_fixed_resources() -> None:
     raw = yaml.safe_load((DEPLOY / "icecream.yaml").read_text("utf-8"))["objects"]
     for deployment in (o for o in raw if o["kind"] == "Deployment"):
-        (container,) = deployment["spec"]["template"]["spec"]["containers"]
-        resources = container["resources"]
-        # CPU is requested, never limited; memory has both, as in alerts-bi-admin's templates.
-        assert set(resources["requests"]) == {"cpu", "memory"}
-        assert set(resources["limits"]) == {"memory"}
-        assert "${" not in str(resources)
+        for container in deployment["spec"]["template"]["spec"]["containers"]:
+            resources = container["resources"]
+            # CPU is requested, never limited; memory has both, as in alerts-bi-admin's templates.
+            assert set(resources["requests"]) == {"cpu", "memory"}
+            assert set(resources["limits"]) == {"memory"}
+            assert "${" not in str(resources)
 
 
 def test_the_runbook_names_bash_for_its_loop() -> None:

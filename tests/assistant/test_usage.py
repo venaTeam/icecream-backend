@@ -130,3 +130,19 @@ def test_a_failed_turn_is_not_counted(logged_in: TestClient, mock: respx.MockRou
     mock.post(LLM).respond(500, text="boom")
     assert logged_in.post("/api/assistant/chat", json=ask("hi")).status_code == 502
     assert b"assistant_turns_total 0.0" in scrape(logged_in)
+
+
+def test_the_migration_totals_read_sql_at_most_once_in_15_s() -> None:
+    clock, reads = FakeClock(), []
+
+    def counted() -> dict[str, int]:
+        reads.append(1)
+        return counts()
+
+    usage = Usage(counted, clock)
+    for _ in range(3):
+        assert value(usage, "alert_migrations_total", via="form") == 5
+    assert len(reads) == 1
+    clock.advance(15)
+    usage.expose(None)
+    assert len(reads) == 2
