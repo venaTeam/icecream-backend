@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from alerts_bi_shared.logging_setup import log
+
 from icecream.grafana.client import GrafanaClient
 from icecream.grafana.errors import GrafanaError
 from icecream.urls import quote_component
@@ -45,7 +47,16 @@ class AssistantGrafana(GrafanaClient):
         a successful answer is kept."""
         if self._open_source is None:
             settings = await self._get(SETTINGS_PATH, "read Grafana's edition")
-            self._open_source = (settings.get("buildInfo") or {}).get("edition") == OPEN_SOURCE
+            build = settings.get("buildInfo") or {}
+            self._open_source = build.get("edition") == OPEN_SOURCE
+            # Once per process: the backtest answer's form follows Grafana's version, so a
+            # mismatch can be told from the logs.
+            log.info(
+                "assistant.grafana",
+                "Grafana {version} ({edition})",
+                version=str(build.get("version") or "unknown"),
+                edition=str(build.get("edition") or "unknown"),
+            )
         return self._open_source
 
     async def datasource_permissions(self, uid: str) -> list[dict[str, Any]] | None:

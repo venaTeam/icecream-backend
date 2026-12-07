@@ -877,7 +877,9 @@ FRONTEND_SETTINGS = f"{GRAFANA}/api/frontend/settings"
 
 def mock_edition(mock: respx.MockRouter, edition: str = "Open Source") -> respx.Route:
     """Grafana's edition, as `/api/frontend/settings` gives it (12.3.0 OSS: "Open Source")."""
-    return mock.get(FRONTEND_SETTINGS).respond(json={"buildInfo": {"edition": edition}})
+    return mock.get(FRONTEND_SETTINGS).respond(
+        json={"buildInfo": {"edition": edition, "version": "13.2.4"}}
+    )
 
 
 # The dry run (behind ASSISTANT_DRY_RUN_ENABLED; with the service account, Yarin 2026-12-03)
@@ -1104,7 +1106,11 @@ def mock_evidence_rule(mock: respx.MockRouter) -> respx.Route:
 
 
 async def test_on_grafana_oss_the_folder_view_check_is_enough(
-    app: FastAPI, caller: Caller, backend: IcecreamBackend, mock: respx.MockRouter
+    app: FastAPI,
+    caller: Caller,
+    backend: IcecreamBackend,
+    mock: respx.MockRouter,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     preview = mock_evidence_rule(mock)
     checks = mock.get(url__startswith=DATASOURCE_PERMISSIONS).respond(404)  # OSS: no such API
@@ -1113,6 +1119,8 @@ async def test_on_grafana_oss_the_folder_view_check_is_enough(
     await fresh(app, caller).evidence("t1")  # the next turn: asks the API again, not the edition
     assert edition.call_count == 1
     assert preview.called and evidence.query_unavailable == "no_series"
+    # Grafana's version is logged with that one read.
+    assert capsys.readouterr().err.count("Grafana 13.2.4 (Open Source)") == 1
     # Only the real data source is asked about: never the expression engine.
     assert {c.request.url.path for c in checks.calls} == {"/api/access-control/datasources/prom"}
 

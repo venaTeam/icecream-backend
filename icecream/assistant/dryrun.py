@@ -45,6 +45,10 @@ def incidents(frame: dict[str, Any], rule_label_keys: set[str]) -> Incidents:
         runs: list[tuple[int, int]] = []
         start: int | None = None
         for index, state in enumerate(states):
+            # Grafana 13 sends each step as an object ({"previous": ..., "current": ...});
+            # Grafana 12 sends the state itself.
+            if isinstance(state, dict):
+                state = state.get("current")
             firing = state in FIRING
             if firing and start is None:
                 start = times[index]

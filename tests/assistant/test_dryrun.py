@@ -38,6 +38,36 @@ def test_incidents_are_runs_of_alerting_per_series_without_rule_labels() -> None
     }
 
 
+def test_grafana_13_steps_are_objects_with_the_current_state() -> None:
+    # Grafana 13.2.4: a json.RawMessage "line" field, each row {"previous": ..., "current": ...}.
+    # Grafana 12 sent the state as text; reading the object as a state raised TypeError.
+    states = run(".AAR.A")
+    lines = [
+        {"previous": previous, "current": current}
+        for previous, current in zip(["Normal", *states], states, strict=False)
+    ]
+    grafana_13 = {
+        "schema": {
+            "fields": [
+                {"name": "Time", "type": "time"},
+                {
+                    "name": "line",
+                    "type": "other",
+                    "typeInfo": {"frame": "json.RawMessage"},
+                    "labels": {"instance": "a", "severity": "critical"},
+                },
+            ]
+        },
+        "data": {"values": [[T0 + i * MIN for i in range(len(lines))], lines]},
+    }
+    assert incidents(grafana_13, {"severity"}) == incidents(
+        frame({"a": states}, {"severity": "critical"}), {"severity"}
+    )
+    assert incidents(grafana_13, {"severity"}) == {
+        (("instance", "a"),): [(T0 + MIN, T0 + 4 * MIN), (T0 + 5 * MIN, T0 + 6 * MIN)]
+    }
+
+
 def test_an_empty_frame_has_no_incidents() -> None:
     assert (
         incidents({"schema": {"fields": [{"name": "Time"}]}, "data": {"values": [[]]}}, set()) == {}
