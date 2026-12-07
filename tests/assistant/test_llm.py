@@ -198,6 +198,32 @@ def test_an_answer_cut_at_the_token_limit_is_kept_and_logged(
     assert [r.getMessage() for r in records] == ["[assistant] model answer cut at its token limit"]
 
 
+def test_an_empty_answer_at_the_limit_is_asked_again_with_twice_the_room(
+    mock: respx.MockRouter,
+) -> None:
+    # A reasoning model spent the whole limit on hidden reasoning.
+    empty = answer(None, {"prompt_tokens": 5, "completion_tokens": 512})
+    empty["choices"][0]["finish_reason"] = "length"
+    route = mock.post(LLM).mock(
+        side_effect=[
+            httpx.Response(200, json=empty),
+            httpx.Response(200, json=answer("ok", {"prompt_tokens": 5, "completion_tokens": 9})),
+        ]
+    )
+    reply = complete(model(512))
+    assert (reply.content, reply.cut) == ("ok", False)
+    assert reply.usage == {"prompt_tokens": 10, "completion_tokens": 521}
+    assert [json.loads(c.request.content)["max_tokens"] for c in route.calls] == [512, 1024]
+
+
+def test_a_second_empty_answer_is_not_asked_again(mock: respx.MockRouter) -> None:
+    empty = answer(None)
+    empty["choices"][0]["finish_reason"] = "length"
+    route = mock.post(LLM).respond(json=empty)
+    assert complete(model(512)).content is None
+    assert route.call_count == 2
+
+
 def test_no_key_still_sends_a_placeholder(mock: respx.MockRouter) -> None:
     route = mock.post(LLM).respond(json=ANSWER)
     complete(model(env={k: v for k, v in ASSISTANT_ENV.items() if k != "LLM_API_KEY"}))

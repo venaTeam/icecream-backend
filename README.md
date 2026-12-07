@@ -60,7 +60,7 @@ reads these, and the backend won't start when one is wrong:
 | `LLM_MODEL` | none, required | the model id |
 | `LLM_API_KEY` | unset | sent as the bearer key; never logged |
 | `LLM_TIMEOUT_MS` | `120000` | per model call, at least `1000` |
-| `LLM_MAX_COMPLETION_TOKENS` | `4096` | each model call's token limit; `0` = not sent |
+| `LLM_MAX_COMPLETION_TOKENS` | `16384` | each model call's token limit; `0` = not sent. The startup line `Assistant on` shows the one in force |
 | `LLM_MAX_TOKENS_FIELD` | `max_tokens` | the request field that carries the limit: `max_tokens` or `max_completion_tokens` |
 | `ASSISTANT_MAX_TOOL_STEPS` | `6` | model rounds with tools in one answer |
 | `ASSISTANT_MAX_TOOL_CALLS` | `16` | tool calls in one answer, over all rounds; the rest are refused unrun |
@@ -75,10 +75,14 @@ annotation.
 The per-person limits (one answer in flight, 20 context searches per 10 s) are kept in the
 process: they hold for one replica only. An answer stops when the person disconnects.
 
-When switching it on: each model call now sends a token limit (4096) by default, in
-`max_tokens`. OpenAI's reasoning models refuse that field and count their reasoning in the
-limit: for them set `LLM_MAX_TOKENS_FIELD=max_completion_tokens` (and a larger
-`LLM_MAX_COMPLETION_TOKENS` if answers come back cut).
+When switching it on: each model call sends a token limit (16384) by default, in
+`max_tokens`. OpenAI's reasoning models refuse that field: for them set
+`LLM_MAX_TOKENS_FIELD=max_completion_tokens`. Any reasoning model counts its hidden reasoning
+in the limit. An answer that comes back empty at the limit is asked for once more with twice
+the limit, inside the same `LLM_TIMEOUT_MS`; if it is still empty the person gets a 502, so
+raise `LLM_MAX_COMPLETION_TOKENS`. A reasoning model is also slow: `LLM_TIMEOUT_MS` and
+`ASSISTANT_TURN_DEADLINE_MS` may need raising with it, and the turn deadline must stay under
+nginx's `proxy_read_timeout` (300 s in the frontend's `deploy/nginx.conf.template`).
 
 The data-source check before a rule preview or dry run allows Grafana OSS by its edition
 (`/api/frontend/settings`, "Open Source"), where the permissions API is 404. On any other
@@ -102,7 +106,8 @@ The token limit goes in `max_tokens` by default, the field every compatible serv
 `max_completion_tokens` is OpenAI's newer name, which some servers reject or ignore. Set
 `LLM_MAX_TOKENS_FIELD=max_completion_tokens` only for OpenAI's reasoning models, which take nothing
 else. With `LLM_MAX_COMPLETION_TOKENS=0` neither is sent and the server's default applies; an
-answer cut at a limit is kept and logged as `model answer cut at its token limit`.
+answer cut at a limit is kept and logged as `model answer cut at its token limit`; an empty one
+is asked for once more with twice the limit.
 
 Servers differ in small ways the assistant absorbs: arguments sent as an object instead of JSON text
 are read; a call with no id, or a repeated id, gets its own; and arguments that are not a JSON object

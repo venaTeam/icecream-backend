@@ -44,7 +44,7 @@ def test_defaults() -> None:
     )
     assert settings.llm_api_key is None
     assert settings.metrics_token is None
-    assert (settings.llm_timeout_ms, settings.llm_max_completion_tokens) == (120000, 4096)
+    assert (settings.llm_timeout_ms, settings.llm_max_completion_tokens) == (120000, 16384)
     assert settings.max_tool_calls == 16
     assert settings.llm_max_tokens_field == "max_tokens"
     assert (settings.max_tool_steps, settings.max_concurrency) == (6, 4)

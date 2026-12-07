@@ -846,7 +846,7 @@ def test_each_model_call_is_capped_by_default(
     llm = mock.post(LLM).mock(return_value=llm_text("ok"))
     assert logged_in.post("/api/assistant/chat", json=ask("hi")).status_code == 200
     sent = json.loads(llm.calls.last.request.content)
-    assert sent["max_tokens"] == 4096 and "max_completion_tokens" not in sent
+    assert sent["max_tokens"] == 16384 and "max_completion_tokens" not in sent
 
 
 def test_a_turn_stops_when_the_person_leaves(
@@ -940,7 +940,10 @@ def test_mount_says_the_assistant_is_on_and_names_only_the_model(
     memory_app(settings)
     text = capsys.readouterr().err
     [line] = [line for line in text.splitlines() if "assistant.on" in line]
-    assert "Assistant on: model test-model, dry run off, metrics on" in line
+    assert (
+        "Assistant on: model test-model, token limit 16384 per model call, dry run off, metrics on"
+        in line
+    )
     assert "sk-LLMKEY-canary" not in text and "llm.test" not in text
 
 

@@ -26,10 +26,11 @@ class AssistantSettings:
     # SecretStr: neither this nor the metrics token shows in a repr or a log line.
     llm_api_key: SecretStr | None = None
     llm_timeout_ms: float = 120000
-    # A cap on each model reply (EA-4): the eval's biggest turn wrote 3.1k tokens over all its
-    # calls together, so 4096 per call leaves room for a real answer and bounds a steered one.
+    # A cap on each model reply (EA-4): it bounds a steered one. A reasoning model counts its
+    # hidden reasoning in it: in production one reply needed about 17k tokens and 4096 left
+    # every answer empty; a model that does not reason stops far below either.
     # Sent as LLM_MAX_TOKENS_FIELD. 0 = not sent.
-    llm_max_completion_tokens: int = 4096
+    llm_max_completion_tokens: int = 16384
     llm_max_tokens_field: str = "max_tokens"
     max_tool_steps: int = 6
     # Tool calls per turn, across all rounds (EA-4): the eval's busiest turn made 10 (a folder

@@ -466,8 +466,11 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
     # LLM_BASE_URL (it may hold credentials) or the key.
     shared_log.info(
         "assistant.on",
-        "Assistant on: model {model}, dry run {dry_run}, metrics {metrics}",
+        "Assistant on: model {model}, token limit {token_limit} per model call, "
+        "dry run {dry_run}, metrics {metrics}",
         model=settings.llm_model,
+        # The default applies when LLM_MAX_COMPLETION_TOKENS is unset: say which is in force.
+        token_limit=settings.llm_max_completion_tokens or "not sent",
         dry_run="on" if settings.dry_run_enabled else "off",
         metrics="on" if settings.metrics_token is not None else "off",
     )

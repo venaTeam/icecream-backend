@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 import openai
@@ -36,6 +36,8 @@ class ModelReply:
     content: str | None
     tool_calls: list[ToolCall]
     usage: dict[str, int]
+    # Stopped at the token limit (finish_reason "length").
+    cut: bool = False
 
 
 class ModelError(Exception):
@@ -78,6 +80,24 @@ class ChatModel:
         timeout_s: float,
     ) -> ModelReply:
         limit = self._max_completion_tokens if self._max_completion_tokens > 0 else None
+        reply = await self._complete(messages, tools, timeout_s, limit)
+        # A reasoning model can spend the whole limit on hidden reasoning and say nothing:
+        # ask once more with twice the room. The caller's timeout covers both calls.
+        if limit and reply.cut and not reply.tool_calls and not (reply.content or "").strip():
+            log.warning("[assistant] empty answer at the token limit: retrying with %d", limit * 2)
+            again = await self._complete(messages, tools, timeout_s, limit * 2)
+            keys = {*reply.usage, *again.usage}
+            usage = {k: reply.usage.get(k, 0) + again.usage.get(k, 0) for k in keys}
+            reply = replace(again, usage=usage)
+        return reply
+
+    async def _complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        timeout_s: float,
+        limit: int | None,
+    ) -> ModelReply:
         field = self._max_tokens_field
         # Raised `from None` throughout: the SDK's own text can carry the model's error body.
         try:
@@ -121,7 +141,8 @@ def _arguments(value: Any) -> str:
 def _parse(completion: Any) -> ModelReply:
     choice = completion.choices[0]
     message = choice.message
-    if getattr(choice, "finish_reason", None) == "length":
+    cut = getattr(choice, "finish_reason", None) == "length"
+    if cut:
         log.warning("[assistant] model answer cut at its token limit")
     calls: list[ToolCall] = []
     for index, call in enumerate(message.tool_calls or []):
@@ -141,4 +162,4 @@ def _parse(completion: Any) -> ModelReply:
     usage = {
         key: value for key in USAGE_KEYS if isinstance(value := getattr(raw_usage, key, None), int)
     }
-    return ModelReply(content if isinstance(content, str) else None, calls, usage)
+    return ModelReply(content if isinstance(content, str) else None, calls, usage, cut)
