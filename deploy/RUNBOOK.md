@@ -41,11 +41,10 @@ The backend uses the shared library `alerts_bi_shared` 0.1.11 as a wheel in `ven
   `LOG_FORWARD_URL=http://alerts-bi-logs:9880`. Without the collector, Icecream still works and
   logs `log.forward_failed` (backend: `deploy/openshift/icecream.yaml`, `deploy/openshift/README.md`).
 
-### Optional: the label-injection build (`feat/label-injection`)
+### Label injection (part of `main` since 2026-12-07)
 
-`main` is the build this runbook deploys. The branch `feat/label-injection`, in **both**
-`venaTeam/icecream-backend` (head `1662ed0` plus the merge of `main`) and `venaTeam/icecream-frontend`
-(head `689e75d`), adds only assistant behaviour:
+`main`, the build this runbook deploys, includes the former branch `feat/label-injection` of **both**
+Icecream repos. It adds only assistant behaviour:
 
 - When asked to migrate a v1 rule, the assistant previews the rule's query once
   (Grafana `POST /api/v1/eval`) and fills a field with `{{ $labels.<label> }}` first, when that label is
@@ -56,10 +55,7 @@ The backend uses the shared library `alerts_bi_shared` 0.1.11 as a wheel in `ven
   people ask at once. A preview is kept in memory until the rule is edited or the backend restarts. The
   per-person folder View and data-source Query checks still run on every use.
 
-No new setting, secret, table or migration. To deploy it instead of `main`, check out
-`feat/label-injection` in **both** Icecream repos in section 2 and build them in section 6; every other
-step is the same. It matters only when the assistant is on (D4 = yes). To go back, redeploy `main`
-(section 11.1).
+No new setting, secret, table or migration. It matters only when the assistant is on (D4 = yes).
 
 ### The order of the work
 

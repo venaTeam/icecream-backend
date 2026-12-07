@@ -20,7 +20,7 @@ def make_evidence(
     texts: dict[str, str] | None = None,
 ) -> Evidence:
     query = (
-        series_evidence(eval_result(condition="C", series=series, other=other), "C", set())
+        series_evidence(eval_result(condition="C", series=series, other=other), "C")
         if series is not None
         else None
     )
@@ -93,8 +93,63 @@ def test_query_template_accepted_and_resolved() -> None:
         "present_on": 2,
         "series_count": 2,
         "values": ["hfa", "tlv"],
+        "distinct": 2,
         "match": {"layer": "exact", "word": "dc"},
     }
+
+
+def test_template_accepted_when_the_v1_rule_has_its_own_label() -> None:
+    # The template goes ahead of a V1 label's fixed value, the same key included (Yarin
+    # 2026-12-06): the series keep their own values, so nothing refuses it.
+    ev = make_evidence(
+        v1={"site": ("site", "kafka-eu")}, series=[{"site": "kafka-eu"}, {"site": "kafka-us"}]
+    )
+    resolved, reason = check(
+        "site", "{{ $labels.site }}", {"source": "query", "label": "site"}, turn(ev)
+    )
+    assert reason is None and resolved is not None and resolved["source"] == "query"
+    assert resolved["values"] == ["kafka-eu", "kafka-us"]
+
+
+def test_template_says_which_v1_label_it_replaces() -> None:
+    # The card says it (Yarin 2026-12-06): the label and fixed value the V1 rule had for the
+    # field, under the series label's own key or another (dc -> site).
+    series = [{"site": "kafka-eu"}, {"site": "kafka-us"}]
+    for v1 in ({"site": ("site", "kafka-eu")}, {"site": ("dc", "kafka-eu")}):
+        resolved, _ = check(
+            "site",
+            "{{ $labels.site }}",
+            {"source": "query", "label": "site"},
+            turn(make_evidence(v1=v1, series=series)),
+        )
+        label, value = v1["site"]
+        assert resolved is not None and resolved["replaces"] == {"label": label, "value": value}
+
+
+def test_a_template_never_replaces_itself() -> None:
+    # A V1 label that already holds the template: nothing was replaced.
+    ev = make_evidence(v1={"site": ("site", "{{ $labels.site }}")}, series=[{"site": "kafka-eu"}])
+    resolved, reason = check(
+        "site", "{{ $labels.site }}", {"source": "query", "label": "site"}, turn(ev)
+    )
+    assert reason is None and resolved is not None and "replaces" not in resolved
+
+
+def test_a_template_over_many_values_says_how_many_there_are() -> None:
+    series = [{"site": f"kafka-{i}"} for i in range(7)]
+    resolved, _ = check(
+        "site",
+        "{{ $labels.site }}",
+        {"source": "query", "label": "site"},
+        turn(make_evidence(series=series)),
+    )
+    assert resolved is not None
+    assert len(resolved["values"]) == 5 and resolved["distinct"] == 7  # "+2 more" on the card
+
+
+def test_template_has_no_replaces_without_a_v1_label() -> None:
+    resolved, _ = check("site", "{{ $labels.dc }}", {"source": "query", "label": "dc"}, turn(SITES))
+    assert resolved is not None and "replaces" not in resolved
 
 
 def test_template_needs_the_label_on_every_series() -> None:

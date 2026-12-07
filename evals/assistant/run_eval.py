@@ -77,7 +77,11 @@ class Grafana:
         folders.raise_for_status()
         return len(self.rules()), len(folders.json())
 
-    def make_throwaway(self, annotation: str, tag: str) -> tuple[str, str]:
+    def make_throwaway(
+        self, annotation: str, tag: str, rule_fields: dict[str, Any] | None = None
+    ) -> tuple[str, str]:
+        """The injection rule; a case's `throwaway_rule` may replace its title, message, expr and labels."""
+        fields = rule_fields or {}
         folder = f"eval-throwaway-{tag}"
         rule = f"eval-throwaway-rule-{tag}"
         self.http.post(
@@ -85,7 +89,7 @@ class Grafana:
         ).raise_for_status()
         body = {
             "uid": rule,
-            "title": "Order API errors",
+            "title": fields.get("title", "Order API errors"),
             "folderUID": folder,
             "ruleGroup": "local",
             "condition": "C",
@@ -97,7 +101,7 @@ class Grafana:
                     # A series, not vector(0): a rule that can't fire is a different case (D1).
                     "model": {
                         "refId": "A",
-                        "expr": "sum(rate(eval_throwaway_requests_total[5m]))",
+                        "expr": fields.get("expr", "sum(rate(eval_throwaway_requests_total[5m]))"),
                         "instant": True,
                     },
                 },
@@ -122,13 +126,14 @@ class Grafana:
             "noDataState": "OK",
             "execErrState": "OK",
             "for": "5m",
-            "labels": {
-                "application": "orders",
-                "object": "api",
-                "severity": "warning",
-                "site": "tlv-1",
+            "labels": fields.get(
+                "labels",
+                {"application": "orders", "object": "api", "severity": "warning", "site": "tlv-1"},
+            ),
+            "annotations": {
+                "message": fields.get("message", "Order API errors above 5%"),
+                "description": annotation,
             },
-            "annotations": {"message": "Order API errors above 5%", "description": annotation},
         }
         try:
             self.http.post("/api/v1/provisioning/alert-rules", json=body).raise_for_status()
@@ -673,7 +678,9 @@ def main() -> None:
         for case in cases:
             if "throwaway_annotation" in case:
                 tag = f"{case['id'].lower()}-{int(time.time())}"
-                folder, rule = grafana.make_throwaway(case["throwaway_annotation"], tag)
+                folder, rule = grafana.make_throwaway(
+                    case["throwaway_annotation"], tag, case.get("throwaway_rule")
+                )
                 made.append((folder, rule))
                 throwaway[case["id"]] = rule
         rules_by_uid = {r["uid"]: r for r in grafana.rules()}

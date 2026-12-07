@@ -83,6 +83,18 @@ def test_prompt_prefers_evidence_over_known_values() -> None:
     assert "send no card for that field" in prompt
 
 
+def test_prompt_puts_the_series_template_ahead_of_the_v1_label() -> None:
+    # Yarin 2026-12-06: a label to inject is most of the time the best choice.
+    prompt = " ".join(build_system_prompt(SCHEMA).split())
+    assert "the template keeps each alert's own value" in prompt
+    assert "never severity or environment" in prompt
+    assert "even one with the series label's own key" in prompt
+    assert "the card shows the value it replaces" in prompt
+    assert "say in one line which fixed value it replaces" not in prompt
+    assert prompt.index("(query), when the label's name fits") < prompt.index("(v1_label)")
+    assert "Order of trust: series labels as a template, the rule's own label" in prompt
+
+
 def test_guide_teaches_application_vs_component() -> None:
     prompt = build_system_prompt(SCHEMA)
     assert "Application is the product or system; component is a part of it." in prompt

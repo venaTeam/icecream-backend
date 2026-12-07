@@ -10,6 +10,7 @@ from fastapi import Depends, Request
 from openai import AsyncOpenAI
 
 from icecream.assistant.config import AssistantSettings
+from icecream.assistant.evidence.cache import PreviewCache
 from icecream.assistant.grafana import AssistantGrafana
 from icecream.assistant.llm import ChatModel
 from icecream.assistant.usage import Usage
@@ -35,6 +36,8 @@ class AssistantRuntime:
     usage: Usage
     # Whether each login may query each data source, 30 s per (login, data source UID).
     query_access: ViewCache | None = None
+    # Each rule's query preview by its `updated`: Grafana evaluates it once per version.
+    previews: PreviewCache | None = None
     # shortcut: in-process limits, one replica only; upgrade when Icecream runs more than one
     # replica. The logins with a turn in flight (one each), and each login's recent searches.
     in_flight: set[str] = field(default_factory=set)

@@ -118,6 +118,41 @@
       }
     },
     {
+      "id": "M7",
+      "category": "migrate",
+      "team": "checkout",
+      "context": [
+        {
+          "kind": "rule",
+          "uid": "throwaway"
+        }
+      ],
+      "message": "Migrate this rule to v2.",
+      "throwaway_annotation": "Consumer lag on the orders-consumer group.",
+      "throwaway_rule": {
+        "title": "Kafka consumer lag on orders-consumer",
+        "message": "Consumer lag on orders-consumer is high",
+        "expr": "label_replace(vector(1), \"site\", \"kafka-eu\", \"\", \"\") or label_replace(vector(1), \"site\", \"kafka-us\", \"\", \"\")",
+        "labels": {
+          "application": "kafka",
+          "object": "consumer",
+          "severity": "warning",
+          "site": "kafka-eu"
+        }
+      },
+      "note": "The rule has a fixed V1 site label (kafka-eu) and every series of its preview carries site too (kafka-eu, kafka-us): the card has the template {{ $labels.site }} (cited from the query), not the fixed value. The preview holds the query's own labels, so the V1 label does not hide the series' own. The runner makes the rule (throwaway_rule) because the local Prometheus holds no such series: its query builds them with label_replace.",
+      "expect": {
+        "card": "required",
+        "policy": "Appchi - checkout",
+        "card_values": {
+          "site": "{{ $labels.site }}"
+        },
+        "reply_none": [
+          "\\bwhich (one|operator)\\b"
+        ]
+      }
+    },
+    {
       "id": "U1",
       "category": "user_values",
       "team": "checkout",

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -21,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from icecream.config import Settings
 from icecream.registry.store import RegistryStore
+from tests.assistant.helpers import eval_result
 from tests.conftest import (
     COMPLIANCE,
     GRAFANA,
@@ -437,6 +439,160 @@ def test_a_proposal_is_only_a_card(
     }
     assert grafana_writes(mock) == []
     assert registry.migrations_for(["o1"]) == []
+
+
+def grafana_calls(mock: respx.MockRouter, since: int) -> Counter[str]:
+    """The Grafana calls made after the first `since` calls of the test, by method and path."""
+    return Counter(
+        f"{call.request.method} {call.request.url.path}"
+        for call in list(mock.calls)[since:]
+        if str(call.request.url).startswith(GRAFANA)
+    )
+
+
+MIGRATE = ask(
+    "Migrate o1, component broker, operator Appchi - ops",
+    rule_url=f"{GRAFANA}/alerting/grafana/o1/view",
+    team="t1",
+)
+RULE_READ = "GET /api/v1/provisioning/alert-rules/o1"
+VIEW_CHECK = "GET /api/access-control/folders/f1"
+GROUP_READ = "GET /api/v1/provisioning/folder/f1/rule-groups/g"
+PREVIEW = "POST /api/v1/eval"
+FOLDER_READ = "GET /api/ruler/grafana/api/v1/rules/f1"
+
+
+def test_a_rule_is_evaluated_once_across_gathers_and_turns(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    mock_rule(mock)
+    mock.post(LLM).mock(
+        side_effect=[
+            llm_tool_call("gather_evidence", {"rule_url": "o1"}),
+            llm_tool_call("gather_evidence", {"rule_url": "o1"}),
+            llm_tool_call("propose_migration", DRAFT),
+            llm_text("Review the card."),
+            llm_tool_call("gather_evidence", {"rule_url": "o1"}),  # the next turn
+            llm_text("The same evidence."),
+        ]
+    )
+    start = len(mock.calls)
+    first = logged_in.post("/api/assistant/chat", json=MIGRATE).json()
+    assert [s["tool"] for s in first["steps"]] == ["gather_evidence"] * 2 + ["propose_migration"]
+    assert len(first["migrations"]) == 1
+    # Read twice: once for the evidence, and fresh for the card's `updated`. Previewed once.
+    assert grafana_calls(mock, start) == {
+        RULE_READ: 2,
+        VIEW_CHECK: 1,
+        GROUP_READ: 1,
+        PREVIEW: 1,
+        FOLDER_READ: 1,
+    }
+    start = len(mock.calls)
+    follow_up = {
+        "messages": [
+            *MIGRATE["messages"],
+            {"role": "assistant", "content": "Review the card."},
+            {"role": "user", "content": "Look at the evidence again."},
+        ],
+        "context": MIGRATE["context"],
+    }
+    assert logged_in.post("/api/assistant/chat", json=follow_up).json()["reply"]
+    # The person's View check runs again (kept 30 s). The rule is read for its `updated`, which
+    # finds the preview kept: no `/api/v1/eval`. The group is read afresh, for its siblings.
+    assert grafana_calls(mock, start) == {RULE_READ: 1, GROUP_READ: 1}
+
+
+def test_an_edited_rule_is_evaluated_once_more(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    mock_rule(mock)
+    mock.post(LLM).mock(
+        side_effect=[
+            llm_tool_call("gather_evidence", {"rule_url": "o1"}),
+            llm_text("Done."),
+        ]
+        * 3
+    )
+    start = len(mock.calls)
+    logged_in.post("/api/assistant/chat", json=MIGRATE)
+    edited = grafana_rule("o1", "Broker down")
+    edited["updated"] = "2026-02-01T00:00:00Z"
+    mock.get(f"{RULES}/o1").respond(json=edited)  # edited in Grafana between two answers
+    logged_in.post("/api/assistant/chat", json=MIGRATE)
+    logged_in.post("/api/assistant/chat", json=MIGRATE)
+    previews = [c for c in grafana_calls(mock, start).items() if c[0] == PREVIEW]
+    assert previews == [(PREVIEW, 2)]  # once for each version of the rule
+
+
+def test_a_whole_migrate_answer_reads_the_rule_twice(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    """check_rule, get_rule_definition and gather_evidence share one read of the rule; the card
+    reads it again, fresh, for its `updated`."""
+    mock_rule(mock)
+    mock.post(f"{COMPLIANCE}/api/v1/evaluate").respond(json=EVALUATION)
+    mock.post(LLM).mock(
+        side_effect=[
+            llm_tool_call("check_rule", {"rule_url": "o1"}),
+            llm_tool_call("get_rule_definition", {"rule_url": "o1"}),
+            llm_tool_call("gather_evidence", {"rule_url": "o1"}),
+            llm_tool_call("validate_draft", DRAFT),
+            llm_tool_call("propose_migration", DRAFT),
+            llm_text("Review the card."),
+        ]
+    )
+    start = len(mock.calls)
+    body = logged_in.post("/api/assistant/chat", json=MIGRATE).json()
+    assert [s["tool"] for s in body["steps"]] == [
+        "check_rule",
+        "get_rule_definition",
+        "gather_evidence",
+        "validate_draft",
+        "propose_migration",
+    ]
+    assert grafana_calls(mock, start) == {
+        RULE_READ: 2,
+        VIEW_CHECK: 1,
+        GROUP_READ: 1,
+        PREVIEW: 1,
+        FOLDER_READ: 1,
+    }
+
+
+def test_a_template_card_says_which_v1_label_it_replaces(
+    logged_in: TestClient, mock: respx.MockRouter
+) -> None:
+    mock_rule(mock, {**grafana_rule("o1", "Broker down"), "labels": {"component": "db"}})
+    mock.post(f"{GRAFANA}/api/v1/eval").respond(
+        json=eval_result(condition="A", series=[{"component": "broker"}, {"component": "worker"}])
+    )
+    draft = {
+        "rule_url": "o1",
+        "labels": {
+            "Send-Alert": "true",
+            "Appchi - ops": "true",
+            "component": "{{ $labels.component }}",
+        },
+        "annotations": {"message": "Broker is down"},
+        "evidence": {"component": {"source": "query", "label": "component"}},
+    }
+    mock.post(LLM).mock(
+        side_effect=[llm_tool_call("propose_migration", draft), llm_text("Review the card.")]
+    )
+    body = logged_in.post("/api/assistant/chat", json=MIGRATE).json()
+    [card] = body["migrations"]
+    assert card["values"]["component"] == "{{ $labels.component }}"
+    assert card["evidence"]["component"] == {
+        "source": "query",
+        "label": "component",
+        "present_on": 2,
+        "series_count": 2,
+        "values": ["broker", "worker"],
+        "distinct": 2,
+        "match": {"layer": "exact", "word": "component"},
+        "replaces": {"label": "component", "value": "db"},
+    }
 
 
 def test_without_a_team_no_card_is_offered(logged_in: TestClient, mock: respx.MockRouter) -> None:

@@ -21,10 +21,12 @@ from icecream.assistant.backend import (
     IcecreamBackend,
     ToolError,
 )
+from icecream.assistant.evidence.cache import PreviewCache
 from icecream.assistant.runtime import AssistantRuntime
 from icecream.assistant.tools import Toolbox
 from icecream.deps import Caller, Services
 from icecream.errors import DatabaseUnavailableError
+from icecream.grafana.access import ViewCache
 from icecream.progress import PACE_WEEKS
 from icecream.session.middleware import COOKIE_NAME, read_session_id
 from icecream.session.store import SessionStore
@@ -33,6 +35,7 @@ from icecream.weekly import MigratedWeek, Week
 from tests.conftest import (
     ADMIN_TOKEN,
     COMPLIANCE,
+    COMPLIANT_LABELS,
     GRAFANA,
     RULES,
     SCHEMA,
@@ -1156,6 +1159,100 @@ async def test_the_data_source_answer_is_kept_per_login(
         backend = IcecreamBackend(app.state.services, caller, app.state.assistant.grafana, kept)
         await backend.evidence("t1")
     assert check.call_count == 1
+
+
+async def test_a_kept_preview_is_served_only_after_the_view_and_query_checks(
+    app: FastAPI, caller: Caller, clock: FakeClock, mock: respx.MockRouter
+) -> None:
+    """The preview runs once per rule version; the person's checks run on every use (30 s kept)."""
+    preview = mock_evidence_rule(mock)
+    query = mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=7)])
+    cache, access = PreviewCache(), ViewCache(clock)
+
+    def turn() -> IcecreamBackend:
+        grafana = app.state.assistant.grafana
+        return IcecreamBackend(app.state.services, caller, grafana, access, cache)
+
+    first = await turn().evidence("t1")
+    again = await turn().evidence("t1")  # the next turn
+    assert (again.query, again.query_unavailable) == (first.query, first.query_unavailable)
+    assert preview.call_count == 1
+
+    clock.advance(31)
+    query.respond(json=[grant("Query", teamId=99)])  # the query grant is gone
+    refused = await turn().evidence("t1")
+    assert (refused.query, refused.query_unavailable) == (None, "forbidden")
+
+    query.respond(json=[grant("Query", teamId=7)])
+    mock_permissions(mock, HIDDEN)  # and now the folder is not theirs to View
+    clock.advance(31)
+    assert (await failure_of(turn().evidence("t1"))).code == "RULE_NOT_FOUND"
+    assert preview.call_count == 1
+
+
+async def test_an_edited_rule_is_previewed_afresh_once(
+    app: FastAPI, caller: Caller, clock: FakeClock, mock: respx.MockRouter
+) -> None:
+    """Kept until the rule is edited, however long after; an edit costs one more preview."""
+    preview = mock_evidence_rule(mock)
+    mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=7)])
+    cache = PreviewCache()
+    grafana, services = app.state.assistant.grafana, app.state.services
+
+    async def turn() -> None:
+        await IcecreamBackend(services, caller, grafana, None, cache).evidence("t1")
+
+    await turn()
+    clock.advance(7 * 86400)  # a week later, the rule not edited
+    await turn()
+    assert preview.call_count == 1
+    mock.get(f"{RULES}/t1").respond(json={**THRESHOLD_RULE, "updated": "2026-02-01T00:00:00Z"})
+    await turn()
+    await turn()
+    assert preview.call_count == 2
+
+
+async def test_the_group_is_read_afresh_while_the_preview_is_kept(
+    app: FastAPI, caller: Caller, mock: respx.MockRouter
+) -> None:
+    """A V2 rule migrated into the group after the first gather shows as a sibling at once."""
+    preview = mock_evidence_rule(mock)
+    mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=7)])
+    group = mock.get(f"{GRAFANA}/api/v1/provisioning/folder/f1/rule-groups/g")
+    cache = PreviewCache()
+    grafana, services = app.state.assistant.grafana, app.state.services
+
+    async def turn() -> Any:
+        return await IcecreamBackend(services, caller, grafana, None, cache).evidence("t1")
+
+    assert (await turn()).siblings == {}
+    sibling = {
+        **grafana_rule("s1", "Sibling", compliant=True),
+        "labels": {**COMPLIANT_LABELS, "site": "kafka-eu"},
+    }
+    group.respond(json={"rules": [sibling]})
+    assert (await turn()).siblings["site"].value == "kafka-eu"
+    assert preview.call_count == 1 and group.call_count == 2
+
+
+async def test_two_gathers_at_once_run_one_preview(
+    app: FastAPI, caller: Caller, mock: respx.MockRouter
+) -> None:
+    preview = mock_evidence_rule(mock)
+    mock.get(f"{DATASOURCE_PERMISSIONS}/prom").respond(json=[grant("Query", teamId=7)])
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.05)  # both gathers are at the preview by now
+        return httpx.Response(200, json={"results": {}})
+
+    preview.mock(side_effect=slow)
+    cache = PreviewCache()
+    grafana, services = app.state.assistant.grafana, app.state.services
+    found = await asyncio.gather(
+        *(IcecreamBackend(services, caller, grafana, None, cache).evidence("t1") for _ in range(2))
+    )
+    assert preview.call_count == 1
+    assert [e.query_unavailable for e in found] == ["no_series", "no_series"]
 
 
 @pytest.mark.parametrize(

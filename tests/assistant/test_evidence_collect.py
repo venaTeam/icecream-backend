@@ -71,7 +71,8 @@ async def test_preview_uses_the_service_account(
     body = route.calls.last.request.read()
     assert b'"condition":"C"' in body.replace(b" ", b"")
     assert evidence.rule_uid == "o1"
-    assert evidence.query is not None and set(evidence.query.labels) == {"dc"}
+    # The series' own labels, a `team` the rule also has as its own label included.
+    assert evidence.query is not None and set(evidence.query.labels) == {"dc", "team"}
     assert evidence.query_unavailable is None
     assert evidence.v1_labels == {"component": ("object", "db")}
     assert evidence.texts["title"] == "[EU] checkout down"
