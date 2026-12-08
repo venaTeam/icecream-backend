@@ -32,6 +32,7 @@ from icecream.jsonio import BodyLimitMiddleware
 from icecream.logs import configure
 from icecream.metrics import MetricsMiddleware
 from icecream.registry.store import RegistryStore, SqlRegistry
+from icecream.requests import RequestStore, SqlRequests
 from icecream.routes import (
     auth,
     backtest,
@@ -77,6 +78,7 @@ def create_app(
     clock: Callable[[], float] = time.time,
     sessions: SessionStore | None = None,
     registry: RegistryStore | None = None,
+    requests: RequestStore | None = None,
     pool: WebDatabasePool | None = None,
 ) -> FastAPI:
     if settings is None:
@@ -91,6 +93,8 @@ def create_app(
 
     if registry is None:
         registry = SqlRegistry(sql_pool, clock)
+    if requests is None:
+        requests = SqlRequests(sql_pool, clock)
     if sessions is None:
         sessions = SqlSessionStore(sql_pool, settings, clock)
 
@@ -113,6 +117,7 @@ def create_app(
         settings=settings,
         pool=sql_pool,
         registry=registry,
+        requests=requests,
         rule_changes=RuleChanges(sql_pool, clock),
         teams=TeamStore(sql_pool, settings.grafana_url, clock),
         weekly=WeeklyReader(sql_pool),

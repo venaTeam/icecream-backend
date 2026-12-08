@@ -18,6 +18,7 @@ from icecream.grafana.access import ViewCache
 from icecream.grafana.client import GrafanaClient
 from icecream.grafana.rule_cache import TeamRuleCache
 from icecream.registry.store import RegistryStore
+from icecream.requests import RequestStore
 from icecream.session.middleware import STATE_KEY, SessionContext
 from icecream.session.recheck import SessionRechecker
 from icecream.session.store import SessionData, SessionStore
@@ -33,6 +34,7 @@ class Services:
     settings: Settings
     pool: WebDatabasePool
     registry: RegistryStore
+    requests: RequestStore
     rule_changes: RuleChanges
     teams: TeamStore
     weekly: WeeklyReader

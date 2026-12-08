@@ -19,9 +19,10 @@ from sqlalchemy.exc import ProgrammingError
 from icecream.config import Settings
 from icecream.main import create_app
 from icecream.registry.store import RegistryStore
+from icecream.requests import RequestStore
 from icecream.session.middleware import COOKIE_NAME
 from icecream.session.store import SessionStore
-from tests.fakes import MemoryRegistry, MemorySessionStore
+from tests.fakes import MemoryRegistry, MemoryRequests, MemorySessionStore
 
 GRAFANA = "http://grafana.test"
 COMPLIANCE = "http://compliance.test"
@@ -122,14 +123,16 @@ def memory_app(
     clock: Callable[[], float] = time.time,
     pool: FakePool | None = None,
     registry: RegistryStore | None = None,
+    requests: RequestStore | None = None,
 ) -> FastAPI:
-    """`create_app` with sessions and the registry in memory and a fake SQL pool: no unit test
-    reaches SQL Server."""
+    """`create_app` with sessions, the registry and the requests in memory and a fake SQL pool: no
+    unit test reaches SQL Server."""
     return create_app(
         settings,
         clock=clock,
         sessions=MemorySessionStore(settings, clock),
         registry=registry or MemoryRegistry(clock),
+        requests=requests or MemoryRequests(clock),
         pool=fake_pool(pool),
     )
 
@@ -186,6 +189,12 @@ def client(app: FastAPI, mock: respx.MockRouter) -> Iterator[TestClient]:
 def registry(app: FastAPI) -> RegistryStore:
     registry: RegistryStore = app.state.services.registry
     return registry
+
+
+@pytest.fixture
+def requests(app: FastAPI) -> RequestStore:
+    requests: RequestStore = app.state.services.requests
+    return requests
 
 
 @pytest.fixture

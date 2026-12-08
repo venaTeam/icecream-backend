@@ -12,8 +12,15 @@ from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, suppress
 
 from icecream.config import Settings
-from icecream.errors import RegistryUnavailableError
+from icecream.errors import ApiError, RegistryUnavailableError
 from icecream.registry.store import SOURCE, MigrationRow
+from icecream.requests import (
+    ALREADY_REQUESTED,
+    LIST_LIMIT,
+    Draft,
+    MigrationRequest,
+    RequestState,
+)
 from icecream.session.store import (
     SESSION_ID_BYTES,
     SessionData,
@@ -208,3 +215,92 @@ class MemoryRegistry:
                 or (row.created_via == "clone-and-delete" and row.folder_uid in folders)
             )
         ]
+
+
+class MemoryRequests:
+    """A RequestStore in a list, as `SqlRequests` answers it."""
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._rows: list[MigrationRequest] = []
+
+    def send(
+        self,
+        *,
+        rule_uid: str,
+        rule_title: str,
+        folder_uid: str,
+        from_team_id: str,
+        to_team_id: str,
+        asked: Draft,
+        note: str | None,
+        by: str,
+    ) -> MigrationRequest:
+        # The filtered unique index of `migration_requests`.
+        if rule_uid in self.open_for([rule_uid]):
+            raise ApiError(409, "already_requested", ALREADY_REQUESTED)
+        row = MigrationRequest(
+            id=len(self._rows) + 1,
+            rule_uid=rule_uid,
+            rule_title=rule_title,
+            folder_uid=folder_uid,
+            from_team_id=from_team_id,
+            to_team_id=to_team_id,
+            state="requested",
+            asked=asked,
+            final=None,
+            note=note,
+            requested_by=by,
+            requested_at=utc_naive(self._clock()),
+            decided_by=None,
+            decided_at=None,
+            reason=None,
+            copy_uid=None,
+        )
+        self._rows.append(row)
+        return row
+
+    def get(self, request_id: int) -> MigrationRequest | None:
+        return next((row for row in self._rows if row.id == request_id), None)
+
+    def sent_by(self, team_id: str) -> list[MigrationRequest]:
+        return [row for row in reversed(self._rows) if row.from_team_id == team_id][:LIST_LIMIT]
+
+    def received_by(self, team_id: str) -> list[MigrationRequest]:
+        return [row for row in reversed(self._rows) if row.to_team_id == team_id][:LIST_LIMIT]
+
+    def waiting_for(self, team_id: str) -> int:
+        return sum(
+            1 for row in self._rows if row.to_team_id == team_id and row.state == "requested"
+        )
+
+    def open_for(self, rule_uids: Collection[str]) -> dict[str, MigrationRequest]:
+        return {
+            row.rule_uid: row
+            for row in self._rows
+            if row.state == "requested" and row.rule_uid in rule_uids
+        }
+
+    def close(
+        self,
+        request_id: int,
+        state: RequestState,
+        *,
+        by: str,
+        reason: str | None = None,
+        final: Draft | None = None,
+        copy_uid: str | None = None,
+    ) -> bool:
+        row = self.get(request_id)
+        if row is None or row.state != "requested":
+            return False
+        self._rows[self._rows.index(row)] = dataclasses.replace(
+            row,
+            state=state,
+            decided_by=by,
+            decided_at=utc_naive(self._clock()),
+            reason=reason,
+            final=final,
+            copy_uid=copy_uid,
+        )
+        return True
