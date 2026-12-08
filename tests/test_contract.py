@@ -349,7 +349,17 @@ def test_weekly_route_parameters(schema: dict[str, Any]) -> None:
 
 # Stage 4: what the rule actions take and answer. An input's optional fields have a default.
 STAGE4_PROPERTIES = {
-    "RuleForm": {"rule", "folder", "values", "carried", "updated", "alerts", "policy"},
+    "RuleForm": {
+        "rule",
+        "folder",
+        "values",
+        "carried",
+        "updated",
+        "alerts",
+        "policy",
+        "owner",
+        "v1_operator",
+    },
     "MigrateIn": {"team", "values", "folder_url", "delete_original", "updated"},
     "Migrated": {"copy", "copy_url", "folder", "original_deleted", "warning"},
     "CreateIn": {"team", "folder_url", "title", "values"},
@@ -362,6 +372,7 @@ STAGE4_OPTIONAL = {
     "MigrateIn": {"folder_url", "delete_original"},
     "CreateIn": {"folder_url", "title"},
     "EditIn": {"settings"},
+    "RuleForm": {"owner", "v1_operator"},
 }
 # Each action's route: the body it takes, and the schema it answers.
 STAGE4_ROUTES = {

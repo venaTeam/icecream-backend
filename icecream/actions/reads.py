@@ -28,7 +28,7 @@ from icecream.grafana.access import FolderAccess
 from icecream.grafana.client import GRAFANA_UNREACHABLE, GrafanaClient
 from icecream.grafana.errors import GrafanaAdminAuthError, RuleNotFoundError, failure
 from icecream.grafana.rule_cache import LiveRule
-from icecream.links import copy_operator
+from icecream.links import LinkedTeam, copy_operator, rule_owner
 from icecream.registry.store import MigrationRow
 from icecream.rules import RULE_DELETED, load_team_rules
 from icecream.standard import StandardSchema, resolve_field_value, v2_operator
@@ -290,14 +290,27 @@ async def rule_form(
         else await run_in_threadpool(services.weekly.rule_alerts, week.run_id, uid)
     )
     values = _values(rule, schema)
+    owner: LinkedTeam | None = None
+    v1_operator = None
     # A v2 rule has its own operator; a v1 rule's copy gets the one migrate gives it, none when
     # migrate would refuse it (TX-3).
     if rule.schema == "v2":
         policy = v2_operator(rule.labels) or team_operator(team)
     else:
-        l2 = await run_in_threadpool(services.teams.linked_l2, team.team_id) if team.links else []
+        v1_operator = (rule.labels.get("operator") or "").strip() or None
+        # An LVL2 team asks the rule's owner to migrate it: the copy gets the operator the
+        # owner's approval gives it (`approve_request` -> `migrate(team=owner)`).
+        if team.level == "L2" and team.links:
+            served = await run_in_threadpool(services.teams.linked_l3, team.team_id)
+            owner = rule_owner(rule.folder_uid, rule.labels, served)
+        acting = owner.team if owner else team
+        l2 = (
+            await run_in_threadpool(services.teams.linked_l2, acting.team_id)
+            if acting.links
+            else []
+        )
         try:
-            policy = copy_operator(team, rule.labels, l2)
+            policy = copy_operator(acting, rule.labels, l2)
         except ApiError:
             policy = None
     return RuleForm(
@@ -308,4 +321,6 @@ async def rule_form(
         updated=rule.updated,
         alerts=[AlertRef(alert_id=a.alert_id, message=a.message or "") for a in alerts],
         policy=policy,
+        owner=owner.team.summary() if owner else None,
+        v1_operator=v1_operator,
     )

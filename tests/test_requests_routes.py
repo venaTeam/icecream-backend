@@ -691,3 +691,70 @@ def test_lists_load_after_the_link_and_level_are_removed(
     assert approve(logged_in, request_id).status_code == 200
     stored = requests.get(request_id)
     assert stored is not None and stored.state == "approved"
+
+
+# The form an LVL2 team's request page reads (`GET /api/rules/{uid}/form?team=`)
+
+
+def form(client: TestClient, uid: str, team_id: str = "ops") -> Any:
+    response = client.get(f"/api/rules/{uid}/form?team={team_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def without_v2_operator(world: World, team_id: str) -> None:
+    world.teams.by_id[team_id] = world.teams.by_id[team_id].model_copy(update={"v2_operators": []})
+
+
+@pytest.mark.parametrize(
+    ("uid", "ops_has_v2", "policy"),
+    [
+        ("kafka-ops", True, "Appchi - cloud-ops"),  # (a) the rule carries the LVL2 team's
+        ("kafka-down", True, "Appchi - streaming"),  # (b) the LVL3 team's own
+        ("kafka-down", False, "Appchi - streaming"),  # (c) and the LVL2 team mapped none
+    ],
+)
+def test_the_lvl2_form_shows_the_operator_the_approved_copy_gets(
+    logged_in: TestClient, world: World, uid: str, ops_has_v2: bool, policy: str
+) -> None:
+    if not ops_has_v2:
+        without_v2_operator(world, "ops")
+
+    answer = form(logged_in, uid)
+
+    assert answer["policy"] == policy
+    assert (answer["owner"]["team_id"], answer["owner"]["name"]) == ("strm", "Streaming")
+    assert answer["v1_operator"] == ("CLOUD-OPS" if uid == "kafka-ops" else "STREAMING")
+    # (e) The same operator lands on the copy the approval makes.
+    world.may("strm-kafka", EDIT)
+    assert approve(logged_in, sent_id(logged_in, uid)).status_code == 200
+    (copy,) = world.posted
+    assert copy["labels"].get(policy) == "true"
+
+
+def test_a_team_without_links_reads_the_form_as_before(logged_in: TestClient, world: World) -> None:
+    answer = form(logged_in, "kafka-down", "none")
+
+    assert (answer["policy"], answer["owner"]) == ("Appchi - none", None)
+    assert answer["v1_operator"] == "STREAMING"
+
+
+def test_the_owners_own_form_is_unchanged(logged_in: TestClient, world: World) -> None:
+    """strm migrates for itself: a rule with its LVL2 team's operator gets that team's."""
+    assert (
+        form(logged_in, "kafka-ops", "strm")["policy"],
+        form(logged_in, "kafka-ops", "strm")["owner"],
+    ) == (
+        "Appchi - cloud-ops",
+        None,
+    )
+    assert form(logged_in, "kafka-down", "strm")["policy"] == "Appchi - streaming"
+
+
+def test_an_lvl2_form_outside_its_linked_teams_is_unchanged(
+    logged_in: TestClient, world: World
+) -> None:
+    """flink-lag is in strm's folder, but ops's link covers kafka only: no owner, ops's operator."""
+    answer = form(logged_in, "flink-lag")
+
+    assert (answer["policy"], answer["owner"]) == ("Appchi - cloud-ops", None)

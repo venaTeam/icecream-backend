@@ -580,8 +580,17 @@ class RuleForm(BaseModel):
     updated: str = Field(description="The rule's `updated` in Grafana: sent back with the action.")
     alerts: list[AlertRef] = Field(description="The rule's alerts of the week.")
     policy: str | None = Field(
-        description="The operator the server will use: a v2 rule's own, else the team's first "
-        "mapped. Read-only."
+        description="The operator the server will use: a v2 rule's own, else the one migrate "
+        "gives the copy (for an LVL2 team's request, the one the owner's approval gives it). "
+        "Read-only."
+    )
+    owner: TeamSummary | None = Field(
+        default=None,
+        description="For an LVL2 team and a rule a linked LVL3 team owns (and the link covers): "
+        "that team, which decides the request and whose approval sets `policy`. None elsewhere.",
+    )
+    v1_operator: str | None = Field(
+        default=None, description="A V1 rule's `operator` label, trimmed; None without one."
     )
 
 
