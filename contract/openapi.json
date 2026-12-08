@@ -3183,7 +3183,7 @@
     "/api/requests/{request_id}": {
       "get": {
         "summary": "Read Request",
-        "description": "One request with the rule's form, read fresh with the owner's operator. A request still\nwaiting whose rule is gone, or has a live copy, is withdrawn by the system now.",
+        "description": "One request with the rule's form, read fresh with the owner's operator. A request still\nwaiting whose rule is gone, or has a live copy made outside it, is withdrawn by the system\nnow; one whose own approval made the copy is approved with it.",
         "operationId": "read_request_api_requests__request_id__get",
         "parameters": [
           {

@@ -568,6 +568,61 @@ def test_a_close_that_lands_during_approve_ends_approved_with_the_copy(
     assert stored.final is not None and stored.final.sources["message"] == "owner"
 
 
+def fail(*_args: Any, **_kwargs: Any) -> Any:
+    raise RuntimeError("SQL went away")
+
+
+def test_a_close_that_fails_after_the_copy_ends_approved_with_it(
+    logged_in: TestClient, world: World, requests: RequestStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """migrate() made the copy, then the close raised: the one retry marks it approved."""
+    request_id = sent_id(logged_in)
+    world.may("strm-kafka", EDIT)
+    monkeypatch.setattr(requests, "close", fail)
+
+    response = approve(logged_in, request_id)
+
+    assert response.status_code == 200
+    stored = requests.get(request_id)
+    assert stored is not None
+    assert (stored.state, stored.copy_uid, stored.decided_by) == (
+        "approved",
+        response.json()["copy"]["uid"],
+        "alice",
+    )
+
+
+def test_a_request_whose_copy_exists_is_never_left_waiting(
+    logged_in: TestClient,
+    world: World,
+    requests: RequestStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The close and its retry both failed: the answer is still the copy, the error names the
+    request and the copy, and the next read closes the request approved with that copy."""
+    request_id = sent_id(logged_in)  # its note: "Ours too"
+    world.may("strm-kafka", EDIT)
+    with monkeypatch.context() as broken:
+        broken.setattr(requests, "close", fail)
+        broken.setattr(requests, "approve_after_copy", fail)
+        response = approve(logged_in, request_id)
+    assert response.status_code == 200
+    copy_uid = response.json()["copy"]["uid"]
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert any(str(request_id) in m and copy_uid in m for m in errors), errors
+    assert not any("Ours too" in m for m in errors)
+    stored = requests.get(request_id)
+    assert stored is not None and stored.state == "requested"
+
+    page = logged_in.get(f"/api/requests/{request_id}").json()
+
+    assert (page["request"]["state"], page["request"]["copy_uid"]) == ("approved", copy_uid)
+    assert page["request"]["reason"] is None
+    stored = requests.get(request_id)
+    assert stored is not None and (stored.decided_by, stored.final) == (SYSTEM, None)
+
+
 # Declining and withdrawing
 
 

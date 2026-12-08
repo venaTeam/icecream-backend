@@ -10,7 +10,8 @@ A request is closed once (`RequestStore.close`, one guarded UPDATE): of two deci
 having been tried; a close that lands while migrate runs (a decline, a withdraw, a system
 withdraw that saw the new copy) is overridden: the copy exists and this request made it, so the
 request ends approved with it. A request is withdrawn by the system when it is opened and its rule
-is gone or has a live copy; a list reads nothing of Grafana but View answers.
+is gone or has a live copy another migration made; one its own approval made ends approved. A list
+reads nothing of Grafana but View answers.
 """
 
 from __future__ import annotations
@@ -405,7 +406,8 @@ async def read_request(
     request_id: RequestId, caller: CallerDep, services: ServicesDep
 ) -> RequestPage:
     """One request with the rule's form, read fresh with the owner's operator. A request still
-    waiting whose rule is gone, or has a live copy, is withdrawn by the system now."""
+    waiting whose rule is gone, or has a live copy made outside it, is withdrawn by the system
+    now; one whose own approval made the copy is approved with it."""
     request = await _get(services, request_id)
     team, rule = await open_request(services, caller, request)
     form = (
@@ -420,8 +422,13 @@ async def read_request(
         if form is None:
             reason = GONE
         # Grafana is asked only about the copies the registry records, as migrate asks.
-        elif await reads.live_copy(services, request.rule_uid) is not None:
-            reason = MIGRATED_ELSEWHERE
+        elif (copy := await reads.live_copy(services, request.rule_uid)) is not None:
+            if copy.created_via == "request" and copy.team_id == request.to_team_id:
+                # This request's approval made it and its close failed: approved, not withdrawn.
+                await _approve_after_copy(services, request.id, SYSTEM, None, str(copy.created_uid))
+                request = await _get(services, request_id)
+            else:
+                reason = MIGRATED_ELSEWHERE
         if reason and await _close(services, request.id, "withdrawn", by=SYSTEM, reason=reason):
             log.info("[requests] request %s withdrawn by the system", request.id)
             request = await _get(services, request_id)
@@ -475,24 +482,26 @@ async def approve_request(
             copy_uid=migrated.copy_.uid,
         )
     except Exception as exc:
-        log.error(
+        log.warning(
             "[requests] request %s made %s but was not closed: %s",
             request.id,
             migrated.copy_.uid,
             failure(exc),
         )
-    else:
-        if not closed:
-            await _approve_after_copy(services, request.id, caller.login, final, migrated.copy_.uid)
+        closed = False  # tried once more below; the rule is migrated whatever happens
+    if not closed:
+        await _approve_after_copy(services, request.id, caller.login, final, migrated.copy_.uid)
     return migrated
 
 
 async def _approve_after_copy(
-    services: Services, request_id: int, by: str, final: Draft, copy_uid: str
+    services: Services, request_id: int, by: str, final: Draft | None, copy_uid: str
 ) -> None:
-    """Another close (a decline, a withdraw, a system withdraw that saw this very copy) landed
-    while migrate made the copy: the copy exists and this request made it, so the record says
-    approved. Logged by id and state, never a note or reason. A failure is logged: the copy stands."""
+    """The copy exists and this request made it, so the record says approved: after another close
+    (a decline, a withdraw, a system withdraw that saw this very copy) landed while migrate made
+    it, after the approval's own close failed, or at a read that finds the copy while the request
+    waits (`final` None: the values are not known). Logged by id and state, never a note or
+    reason. A failure is logged: the copy stands."""
     try:
         before = await run_in_threadpool(services.requests.get, request_id)
         await run_in_threadpool(
@@ -506,7 +515,7 @@ async def _approve_after_copy(
         )
     except Exception as exc:
         log.error(
-            "[requests] request %s made %s and was closed meanwhile; not marked approved: %s",
+            "[requests] request %s made %s but is not marked approved: %s",
             request_id,
             copy_uid,
             failure(exc),
