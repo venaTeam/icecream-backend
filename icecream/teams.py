@@ -406,7 +406,8 @@ def _release_l3_teams(
 
     Called before the UPDATE of the LVL2 team's own row. A save of an LVL3 team holds that team's
     row and then reads the LVL2 team's; taking the LVL3 rows first, with the LVL2 row not yet
-    exclusive, keeps the two from waiting on each other.
+    exclusive, keeps the two from waiting on each other. Called once more after that UPDATE, for
+    a link such a save wrote after the first read: usually a single read that finds nothing.
     """
     served = db.query(
         "SELECT l3_team_id FROM team_links WHERE l2_team_id = :id", {"id": l2_team_id}
@@ -528,6 +529,10 @@ class TeamStore:
             )
             if not moved:  # not reached while the row is locked; never a silent write
                 raise ApiError(409, "version_changed", VERSION_CHANGED)
+            if before.level == "L2" and level != "L2":
+                # Again under this row's X: an LVL3 save that read it as L2 has committed its link
+                # by now, and a later one waits on this row before writing any.
+                _release_l3_teams(db, team_id, actor, now, self._grafana_url)
             db.execute("DELETE FROM team_operators WHERE team_id = :id", {"id": team_id})
             db.execute("DELETE FROM team_folders WHERE team_id = :id", {"id": team_id})
             _write_children(db, team_id, team)

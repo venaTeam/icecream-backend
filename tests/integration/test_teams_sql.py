@@ -1008,6 +1008,13 @@ def test_leaving_l2_moves_every_affected_lvl3_team_and_records_it(
             t=moved.team_id,
         )
         assert (row["updated_by"], row["updated_at"]) == ("carol", utc_naive(NOW + 60))
+        (change,) = rows(
+            pool,
+            "SELECT TOP 1 changed_by, changed_at FROM team_changes WHERE team_id = :t "
+            "ORDER BY id DESC",
+            t=moved.team_id,
+        )
+        assert (change["changed_by"], change["changed_at"]) == ("carol", utc_naive(NOW + 60))
         before, after = changes_of(pool, moved.team_id)[-1]
         assert ops.team_id in [x["team_id"] for x in before["links"]]
         assert ops.team_id not in [x["team_id"] for x in after["links"]]
@@ -1017,6 +1024,39 @@ def test_leaving_l2_moves_every_affected_lvl3_team_and_records_it(
         }
     assert [x["team_id"] for x in changes_of(pool, both.team_id)[-1][1]["links"]] == [dops.team_id]
     assert len(changes_of(pool, only_dops.team_id)) == 1
+
+
+def test_a_link_written_while_the_lvl2_team_leaves_is_swept(
+    store: TeamStore, pool: WebDatabasePool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An LVL3 save that read ops as L2 before ops's UPDATE commits its link after the release
+    read none: here the link is written between the release and the UPDATE. None outlives it."""
+    ops = l2_team(store)
+    strm = l3_team(store)
+    release = icecream.teams._release_l3_teams
+    calls: list[str] = []
+
+    def racing(db: Database, l2_team_id: str, *args: Any) -> None:
+        release(db, l2_team_id, *args)
+        if not calls:
+            db.execute(
+                "INSERT INTO team_links (l3_team_id, l2_team_id) VALUES (:l3, :l2)",
+                {"l3": strm.team_id, "l2": l2_team_id},
+            )
+        calls.append(l2_team_id)
+
+    monkeypatch.setattr(icecream.teams, "_release_l3_teams", racing)
+
+    store.update(ops.team_id, team(OPS, level=None, version=1), "carol")
+
+    assert (
+        rows(pool, "SELECT l3_team_id FROM team_links WHERE l2_team_id = :t", t=ops.team_id) == []
+    )
+    assert store.get(strm.team_id).links == []  # type: ignore[union-attr]
+    # Released like any other: one version on, recorded as carol's change.
+    assert versions(store, strm) == [2]
+    before, after = changes_of(pool, strm.team_id)[-1]
+    assert ([x["team_id"] for x in before["links"]], after["links"]) == ([ops.team_id], [])
 
 
 def test_becoming_l3_moves_the_lvl3_teams_that_had_a_link_to_it_too(store: TeamStore) -> None:
