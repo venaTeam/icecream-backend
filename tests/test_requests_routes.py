@@ -770,13 +770,69 @@ def test_lists_load_after_the_link_and_level_are_removed(
     sent = logged_in.get("/api/teams/ops/requests")
     received = logged_in.get("/api/teams/strm/requests")
 
-    assert sent.status_code == 200 and sent.json()["side"] is None
+    assert sent.status_code == 200 and sent.json()["side"] == "sent"
+    assert [r["id"] for r in sent.json()["requests"]] == [request_id]
     assert [r["id"] for r in received.json()["requests"]] == [request_id]
     assert logged_in.get(f"/api/requests/{request_id}").status_code == 200
     world.may("strm-kafka", EDIT)
     assert approve(logged_in, request_id).status_code == 200
     stored = requests.get(request_id)
     assert stored is not None and stored.state == "approved"
+    # Nothing of it waits now: a team with no level lists nothing, as before.
+    assert logged_in.get("/api/teams/ops/requests").json() == {
+        "side": None,
+        "waiting": 0,
+        "requests": [],
+    }
+
+
+@pytest.mark.parametrize("level", [None, "L2"])
+def test_the_owner_keeps_a_waiting_request_after_its_level_changes(
+    logged_in: TestClient, world: World, requests: RequestStore, level: Level | None
+) -> None:
+    request_id = sent_id(logged_in)
+    strm = world.teams.by_id["strm"]
+    world.teams.by_id["strm"] = strm.model_copy(update={"level": level})
+
+    received = logged_in.get("/api/teams/strm/requests").json()
+
+    assert (received["side"], received["waiting"]) == ("received", 1)
+    assert [r["id"] for r in received["requests"]] == [request_id]
+    assert logged_in.get("/api/teams/strm/tabs").json()["requests"] == 1
+    world.may("strm-kafka", EDIT)
+    assert approve(logged_in, request_id).status_code == 200
+    stored = requests.get(request_id)
+    assert stored is not None and stored.state == "approved"
+
+
+@pytest.mark.parametrize("level", [None, "L3"])
+def test_the_sender_keeps_a_waiting_request_after_its_level_changes(
+    logged_in: TestClient, world: World, requests: RequestStore, level: Level | None
+) -> None:
+    request_id = sent_id(logged_in)
+    ops = world.teams.by_id["ops"]
+    world.teams.by_id["ops"] = ops.model_copy(update={"level": level})
+
+    sent = logged_in.get("/api/teams/ops/requests").json()
+
+    assert (sent["side"], sent["waiting"]) == ("sent", 0)
+    assert [(r["id"], r["state"]) for r in sent["requests"]] == [(request_id, "requested")]
+    path = f"/api/requests/{request_id}/withdraw?team=ops"
+    assert logged_in.post(path).status_code == 200
+    stored = requests.get(request_id)
+    assert stored is not None and stored.state == "withdrawn"
+
+
+def test_a_team_with_no_level_and_no_requests_lists_nothing(
+    logged_in: TestClient, world: World
+) -> None:
+    sent_id(logged_in)
+
+    assert logged_in.get("/api/teams/none/requests").json() == {
+        "side": None,
+        "waiting": 0,
+        "requests": [],
+    }
 
 
 # The form an LVL2 team's request page reads (`GET /api/rules/{uid}/form?team=`)

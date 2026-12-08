@@ -3093,7 +3093,7 @@
       },
       "get": {
         "summary": "Team Requests",
-        "description": "What an LVL2 team sent, or what an LVL3 team received, newest first. One read of the\nrequests and one of the teams; of Grafana only the View answers of their folders, each once.",
+        "description": "What an LVL2 team sent, or what an LVL3 team received, waiting first, then newest first. A\nlevel change never hides a request still waiting: a team any request waits for lists what it\nreceived (those need a person), whatever its level; else a team that sent one still waiting\nlists what it sent. A team with neither lists by its level. One read of the requests (two for\na team not LVL2 that nothing waits for) and one of the teams; of Grafana only the View answers\nof their folders, each once.",
         "operationId": "team_requests_api_teams__team_id__requests_get",
         "parameters": [
           {
@@ -5350,7 +5350,7 @@
               }
             ],
             "title": "Side",
-            "description": "`sent` for an LVL2 team, `received` for an LVL3 team; None (and no requests) for a team with no level."
+            "description": "`sent` for an LVL2 team, `received` for an LVL3 team; None (and no requests) for a team with no level. A level change never hides a waiting request: `received` for any team a request waits for (`waiting` > 0), else `sent` for a team that sent one still waiting."
           },
           "waiting": {
             "type": "integer",

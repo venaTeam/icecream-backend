@@ -697,7 +697,9 @@ class RequestRow(BaseModel):
 class RequestsPage(BaseModel):
     side: Literal["sent", "received"] | None = Field(
         description="`sent` for an LVL2 team, `received` for an LVL3 team; None (and no requests) "
-        "for a team with no level."
+        "for a team with no level. A level change never hides a waiting request: `received` "
+        "for any team a request waits for (`waiting` > 0), else `sent` for a team that sent "
+        "one still waiting."
     )
     waiting: int = Field(description="The requests waiting for the team's decision.")
     requests: list[RequestRow] = Field(description="Newest first, at most 500.")

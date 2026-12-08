@@ -358,21 +358,37 @@ async def send_request(
 
 @router.get("/api/teams/{team_id}/requests", responses=errors(404))
 async def team_requests(team_id: str, caller: CallerDep, services: ServicesDep) -> RequestsPage:
-    """What an LVL2 team sent, or what an LVL3 team received, newest first. One read of the
-    requests and one of the teams; of Grafana only the View answers of their folders, each once."""
+    """What an LVL2 team sent, or what an LVL3 team received, waiting first, then newest first. A
+    level change never hides a request still waiting: a team any request waits for lists what it
+    received (those need a person), whatever its level; else a team that sent one still waiting
+    lists what it sent. A team with neither lists by its level. One read of the requests (two for
+    a team not LVL2 that nothing waits for) and one of the teams; of Grafana only the View answers
+    of their folders, each once."""
     team = await reads.get_team(services, team_id)
-    side: Literal["sent", "received"] | None = (
-        "sent" if team.level == "L2" else "received" if team.level == "L3" else None
-    )
-    found = (
-        await run_in_threadpool(
-            services.requests.sent_by if side == "sent" else services.requests.received_by,
-            team_id,
-        )
-        if side
-        else []
-    )
     waiting = await run_in_threadpool(services.requests.waiting_for, team_id)
+    sent = (
+        await run_in_threadpool(services.requests.sent_by, team_id)
+        if not waiting and team.level != "L2"
+        else None
+    )
+    side: Literal["sent", "received"] | None = (
+        "received"
+        if waiting
+        else "sent"
+        if team.level == "L2" or any(r.state == "requested" for r in sent or [])
+        else "received"
+        if team.level == "L3"
+        else None
+    )
+    found: list[MigrationRequest] = []
+    if side == "sent":
+        found = (
+            sent
+            if sent is not None
+            else await run_in_threadpool(services.requests.sent_by, team_id)
+        )
+    elif side == "received":
+        found = await run_in_threadpool(services.requests.received_by, team_id)
     teams = {t.team_id: t for t in await run_in_threadpool(services.teams.list)} if found else {}
     viewable = await _viewable(services, caller, {r.folder_uid for r in found})
     return RequestsPage(
