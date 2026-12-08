@@ -717,11 +717,16 @@ async def test_team_operators_are_the_admins_mapping(
     assert await backend.team_operators("t2") == []
 
 
-async def test_with_a_rules_labels_only_the_operator_of_its_copy(
-    backend: IcecreamBackend, services: Services
+async def test_with_a_rule_only_the_operator_of_its_copy(
+    backend: IcecreamBackend, services: Services, mock: respx.MockRouter
 ) -> None:
     """The operator migrate gives the copy (`copy_operator`): a linked LVL2 team's when the rule
-    carries its V1 operator, the team's own otherwise, none when migrate would refuse."""
+    carries its V1 operator, the team's own otherwise, none when migrate would refuse. A V2 rule
+    has no copy: the team's mapping, as with no rule."""
+    for uid, operator in (("cloud", "CLOUD-OPS"), ("kafka", "KAFKA")):
+        mock.get(f"{RULES}/{uid}").respond(json=labelled_rule(uid, "f1", operator=operator))
+    mock.get(f"{RULES}/v2").respond(json=labelled_rule("v2", "f1", **{"Appchi - x": "true"}))
+    mock_permissions(mock, VIEW)
     teams: Any = services.teams
     ops = TeamRecord(
         team_id="ops",
@@ -735,10 +740,11 @@ async def test_with_a_rules_labels_only_the_operator_of_its_copy(
         folder_uids=[],
     )
     teams.l2 = [LinkedTeam(ops, ())]
-    assert await backend.team_operators("t1", {"operator": "CLOUD-OPS"}) == ["Appchi - cloud-ops"]
-    assert await backend.team_operators("t1", {"operator": "KAFKA"}) == ["Appchi - ops"]
+    assert await backend.team_operators("t1", "cloud") == ["Appchi - cloud-ops"]
+    assert await backend.team_operators("t1", "kafka") == ["Appchi - ops"]
+    assert await backend.team_operators("t1", "v2") == ["Appchi - ops"]
     teams.l2 = [LinkedTeam(ops.model_copy(update={"v2_operators": []}), ())]
-    assert await backend.team_operators("t1", {"operator": "CLOUD-OPS"}) == []
+    assert await backend.team_operators("t1", "cloud") == []
 
 
 @pytest.fixture
@@ -827,7 +833,6 @@ async def test_migration_target(backend: IcecreamBackend, mock: respx.MockRouter
         "migrated": False,
         "is_v2": False,
         "original_annotations": {},
-        "labels": {"team": "ops"},
         "existing_v2": None,
     }
     assert (await backend.migration_target("v2"))["is_v2"] is True

@@ -9,7 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from icecream.actions.payloads import build_labels, check_values
@@ -251,7 +251,8 @@ class Toolbox:
             ),
             _function(
                 "list_operators",
-                "The v2 operators ('Appchi - ' labels) the admins mapped to this team, in order. "
+                "The v2 operators ('Appchi - ' labels) the admins mapped to this team, in order; "
+                "with a V1 rule open, only the one its V2 copy gets. "
                 "The Appchi-$operator label must be one of them. An empty list means the team "
                 "has none: an admin must map one first.",
                 {"type": "object", "properties": {}, "additionalProperties": False},
@@ -319,7 +320,7 @@ class Toolbox:
     async def _operators(self, _args: dict[str, Any]) -> dict[str, Any]:
         if not self._team:
             raise ToolError(NO_TEAM, "NO_TEAM")
-        return {"operators": await self._backend.team_operators(self._team)}
+        return {"operators": await self._team_operators(self._open_rule_url)}
 
     async def _team_progress(self, _args: dict[str, Any]) -> dict[str, Any]:
         if not self._team:
@@ -420,15 +421,16 @@ class Toolbox:
 
     async def _validate_draft(self, args: dict[str, Any]) -> dict[str, Any]:
         labels, annotations = _draft(args)
-        team_operators = await self._team_operators()
+        team_operators = await self._team_operators(self._open_rule_url)
         problems = validate_draft(
             _forced(labels, team_operators), annotations, self._schema, team_operators
         )
         return {"valid": not problems, "problems": problems}
 
-    async def _team_operators(self, rule_labels: Mapping[str, str] | None = None) -> list[str]:
-        """The team's v2 operators; with a V1 rule's labels, only the one its copy gets."""
-        return await self._backend.team_operators(self._team, rule_labels) if self._team else []
+    async def _team_operators(self, rule_url: str | None = None) -> list[str]:
+        """The team's v2 operators; with a V1 rule (the one in context), only the one its copy
+        gets, as the card and migrate give it."""
+        return await self._backend.team_operators(self._team, rule_url) if self._team else []
 
     async def _known_values(self, _args: dict[str, Any]) -> dict[str, Any]:
         # The open team's rules; with no team page open there are none to read.
@@ -505,8 +507,8 @@ class Toolbox:
             )
         if not all(isinstance(value, str) for value in [*labels.values(), *annotations.values()]):
             return _refused("Every label and annotation value must be text.")
-        # The operator migrate gives this rule's copy (`copy_operator`), never the model's.
-        team_operators = await self._team_operators(target.get("labels") or {})
+        # The operator migrate gives this rule's copy (`operator_team`), never the model's.
+        team_operators = await self._team_operators(rule_url)
         labels = _forced(labels, team_operators)
         # Every value for the evidence fields must be backed by the rule's evidence.
         await self._ensure_evidence(target["rule_url"], target["rule_uid"])
@@ -516,7 +518,7 @@ class Toolbox:
         unbacked: list[dict[str, Any]] = []
         drafted = {**annotations, **labels}
         for name in dict.fromkeys((*EVIDENCE_FIELDS, *LABELLED_FIELDS, *drafted)):
-            # The operator is the server's (the team's), never a draft or a cited value.
+            # The operator is the server's (the copy's), never a draft or a cited value.
             if name not in drafted or name.startswith(OPERATOR_LABEL_PREFIX):
                 continue
             resolved, reason = check_evidence(
@@ -529,7 +531,7 @@ class Toolbox:
                 evidence[name] = resolved
         if unbacked:
             return {"proposed": False, "problems": unbacked}
-        # The operator is the team's, set by the server: with none mapped there is no card.
+        # The operator is the copy's, set by the server: with none mapped there is no card.
         problem = operator_problem(labels, team_operators, True)
         if problem:
             return {
@@ -642,7 +644,7 @@ def _folder_url(args: dict[str, Any]) -> str:
 
 
 def _forced(labels: dict[str, Any], team_operators: list[str]) -> dict[str, Any]:
-    """The draft with the team's primary v2 operator (first by position): the server sets it,
+    """The draft with the copy's v2 operator (the first of `team_operators`): the server sets it,
     never the model. With none mapped the draft stays as sent, and is refused."""
     if not team_operators:
         return labels

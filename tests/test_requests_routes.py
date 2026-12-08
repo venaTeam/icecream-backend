@@ -758,3 +758,48 @@ def test_an_lvl2_form_outside_its_linked_teams_is_unchanged(
     answer = form(logged_in, "flink-lag")
 
     assert (answer["policy"], answer["owner"]) == ("Appchi - cloud-ops", None)
+
+
+# One rule for whose mapping decides a copy's operator (`operator_team`): the form and a direct
+# migrate agree (the assistant's card: tests/assistant/test_copy_operator.py).
+
+
+def migrate_now(client: TestClient, uid: str, team_id: str = "ops") -> Any:
+    return client.post(
+        f"/api/rules/{uid}/migrate", json={"team": team_id, "values": VALUES, "updated": UPDATED}
+    )
+
+
+# (uid, acting team, whether ops mapped a V2 operator, the copy's operator)
+ONE_OPERATOR = [
+    ("kafka-down", "ops", True, "Appchi - streaming"),  # (a) the LVL3 team's own operator
+    ("kafka-ops", "ops", True, "Appchi - cloud-ops"),  # (b) the LVL2 team's
+    ("kafka-down", "ops", False, "Appchi - streaming"),  # (c) and the LVL2 team mapped none
+    ("kafka-down", "none", True, "Appchi - none"),  # (d) a team with no links: its own
+]
+
+
+@pytest.mark.parametrize(("uid", "team_id", "ops_has_v2", "operator"), ONE_OPERATOR)
+def test_the_form_and_a_direct_migrate_give_one_operator(
+    logged_in: TestClient, world: World, uid: str, team_id: str, ops_has_v2: bool, operator: str
+) -> None:
+    if not ops_has_v2:
+        without_v2_operator(world, "ops")
+    world.may("strm-kafka", EDIT)
+
+    assert form(logged_in, uid, team_id)["policy"] == operator
+    response = migrate_now(logged_in, uid, team_id)
+    assert response.status_code == 200, response.text
+    (copy,) = world.posted
+    assert copy["labels"].get(operator) == "true"
+    assert copy["folderUID"] == "strm-kafka"
+
+
+def test_the_owners_refusal_is_the_lvl2_teams_refusal(logged_in: TestClient, world: World) -> None:
+    """strm mapped no V2 operator: its rule's copy has none, whoever makes it (TX-3)."""
+    without_v2_operator(world, "strm")
+    world.may("strm-kafka", EDIT)
+
+    assert form(logged_in, "kafka-down")["policy"] is None
+    assert error(migrate_now(logged_in, "kafka-down")) == (400, "no_operator")
+    assert world.posted == []

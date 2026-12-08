@@ -6,7 +6,7 @@ L3 team to an L2 team, a team never links to itself, and the applications of one
 to one L2 team only. Only an org Admin changes the level and the links (`changes_level_or_links`).
 
 A link also decides which rules an L2 team may request (`covers`, `owner_of`) and the operator of a
-V1 rule's V2 copy (`copy_operator`).
+V1 rule's V2 copy (`operator_team`, `copy_operator`).
 """
 
 from __future__ import annotations
@@ -127,6 +127,19 @@ def rule_owner(
     (`owner_of`), when its link covers the rule's application; else None."""
     owner = owner_of(folder_uid, l3_teams)
     return owner if owner is not None and covers(owner.applications, rule_labels) else None
+
+
+def operator_team(
+    team: TeamRecord,
+    folder_uid: str,
+    rule_labels: Mapping[str, str],
+    l3_teams: Sequence[LinkedTeam],
+) -> TeamRecord:
+    """The team whose mapping decides the operator of `team`'s V2 copy of a V1 rule, for
+    `copy_operator`: for an L2 team, the linked L3 team (of `l3_teams`, the ones it serves) that
+    owns the rule and whose link covers it (`rule_owner`); otherwise `team` itself."""
+    owner = rule_owner(folder_uid, rule_labels, l3_teams) if team.level == "L2" else None
+    return owner.team if owner is not None else team
 
 
 def copy_operator(

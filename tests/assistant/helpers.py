@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 from icecream.assistant.backend import ToolError
@@ -113,7 +112,6 @@ TARGET: dict[str, Any] = {
     "migrated": False,
     "is_v2": False,
     "original_annotations": {},
-    "labels": {"operator": "KAFKA", "object": "broker"},
     "existing_v2": None,
 }
 
@@ -162,9 +160,9 @@ class FakeBackend:
         self.dry_run_error: ToolError | None = None
         self.team_ops: dict[str, list[str]] = {"t1": ["Appchi - ops"]}
         # The operator migrate gives the copy of the rule, when not the team's own (a linked
-        # LVL2 team's); and the V1 labels it was asked for.
+        # team's); and the rule it was asked for.
         self.copy_operator: str | None = None
-        self.copy_labels: Mapping[str, str] | None = None
+        self.copy_rule_url: str | None = None
 
     async def check_rule(self, rule_url: str) -> dict[str, Any]:
         return self._answer("check_rule", rule_url)
@@ -187,16 +185,14 @@ class FakeBackend:
     async def folder_scan(self, folder_url: str) -> dict[str, Any]:
         return self._answer("folder_scan", folder_url)
 
-    async def team_operators(
-        self, team_id: str, rule_labels: Mapping[str, str] | None = None
-    ) -> list[str]:
+    async def team_operators(self, team_id: str, rule_url: str | None = None) -> list[str]:
         """Team t1 has the admins' mapping to "Appchi - ops"; any other team has none. With a
-        rule's labels: only the operator of its copy."""
+        rule: only the operator of its copy."""
         self.calls.append(("team_operators", team_id))
         operators = list(self.team_ops.get(team_id, []))
-        if rule_labels is None:
+        if rule_url is None:
             return operators
-        self.copy_labels = rule_labels
+        self.copy_rule_url = rule_url
         return [self.copy_operator] if self.copy_operator else operators[:1]
 
     async def known_values(self, team_id: str) -> dict[str, list[dict[str, Any]]]:

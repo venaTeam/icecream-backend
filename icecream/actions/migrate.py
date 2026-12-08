@@ -39,7 +39,7 @@ from icecream.actions.write import (
 from icecream.contract.models import FolderRef, Migrated, MigrateIn, RuleRef
 from icecream.errors import ApiError
 from icecream.grafana.errors import RuleNotFoundError, failure
-from icecream.links import copy_operator
+from icecream.links import copy_operator, operator_team
 from icecream.permissions import FolderPermission
 from icecream.registry.store import RegistryStore
 from icecream.standard import sends_to_v2
@@ -131,10 +131,20 @@ async def migrate(
     if created_via is not None and (created_via not in _NAMED_VIA or body.delete_original):
         raise ValueError("created_via is not a surface that makes a plain clone")  # no value (NF-5)
     team = await get_team(services, body.team)  # an unknown team is a 404 before any check (A4)
-    # The copy's operator follows the original's V1 operator (`copy_operator`), so it is chosen
-    # once the original is read. A team with no links can only get its own: refused now (TX-3).
-    l2 = await run_in_threadpool(services.teams.linked_l2, team.team_id) if team.links else []
-    if not l2:
+    # The copy's operator follows the original's V1 operator and, for an LVL2 team, its owner
+    # (`operator_team`), so it is chosen once the original is read. A team with no links can
+    # only get its own: refused now (TX-3).
+    served = (
+        await run_in_threadpool(services.teams.linked_l3, team.team_id)
+        if team.level == "L2" and team.links
+        else []
+    )
+    l2 = (
+        await run_in_threadpool(services.teams.linked_l2, team.team_id)
+        if team.links and not served
+        else []
+    )
+    if not l2 and not served:
         copy_operator(team, {}, [])
 
     # 1. The values and the destination.
@@ -159,7 +169,11 @@ async def migrate(
             raise ApiError(409, "changed", CHANGED)  # GR-6
         if sends_to_v2(original.get("labels") or {}):
             raise ApiError(409, "unavailable", UNAVAILABLE)  # only a v1 rule migrates
-        operator = copy_operator(team, original.get("labels") or {}, l2)
+        rule_labels = original.get("labels") or {}
+        acting = operator_team(team, source, rule_labels, served)
+        if acting is not team:  # a linked LVL3 team's rule: its mapping and its LVL2 teams
+            l2 = await run_in_threadpool(services.teams.linked_l2, acting.team_id)
+        operator = copy_operator(acting, rule_labels, l2)
         labels, annotations = build_labels(schema, body.values, operator)
 
         # 4. Once while its copy exists (GR-4, LM-1).

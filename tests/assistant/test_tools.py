@@ -893,10 +893,28 @@ async def test_the_card_has_the_operator_migrate_gives_the_copy() -> None:
     outcome = await toolbox.run("propose_migration", proposal())
     assert outcome.content["proposed"] is True, outcome.content
     card = toolbox.migrations["o1"]
-    assert backend.copy_labels == {"operator": "KAFKA", "object": "broker"}
+    assert backend.copy_rule_url == "o1"
     assert card["policy"] == "Appchi - cloud-ops"
     assert card["labels"]["Appchi - cloud-ops"] == "true"
     assert "Appchi - ops" not in card["labels"]
+
+
+OPEN_RULE = "http://grafana.test/alerting/grafana/o1/view"
+
+
+async def test_with_the_rule_in_context_every_operator_tool_names_the_copys() -> None:
+    """The rule open beside the chat: list_operators and validate_draft answer with the operator
+    the card and migrate give its copy, here a linked team's (`operator_team`)."""
+    backend = FakeBackend()
+    backend.copy_operator = "Appchi - streaming"
+    toolbox = toolbox_for(backend, open_rule_url=OPEN_RULE)
+    listed = await toolbox.run("list_operators", "{}")
+    assert listed.content == {"operators": ["Appchi - streaming"]}
+    assert backend.copy_rule_url == OPEN_RULE
+    checked = await toolbox.run("validate_draft", json.dumps(GOOD_DRAFT))
+    assert checked.content == {"valid": True, "problems": []}
+    outcome = await toolbox.run("propose_migration", proposal(rule_url=OPEN_RULE))
+    assert toolbox.migrations["o1"]["policy"] == "Appchi - streaming", outcome.content
 
 
 async def test_no_card_when_migrate_would_give_the_copy_no_operator() -> None:

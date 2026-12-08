@@ -28,7 +28,7 @@ from icecream.grafana.access import FolderAccess
 from icecream.grafana.client import GRAFANA_UNREACHABLE, GrafanaClient
 from icecream.grafana.errors import GrafanaAdminAuthError, RuleNotFoundError, failure
 from icecream.grafana.rule_cache import LiveRule
-from icecream.links import LinkedTeam, copy_operator, rule_owner
+from icecream.links import copy_operator, operator_team
 from icecream.registry.store import MigrationRow
 from icecream.rules import RULE_DELETED, load_team_rules
 from icecream.standard import StandardSchema, resolve_field_value, v2_operator
@@ -290,7 +290,7 @@ async def rule_form(
         else await run_in_threadpool(services.weekly.rule_alerts, week.run_id, uid)
     )
     values = _values(rule, schema)
-    owner: LinkedTeam | None = None
+    owner: TeamRecord | None = None
     v1_operator = None
     # A v2 rule has its own operator; a v1 rule's copy gets the one migrate gives it, none when
     # migrate would refuse it (TX-3).
@@ -298,12 +298,15 @@ async def rule_form(
         policy = v2_operator(rule.labels) or team_operator(team)
     else:
         v1_operator = (rule.labels.get("operator") or "").strip() or None
-        # An LVL2 team asks the rule's owner to migrate it: the copy gets the operator the
-        # owner's approval gives it (`approve_request` -> `migrate(team=owner)`).
-        if team.level == "L2" and team.links:
-            served = await run_in_threadpool(services.teams.linked_l3, team.team_id)
-            owner = rule_owner(rule.folder_uid, rule.labels, served)
-        acting = owner.team if owner else team
+        # For an LVL2 team and a rule a linked LVL3 team owns, the owner's mapping decides, as
+        # in migrate and in the owner's approval (`operator_team`).
+        served = (
+            await run_in_threadpool(services.teams.linked_l3, team.team_id)
+            if team.level == "L2" and team.links
+            else []
+        )
+        acting = operator_team(team, rule.folder_uid, rule.labels, served)
+        owner = acting if acting.team_id != team.team_id else None
         l2 = (
             await run_in_threadpool(services.teams.linked_l2, acting.team_id)
             if acting.links
@@ -321,6 +324,6 @@ async def rule_form(
         updated=rule.updated,
         alerts=[AlertRef(alert_id=a.alert_id, message=a.message or "") for a in alerts],
         policy=policy,
-        owner=owner.team.summary() if owner else None,
+        owner=owner.summary() if owner else None,
         v1_operator=v1_operator,
     )
