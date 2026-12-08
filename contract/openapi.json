@@ -5302,6 +5302,11 @@
             ],
             "title": "Copy Uid",
             "description": "The V2 rule an approval made."
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden",
+            "description": "The caller may not View the rule's folder: its title is its uid, and the note and reason are withheld (None)."
           }
         },
         "type": "object",
@@ -5315,7 +5320,8 @@
           "requested_at",
           "decided_at",
           "reason",
-          "copy_uid"
+          "copy_uid",
+          "hidden"
         ],
         "title": "RequestRow"
       },

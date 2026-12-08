@@ -357,6 +357,7 @@ def test_lists_by_level_and_tabs_count(
     assert [r["id"] for r in received["requests"]] == [request_id]
     row = received["requests"][0]
     assert row["rule"] == {"uid": "kafka-down", "title": "Kafka broker down"}
+    assert row["hidden"] is False
     assert (row["from_team"]["name"], row["to_team"]["name"], row["state"]) == (
         "Cloud OPs",
         "Streaming",
@@ -380,6 +381,7 @@ def test_a_list_hides_the_title_of_a_rule_the_caller_may_not_view(
 
     row = response.json()["requests"][0]
     assert (row["rule"]["title"], row["note"], row["reason"]) == ("kafka-down", None, None)
+    assert row["hidden"] is True
     assert "Kafka broker down" not in response.text
     assert "Ours too" not in response.text  # the note is about the rule
 

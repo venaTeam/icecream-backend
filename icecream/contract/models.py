@@ -688,6 +688,10 @@ class RequestRow(BaseModel):
     decided_at: Instant | None
     reason: str | None = Field(description="Why it was declined, or withdrawn by the system.")
     copy_uid: str | None = Field(description="The V2 rule an approval made.")
+    hidden: bool = Field(
+        description="The caller may not View the rule's folder: its title is its uid, and the note "
+        "and reason are withheld (None)."
+    )
 
 
 class RequestsPage(BaseModel):

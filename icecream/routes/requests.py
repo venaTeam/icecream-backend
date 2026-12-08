@@ -255,6 +255,7 @@ def _row(request: MigrationRequest, teams: Mapping[str, TeamSummary], may_view: 
         decided_at=request.decided_at,
         reason=request.reason if may_view else None,
         copy_uid=request.copy_uid,
+        hidden=not may_view,
     )
 
 
