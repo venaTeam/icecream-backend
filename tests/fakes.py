@@ -306,3 +306,16 @@ class MemoryRequests:
             copy_uid=copy_uid,
         )
         return True
+
+    def approve_after_copy(self, request_id: int, *, by: str, final: Draft, copy_uid: str) -> None:
+        row = self.get(request_id)
+        if row is not None:
+            self._rows[self._rows.index(row)] = dataclasses.replace(
+                row,
+                state="approved",
+                decided_by=by,
+                decided_at=utc_naive(self._clock()),
+                reason=None,
+                final=final,
+                copy_uid=copy_uid,
+            )

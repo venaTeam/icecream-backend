@@ -117,6 +117,11 @@ class RequestStore(Protocol):
         ValueError for `state` "requested": a request is never reopened."""
         ...
 
+    def approve_after_copy(self, request_id: int, *, by: str, final: Draft, copy_uid: str) -> None:
+        """Approved with its copy, whatever its state: only for an approval whose `migrate()` made
+        the copy after another close won the race (the record must say what happened)."""
+        ...
+
 
 COLUMNS = (
     "id, rule_uid, rule_title, folder_uid, from_team_id, to_team_id, state, asked, final, note, "
@@ -284,3 +289,19 @@ class SqlRequests:
                 },
             )
         return bool(changed)
+
+    def approve_after_copy(self, request_id: int, *, by: str, final: Draft, copy_uid: str) -> None:
+        with self._db() as db, db.transaction():
+            db.execute(
+                """UPDATE migration_requests
+                   SET state = N'approved', decided_by = :by, decided_at = :now, reason = NULL,
+                       final = :final, copy_uid = :copy_uid
+                   WHERE id = :id""",
+                {
+                    "id": request_id,
+                    "by": by,
+                    "now": utc_naive(self._clock()),
+                    "final": _draft_json(final),
+                    "copy_uid": copy_uid,
+                },
+            )

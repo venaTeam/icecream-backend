@@ -3444,7 +3444,7 @@
             "description": "Unauthorized"
           },
           "403": {
-            "description": "`folder_access`: no View on the rule's folder.",
+            "description": "`folder_access`: no Edit (decline) or View (withdraw) on the rule's folder.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3509,7 +3509,7 @@
     "/api/requests/{request_id}/withdraw": {
       "post": {
         "summary": "Withdraw Request",
-        "description": "The sending team takes its request back. `team` must be the team that sent it.",
+        "description": "The sending team takes its request back. `team` must be the team that sent it, and the\ncaller needs View on the rule's folder, as sending did.",
         "operationId": "withdraw_request_api_requests__request_id__withdraw_post",
         "parameters": [
           {
@@ -3555,7 +3555,7 @@
             "description": "Unauthorized"
           },
           "403": {
-            "description": "`folder_access`: no View on the rule's folder.",
+            "description": "`folder_access`: no Edit (decline) or View (withdraw) on the rule's folder.",
             "content": {
               "application/json": {
                 "schema": {

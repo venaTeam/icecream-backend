@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from icecream.actions import migrate as migrate_action
 from icecream.contract.models import FolderRef, Level, TeamLink
+from icecream.errors import ApiError
 from icecream.links import LinkedTeam
 from icecream.registry.store import RegistryStore
 from icecream.requests import SYSTEM, RequestStore
@@ -306,6 +307,23 @@ def test_send_stores_title_folder_owner_and_sources(
     assert page["may_decide"] is False  # View, not Edit
 
 
+def test_a_failing_read_after_the_checks_stores_no_request(
+    logged_in: TestClient,
+    world: World,
+    requests: RequestStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store is the last step that can refuse: a retry never meets `already_requested`."""
+
+    async def unavailable(*_args: Any, **_kwargs: Any) -> Any:
+        raise ApiError(503, "database_unavailable", "The database is unavailable.")
+
+    monkeypatch.setattr(routes.reads, "rule_form", unavailable)
+
+    assert error(send(logged_in)) == (503, "database_unavailable")
+    assert requests.received_by("strm") == []
+
+
 def test_a_second_send_for_the_rule_is_409(logged_in: TestClient, world: World) -> None:
     sent_id(logged_in)
 
@@ -360,7 +378,25 @@ def test_a_list_hides_the_title_of_a_rule_the_caller_may_not_view(
 
     response = logged_in.get("/api/teams/strm/requests")
 
-    assert response.json()["requests"][0]["rule"]["title"] == "kafka-down"
+    row = response.json()["requests"][0]
+    assert (row["rule"]["title"], row["note"], row["reason"]) == ("kafka-down", None, None)
+    assert "Kafka broker down" not in response.text
+    assert "Ours too" not in response.text  # the note is about the rule
+
+
+def test_a_list_hides_the_reason_of_a_rule_the_caller_may_not_view(
+    logged_in: TestClient, world: World, clock: FakeClock
+) -> None:
+    request_id = sent_id(logged_in)
+    world.may("strm-kafka", EDIT)
+    path = f"/api/requests/{request_id}/decline"
+    assert logged_in.post(path, json={"reason": "Kafka broker down is ours"}).status_code == 200
+    clock.advance(31)
+    world.may("strm-kafka", HIDDEN)
+
+    response = logged_in.get("/api/teams/ops/requests")
+
+    assert response.json()["requests"][0]["reason"] is None
     assert "Kafka broker down" not in response.text
 
 
@@ -484,29 +520,52 @@ def test_second_decision_is_409_not_waiting_and_one_copy(
     assert len(world.posted) == 1
 
 
-def test_a_withdraw_that_lands_during_approve_still_answers_the_copy(
+@pytest.mark.parametrize(
+    ("state", "by", "reason", "after_migrate"),
+    [
+        ("withdrawn", "carol", None, False),  # the sender withdrew
+        ("declined", "dave", "Not ours.", False),  # another reviewer declined
+        ("withdrawn", SYSTEM, MIGRATED_ELSEWHERE, True),  # a read saw the new copy
+    ],
+)
+def test_a_close_that_lands_during_approve_ends_approved_with_the_copy(
     logged_in: TestClient,
     world: World,
     requests: RequestStore,
     monkeypatch: pytest.MonkeyPatch,
+    state: Any,
+    by: str,
+    reason: str | None,
+    after_migrate: bool,
 ) -> None:
-    """Approve passed its state check; the sender withdrew while migrate ran. The rule is migrated,
-    so the answer says so; the request keeps the withdraw."""
+    """Approve passed its state check, then the request was closed while migrate ran. The copy
+    exists, made by this request's approval: the request says so, whatever closed it."""
     request_id = sent_id(logged_in)
     world.may("strm-kafka", EDIT)
     real = routes.migrate
 
-    async def withdrawn_meanwhile(*args: Any, **kwargs: Any) -> Any:
-        assert requests.close(request_id, "withdrawn", by="carol")
-        return await real(*args, **kwargs)
+    async def closed_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        if not after_migrate:
+            assert requests.close(request_id, state, by=by, reason=reason)
+        made = await real(*args, **kwargs)
+        if after_migrate:
+            assert requests.close(request_id, state, by=by, reason=reason)
+        return made
 
-    monkeypatch.setattr(routes, "migrate", withdrawn_meanwhile)
+    monkeypatch.setattr(routes, "migrate", closed_meanwhile)
 
-    response = approve(logged_in, request_id)
+    response = approve(logged_in, request_id, message="Kafka broker is down")
 
     assert response.status_code == 200
     stored = requests.get(request_id)
-    assert stored is not None and (stored.state, stored.copy_uid) == ("withdrawn", None)
+    assert stored is not None
+    assert (stored.state, stored.copy_uid, stored.reason, stored.decided_by) == (
+        "approved",
+        response.json()["copy"]["uid"],
+        None,
+        "alice",
+    )
+    assert stored.final is not None and stored.final.sources["message"] == "owner"
 
 
 # Declining and withdrawing
@@ -528,6 +587,24 @@ def test_decline_needs_a_reason_and_edit_on_the_folder(
     assert stored is not None
     assert (stored.state, stored.reason, stored.decided_by) == ("declined", "Not ours.", "alice")
     assert error(logged_in.post(path, json={"reason": "Again."})) == (409, "not_waiting")
+
+
+def test_withdraw_needs_view_on_the_rules_folder(
+    logged_in: TestClient, world: World, requests: RequestStore, clock: FakeClock
+) -> None:
+    """As sending did: naming the team is not enough."""
+    request_id = sent_id(logged_in)
+    path = f"/api/requests/{request_id}/withdraw?team=ops"
+    clock.advance(31)  # past the View answers kept
+    world.may("strm-kafka", HIDDEN)
+
+    assert error(logged_in.post(path)) == (403, "folder_access")
+    stored = requests.get(request_id)
+    assert stored is not None and stored.state == "requested"
+
+    clock.advance(31)
+    world.may("strm-kafka", VIEW)
+    assert logged_in.post(path).status_code == 200
 
 
 def test_withdraw_only_from_the_sending_side(

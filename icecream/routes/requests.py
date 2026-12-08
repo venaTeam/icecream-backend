@@ -7,9 +7,10 @@ rule's title, folder and owner itself, from Grafana with the caller's session: n
 
 A request is closed once (`RequestStore.close`, one guarded UPDATE): of two decisions, the second is
 409 `not_waiting`. Approve migrates before it closes, so a copy never exists without a decision
-having been tried; a withdraw that lands while migrate runs keeps the request withdrawn, and the
-answer is still the copy, as the rule is migrated. A request is withdrawn by the system when it is
-opened and its rule is gone or has a live copy; a list reads nothing of Grafana but View answers.
+having been tried; a close that lands while migrate runs (a decline, a withdraw, a system
+withdraw that saw the new copy) is overridden: the copy exists and this request made it, so the
+request ends approved with it. A request is withdrawn by the system when it is opened and its rule
+is gone or has a live copy; a list reads nothing of Grafana but View answers.
 """
 
 from __future__ import annotations
@@ -217,6 +218,7 @@ READ_CODES = {
 }
 DECIDE_CODES = {
     **READ_CODES,
+    403: "`folder_access`: no Edit (decline) or View (withdraw) on the rule's folder.",
     409: "`not_waiting`: the request was approved, declined or withdrawn already.",
 }
 # Migrate's own, and the request's.
@@ -237,19 +239,20 @@ def _cut(text: str, limit: int) -> str:
 
 
 def _row(request: MigrationRequest, teams: Mapping[str, TeamSummary], may_view: bool) -> RequestRow:
+    # The title, note and reason say what the rule is: only for a caller who may View its folder
+    # (GR-2). Another sees its uid.
     return RequestRow(
         id=request.id,
-        # The title only for a caller who may View the rule's folder (GR-2).
         rule=RuleRef(
             uid=request.rule_uid, title=request.rule_title if may_view else request.rule_uid
         ),
         from_team=_team(teams, request.from_team_id),
         to_team=_team(teams, request.to_team_id),
         state=request.state,
-        note=request.note,
+        note=request.note if may_view else None,
         requested_at=request.requested_at,
         decided_at=request.decided_at,
-        reason=request.reason,
+        reason=request.reason if may_view else None,
         copy_uid=request.copy_uid,
     )
 
@@ -279,20 +282,27 @@ async def _close(
     return await run_in_threadpool(close, request_id, state)
 
 
-async def _page(
-    services: Services, caller: Caller, request: MigrationRequest, form: RuleForm | None
+async def _teams(services: Services) -> dict[str, TeamSummary]:
+    return {t.team_id: t for t in await run_in_threadpool(services.teams.list)}
+
+
+async def _may_edit(services: Services, caller: Caller, folder_uid: str) -> bool:
+    return await allowed(services, caller, folder_uid, FolderPermission.EDIT)
+
+
+def _page(
+    request: MigrationRequest,
+    teams: Mapping[str, TeamSummary],
+    form: RuleForm | None,
+    may_edit: bool,
 ) -> RequestPage:
-    """The request with its form; the caller may View the rule's folder."""
-    teams = {t.team_id: t for t in await run_in_threadpool(services.teams.list)}
-    may_decide = request.state == "requested" and await allowed(
-        services, caller, request.folder_uid, FolderPermission.EDIT
-    )
+    """The request with its form, for a caller who may View the rule's folder."""
     return RequestPage(
         request=_row(request, teams, may_view=True),
         asked=_draft(request.asked),
         final=_draft(request.final) if request.final else None,
         form=form,
-        may_decide=may_decide,
+        may_decide=request.state == "requested" and may_edit,
     )
 
 
@@ -321,6 +331,11 @@ async def send_request(
     check_values(await reads.get_standard(services), body.values, v2=True)
     if _units(rule.folder_uid) > UID_MAX:  # Grafana's uids are shorter: refused, never cut
         raise ApiError(422, "invalid_request", INVALID, {"rule_uid": INVALID})
+    # Every read that can fail comes before the store: a stored request is always answered, so a
+    # retry never meets `already_requested`.
+    form = await reads.rule_form(services, caller, owner.team.team_id, rule.uid, opened=rule)
+    teams = await _teams(services)
+    may_edit = await _may_edit(services, caller, rule.folder_uid)
     sources: dict[str, Source] = {name: body.sources.get(name, "ops") for name in body.values}
     request = await run_in_threadpool(
         partial(
@@ -336,8 +351,7 @@ async def send_request(
         )
     )
     log.info("[requests] %s sent request %s for %s", team.team_id, request.id, rule.uid)
-    form = await reads.rule_form(services, caller, owner.team.team_id, rule.uid, opened=rule)
-    return await _page(services, caller, request, form)
+    return _page(request, teams, form, may_edit)
 
 
 @router.get("/api/teams/{team_id}/requests", responses=errors(404))
@@ -393,7 +407,10 @@ async def read_request(
         if reason and await _close(services, request.id, "withdrawn", by=SYSTEM, reason=reason):
             log.info("[requests] request %s withdrawn by the system", request.id)
             request = await _get(services, request_id)
-    return await _page(services, caller, request, form)
+    may_edit = request.state == "requested" and await _may_edit(
+        services, caller, request.folder_uid
+    )
+    return _page(request, await _teams(services), form, may_edit)
 
 
 @router.post(
@@ -448,12 +465,41 @@ async def approve_request(
         )
     else:
         if not closed:
-            log.warning(
-                "[requests] request %s was closed while %s was made from it",
-                request.id,
-                migrated.copy_.uid,
-            )
+            await _approve_after_copy(services, request.id, caller.login, final, migrated.copy_.uid)
     return migrated
+
+
+async def _approve_after_copy(
+    services: Services, request_id: int, by: str, final: Draft, copy_uid: str
+) -> None:
+    """Another close (a decline, a withdraw, a system withdraw that saw this very copy) landed
+    while migrate made the copy: the copy exists and this request made it, so the record says
+    approved. Logged by id and state, never a note or reason. A failure is logged: the copy stands."""
+    try:
+        before = await run_in_threadpool(services.requests.get, request_id)
+        await run_in_threadpool(
+            partial(
+                services.requests.approve_after_copy,
+                request_id,
+                by=by,
+                final=final,
+                copy_uid=copy_uid,
+            )
+        )
+    except Exception as exc:
+        log.error(
+            "[requests] request %s made %s and was closed meanwhile; not marked approved: %s",
+            request_id,
+            copy_uid,
+            failure(exc),
+        )
+        return
+    log.warning(
+        "[requests] request %s was %s while %s was made from it: marked approved",
+        request_id,
+        before.state if before else "missing",
+        copy_uid,
+    )
 
 
 @router.post("/api/requests/{request_id}/decline", responses=errors(404, 409, codes=DECIDE_CODES))
@@ -473,10 +519,13 @@ async def decline_request(
 async def withdraw_request(
     request_id: RequestId, team: str, caller: CallerDep, services: ServicesDep
 ) -> Status:
-    """The sending team takes its request back. `team` must be the team that sent it."""
+    """The sending team takes its request back. `team` must be the team that sent it, and the
+    caller needs View on the rule's folder, as sending did."""
     request = await _get(services, request_id)
     if request.from_team_id != team:  # the same 404 as an unknown id
         raise ApiError(404, "not_found", NOT_FOUND)
+    if request.folder_uid not in await _viewable(services, caller, [request.folder_uid]):
+        raise ApiError(403, "folder_access", reads.RULE_NEEDS_ACCESS)
     if not await _close(services, request.id, "withdrawn", by=caller.login):
         raise ApiError(409, "not_waiting", NOT_WAITING)
     return Status(status="withdrawn")

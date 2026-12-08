@@ -13,6 +13,7 @@ from datetime import datetime
 
 import pytest
 
+from icecream.contract.models import RequestState
 from icecream.errors import ApiError
 from icecream.requests import (
     ALREADY_REQUESTED,
@@ -141,6 +142,28 @@ class RequestsContract:
             requests.close(request_id, "requested", by="bob")
         stored = requests.get(request_id)
         assert stored is not None and stored.decided_by is None
+
+    @pytest.mark.parametrize("state", ["declined", "withdrawn"])
+    def test_approve_after_copy_overrides_a_closed_request(
+        self, requests: RequestStore, clock: FakeClock, state: RequestState
+    ) -> None:
+        request_id = send(requests, f"kafka-raced-{state}", to="strm")
+        assert requests.close(request_id, state, by="carol", reason="Not ours.")
+        final = Draft(values={"summary": "Kafka lag"}, sources={"summary": "owner"})
+        clock.advance(60)
+
+        requests.approve_after_copy(request_id, by="bob", final=final, copy_uid=f"{PREFIX}copy")
+
+        stored = requests.get(request_id)
+        assert stored is not None
+        assert (stored.state, stored.final, stored.copy_uid, stored.reason) == (
+            "approved",
+            final,
+            f"{PREFIX}copy",
+            None,
+        )
+        assert (stored.decided_by, stored.decided_at) == ("bob", datetime(2001, 1, 1, 0, 1))
+        assert stored.asked == ASKED
 
     def test_a_decline_keeps_its_reason(self, requests: RequestStore) -> None:
         request_id = send(requests, "flink-lag", to="strm")
