@@ -654,6 +654,23 @@ def test_the_read_time_approval_never_overrides_a_decision(
     assert stored is not None and (stored.decided_by, stored.copy_uid) == ("dave", None)
 
 
+def test_a_caller_without_view_learns_nothing_of_a_requests_state(
+    logged_in: TestClient, world: World, clock: FakeClock
+) -> None:
+    waiting = sent_id(logged_in)
+    closed = sent_id(logged_in, "kafka-ops")
+    world.may("strm-kafka", EDIT)
+    decline = {"reason": "Not ours."}
+    assert logged_in.post(f"/api/requests/{closed}/decline", json=decline).status_code == 200
+    clock.advance(31)  # past the View answers kept
+    world.may("strm-kafka", HIDDEN)
+
+    for request_id in (waiting, closed):
+        assert error(approve(logged_in, request_id)) == (403, "folder_access")
+        response = logged_in.post(f"/api/requests/{request_id}/decline", json=decline)
+        assert error(response) == (403, "folder_access")
+
+
 # Declining and withdrawing
 
 

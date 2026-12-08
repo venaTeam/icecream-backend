@@ -401,11 +401,11 @@ async def team_requests(team_id: str, caller: CallerDep, services: ServicesDep) 
 async def open_request(
     services: Services, caller: Caller, request: MigrationRequest
 ) -> tuple[TeamRecord, LiveRule | None]:
-    """Who may read a request: the one decision, made by `GET /api/requests/{id}` and by the
-    assistant before it tells the model anything of the request. The owner team must exist (404);
-    the caller must View the folder the rule is in now (`open_rule`: 403 `folder_access`); of a
-    rule that is gone (None) the folder as it was sent decides (GR-2). A check that can't be made
-    is 502."""
+    """Who may read a request: the one decision, made by `GET /api/requests/{id}`, by approve
+    before it says whether the request waits, and by the assistant before it tells the model
+    anything of the request. The owner team must exist (404); the caller must View the folder the
+    rule is in now (`open_rule`: 403 `folder_access`); of a rule that is gone (None) the folder as
+    it was sent decides (GR-2). A check that can't be made is 502."""
     team = await reads.get_team(services, request.to_team_id)
     try:
         rule, _raw = await reads.open_rule(services, caller, request.rule_uid)
@@ -469,6 +469,8 @@ async def approve_request(
     keeping the V1 rule, with the operator `migrate()` gives it. Every refusal of migrate is
     answered as it is and leaves the request waiting."""
     request = await _get(services, request_id)
+    # Who may read it first: its state is not told to a caller who may not.
+    await open_request(services, caller, request)
     if request.state != "requested":
         raise ApiError(409, "not_waiting", NOT_WAITING)
     migrated = await migrate(
