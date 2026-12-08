@@ -59,7 +59,7 @@ from icecream.requests import SYSTEM, Draft, MigrationRequest, Source
 from icecream.routes.rules_api import MIGRATE_CODES
 from icecream.rules import gone_uids
 from icecream.standard import v2_operator
-from icecream.teams import TEAM_NOT_FOUND
+from icecream.teams import TEAM_NOT_FOUND, TeamRecord
 from icecream.urls import rule_view_url
 
 log = logging.getLogger(__name__)
@@ -380,6 +380,26 @@ async def team_requests(team_id: str, caller: CallerDep, services: ServicesDep) 
     )
 
 
+async def open_request(
+    services: Services, caller: Caller, request: MigrationRequest
+) -> tuple[TeamRecord, LiveRule | None]:
+    """Who may read a request: the one decision, made by `GET /api/requests/{id}` and by the
+    assistant before it tells the model anything of the request. The owner team must exist (404);
+    the caller must View the folder the rule is in now (`open_rule`: 403 `folder_access`); of a
+    rule that is gone (None) the folder as it was sent decides (GR-2). A check that can't be made
+    is 502."""
+    team = await reads.get_team(services, request.to_team_id)
+    try:
+        rule, _raw = await reads.open_rule(services, caller, request.rule_uid)
+    except ApiError as exc:
+        if exc.error != "rule_deleted":
+            raise
+        if request.folder_uid not in await _viewable(services, caller, [request.folder_uid]):
+            raise ApiError(403, "folder_access", reads.RULE_NEEDS_ACCESS) from None
+        return team, None
+    return team, rule
+
+
 @router.get("/api/requests/{request_id}", responses=errors(404, codes=READ_CODES))
 async def read_request(
     request_id: RequestId, caller: CallerDep, services: ServicesDep
@@ -387,16 +407,14 @@ async def read_request(
     """One request with the rule's form, read fresh with the owner's operator. A request still
     waiting whose rule is gone, or has a live copy, is withdrawn by the system now."""
     request = await _get(services, request_id)
-    form: RuleForm | None
-    try:
-        form = await reads.rule_form(services, caller, request.to_team_id, request.rule_uid)
-    except ApiError as exc:
-        if exc.error != "rule_deleted":
-            raise
-        form = None
-        # The rule is gone: its folder, as sent, decides who may see the request (GR-2).
-        if request.folder_uid not in await _viewable(services, caller, [request.folder_uid]):
-            raise ApiError(403, "folder_access", reads.RULE_NEEDS_ACCESS) from None
+    team, rule = await open_request(services, caller, request)
+    form = (
+        await reads.rule_form(
+            services, caller, team.team_id, request.rule_uid, opened=rule, team=team
+        )
+        if rule
+        else None
+    )
     if request.state == "requested":
         reason = None
         if form is None:

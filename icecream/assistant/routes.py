@@ -33,9 +33,10 @@ from icecream.assistant.usage import Usage, migration_counts
 from icecream.contract.models import MigrateIn
 from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
 from icecream.errors import ApiError, error_response
-from icecream.grafana.access import FolderAccess, ViewCache
+from icecream.grafana.access import ViewCache
 from icecream.grafana.errors import failure
 from icecream.requests import MigrationRequest
+from icecream.routes.requests import open_request
 from icecream.urls import (
     folder_url,
     parse_absolute_url,
@@ -109,7 +110,7 @@ class ChatContext(StrictBody):
     # The team page the chat is open on: a card migrates for it. Checked by the card's create.
     team: str | None = Field(default=None, max_length=64)
     # The migration request open on the review screen: added to the prompt only when the person
-    # may read it (the View check the request's route makes).
+    # may read it (`open_request`, the decision the request's own route makes).
     request_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
     # The request form's current values, from the browser: untrusted text. The prompt keeps the
     # standard's own fields only, each cut to its length limit (`prompt._known_values`).
@@ -305,15 +306,20 @@ def _context_items(grafana_url: str, context: ChatContext | None) -> list[OpenIt
 async def _readable_request(
     services: Services, caller: Caller, request_id: int | None
 ) -> MigrationRequest | None:
-    """The request, when the caller may read it as `GET /api/requests/{id}` lets them: View on
-    its folder. None, with no word of why, for a request that does not exist, one they may not
-    View and a View check that can't be made. One SQL read, and of Grafana only that View answer
-    (kept 30 s)."""
+    """The request, when the caller may read it: the decision of `GET /api/requests/{id}`
+    itself (`open_request`). None, with no word of why, for a request that does not exist, one
+    the caller may not read and a check that can't be made. Reads: the request and the owner
+    team (SQL), the rule and the View answer of its folder (Grafana, the answer kept 30 s)."""
     if request_id is None:
         return None
     request = await run_in_threadpool(services.requests.get, request_id)
-    access = FolderAccess(services.admin, caller, services.view_cache)
-    if request is None or not await access.can_view(request.folder_uid):
+    if request is None:
+        return None
+    try:
+        await open_request(services, caller, request)
+    except ApiError as exc:
+        if exc.status not in (403, 404):  # a refusal is silent; an outage is logged, by code only
+            log.warning("[assistant] a request could not be checked: %s", exc.error)
         return None
     return request
 
