@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from icecream.contract.models import Totals
 from icecream.links import LinkedTeam
+from icecream.registry.store import RegistryStore
 from icecream.teams import TeamRecord
 from icecream.weekly import (
     PAGE_ALERTS,
@@ -66,6 +67,7 @@ class FakeWeekly:
         self.weeks: dict[str, list[Week]] = {}
         self.alerts: dict[str, list[AlertRecord]] = {}
         self.pages: list[tuple[str, AlertFilters]] = []
+        self.groups: dict[str, list[RuleGroup]] = {}  # each team's own week's fired rules
 
     def week(self, team_id: str, key: date | None) -> Week | None:
         weeks = self.weeks.get(team_id, [])
@@ -81,10 +83,14 @@ class FakeWeekly:
     ) -> tuple[list[RuleGroup], list[RuleGroup], Week | None]:
         if key is None and not self.weeks.get(team_id):
             return [], [], None
-        return [], [], self.week(team_id, key)
+        groups = self.groups.get(team_id, [])
+        return groups, groups, self.week(team_id, key)
 
     def rule_labels(self, run_id: str, uids: Collection[str]) -> dict[str, RuleLabel]:
         return {}
+
+    def rule_uids(self, run_id: str) -> list[str]:
+        return []
 
     def applications(self, run_id: str) -> list[str]:
         return sorted({a.application for a in self.alerts.get(run_id, [])})
@@ -306,3 +312,56 @@ def test_the_alerts_page_still_reads_the_teams_own_week_only(
     assert response.status_code == 200
     assert response.json()["visible"] == 1
     assert world.weekly.pages == [("objs-new", AlertFilters(fix=False))]
+
+
+def test_a_rule_of_another_teams_folder_that_fired_in_the_teams_week_is_not_listed(
+    logged_in: TestClient, world: World
+) -> None:
+    """Compute's rule fired in Object Storage's own week, so it is one of Object Storage's rules
+    on its own screens; in the linked block it is Compute's only, and stays in `hidden`."""
+    world.weekly.groups["objs"] = [RuleGroup("comp-put", "v1", 0, True, 1, 1, 1)]
+
+    body = body_of(world.get(logged_in, "objs"))
+
+    assert {r["rule"]["uid"] for r in body["rows"]} == {"objs-put"}
+    assert (body["visible"], body["hidden"]) == (3, 5)
+    assert "comp-put" not in (world.weekly.pages[-1][1].rule_uids or ())
+
+
+def test_the_originals_and_copies_of_the_folders_rules_are_listed(
+    logged_in: TestClient, world: World, registry: RegistryStore
+) -> None:
+    """objs-put is a copy of objs-v1 (gone from Grafana); objs-put was also copied to
+    objs-put-v2, which lives in no folder of the team: the alerts of all three are the team's."""
+    # A clone's record holds the copy's folder.
+    for original, copy, folder in (
+        ("objs-v1", "objs-put", "objs-f"),
+        ("objs-put", "objs-put-v2", "else-f"),
+    ):
+        registry.record_migration(
+            original_uid=original,
+            original_title=original,
+            created_uid=copy,
+            created_title=copy,
+            folder_uid=folder,
+            deleted_original=False,
+            created_via="clone",
+            migrated_by="alice",
+            team_id="objs",
+        )
+    world.weekly.alerts["cops-new"] += [
+        *alerts("cops-new", "objs-v1", 1),
+        *alerts("cops-new", "objs-put-v2", 1),
+    ]
+
+    body = body_of(world.get(logged_in, "objs"))
+
+    assert body["visible"] == 5 and body["hidden"] == 5
+    assert {"objs-v1", "objs-put", "objs-put-v2"} <= set(world.weekly.pages[-1][1].rule_uids or ())
+
+
+def test_the_lvl2_week_says_whether_it_is_the_lvl2_teams_newest(
+    logged_in: TestClient, world: World
+) -> None:
+    assert body_of(world.get(logged_in, "objs", week=KEY.isoformat()))["week"]["latest"] is True
+    assert body_of(world.get(logged_in, "objs", week=OLDER.isoformat()))["week"]["latest"] is False

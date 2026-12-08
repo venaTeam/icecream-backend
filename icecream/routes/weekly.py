@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import date
 from typing import Annotated
 
@@ -153,11 +154,12 @@ async def linked_alerts(
     """The alerts an LVL3 team sends on a linked LVL2 team's operator: those of the LVL2 team's
     week with the page's key (no key: the LVL3 team's latest, else the LVL2 team's latest) that
     one of the LVL3 team's rules fired, To fix or not, 25 a page, named by those rules. The team's
-    rules are every rule `load_team_rules` gives it (the folders', V1 and V2, copies, originals of
-    its migrations, deleted ones): an application cannot tell two LVL3 teams sharing the operator
-    apart, a rule can. An alert with no rule is never listed; a team with no rules lists none. The
-    link's applications are answered for the screen only. 404 `not_found` for a team that is
-    unknown, not LVL3 or not linked to that LVL2 team; an unknown key is 404 `week_not_found`."""
+    rules here are those in its folders, V1 and V2, with their originals and live copies
+    (`TeamRules.in_folders`), never one that is the team's only because it fired in its week: an
+    application cannot tell two LVL3 teams sharing the operator apart, a folder can. An alert
+    with no rule is never listed; a team with no rules lists none. The link's applications are
+    answered for the screen only. 404 `not_found` for a team that is unknown, not LVL3 or not
+    linked to that LVL2 team; an unknown key is 404 `week_not_found`."""
     team = await run_in_threadpool(services.teams.get, team_id)
     linked = (
         await run_in_threadpool(services.teams.linked_l2, team_id)
@@ -174,6 +176,9 @@ async def linked_alerts(
         )
     except WeekNotFound:
         l2_week = None
+    if l2_week is not None and not l2_week.latest:  # found by its key: is it the newest?
+        newest = await run_in_threadpool(services.weekly.week, l2_team_id, None)
+        l2_week = replace(l2_week, latest=newest is not None and newest.run_id == l2_week.run_id)
     l2, applications = link.team.summary(), list(link.applications)
     if l2_week is None:
         return LinkedAlerts(
@@ -186,8 +191,7 @@ async def linked_alerts(
             found=Totals(alerts=0, cycles=0, events=0),
             hidden=0,
         )
-    uids = tuple(view.uid for view in rules.views())
-    filters = AlertFilters(fix=False, rule_uids=uids, page=page)
+    filters = AlertFilters(fix=False, rule_uids=tuple(rules.in_folders()), page=page)
     shown = await run_in_threadpool(alerts_page, services.weekly, rules, l2_week, filters)
     log.info("[linked-alerts] team %s, %s: %d shown", team_id, l2_team_id, shown.visible)
     return LinkedAlerts(
