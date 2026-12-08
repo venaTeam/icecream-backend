@@ -12,6 +12,7 @@ from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, suppress
 
 from icecream.config import Settings
+from icecream.contract.models import RequestState
 from icecream.errors import ApiError, RegistryUnavailableError
 from icecream.registry.store import SOURCE, MigrationRow
 from icecream.requests import (
@@ -19,7 +20,6 @@ from icecream.requests import (
     LIST_LIMIT,
     Draft,
     MigrationRequest,
-    RequestState,
 )
 from icecream.session.store import (
     SESSION_ID_BYTES,

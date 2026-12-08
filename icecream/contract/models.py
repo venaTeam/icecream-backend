@@ -50,6 +50,8 @@ type Todo = Literal[
 type Phase = Literal["no_data", "phase_0", "phase_1", "phase_2", "done"]
 # A team's level: LVL2 teams serve LVL3 teams. A team with no level takes part in neither.
 type Level = Literal["L2", "L3"]
+# Where a migration request stands: only `requested` is open.
+type RequestState = Literal["requested", "approved", "declined", "withdrawn"]
 
 
 class ErrorBody(BaseModel):
@@ -209,6 +211,12 @@ class RuleRow(BaseModel):
         description="For a rule outside the team's folders, its newest alert's component that "
         "week; None for a rule the folders hold.",
     )
+    owner: TeamSummary | None = Field(
+        default=None,
+        description="On an LVL2 team's Rules page, for a rule in a folder of the team that a "
+        "linked LVL3 team also lists: that LVL3 team (the first by name), which owns the rule. "
+        "None elsewhere.",
+    )
 
 
 class FolderSection(BaseModel):
@@ -225,6 +233,44 @@ class RulesPage(BaseModel):
     counts: dict[State, int]
     sections: list[FolderSection]
     rule_count: int = Field(description="The Rules tab number; copies are not counted.")
+
+
+class RequestRef(BaseModel):
+    id: int
+    state: RequestState
+    from_team: TeamSummary
+    requested_at: Instant
+
+
+class LinkedRuleRow(BaseModel):
+    # `schema` would shadow a BaseModel attribute; it is the name on the wire.
+    model_config = ConfigDict(populate_by_name=True)
+
+    uid: str
+    title: str
+    application: str | None
+    operator: str | None = Field(
+        description="A V1 rule's `operator` label, a V2 rule's `Appchi - ` label."
+    )
+    schema_: SchemaVersion = Field(alias="schema")
+    migrated: MigrationRef | None = Field(
+        description="Set when the rule has a live V2 copy: nothing to request."
+    )
+    request: RequestRef | None = Field(description="The rule's open request, if it has one.")
+    url: str
+
+
+class LinkedRules(BaseModel):
+    team: TeamSummary = Field(description="The LVL3 team that owns the rules.")
+    applications: list[str] = Field(
+        description="The applications the link names, as typed; none means every application."
+    )
+    rules: list[LinkedRuleRow] = Field(
+        description="The rules of the LVL3 team's folders the caller may View and the link "
+        "covers: V1 not migrated first, then by title."
+    )
+    as_of: Instant
+    stale: bool
 
 
 class RuleAlert(BaseModel):

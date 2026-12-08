@@ -71,6 +71,9 @@ class TeamRecord(Team):
 
     folder_uids: list[str]
 
+    def summary(self) -> TeamSummary:
+        return TeamSummary(team_id=self.team_id, name=self.name, level=self.level, links=self.links)
+
     def titled(self, titles: Mapping[str, str]) -> Team:
         """The team as the API answers it; a folder Grafana doesn't list keeps its UID."""
         return Team(

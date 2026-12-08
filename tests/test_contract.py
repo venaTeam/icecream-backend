@@ -35,6 +35,7 @@ PLANNED = [
     ("get", "/api/teams/{team_id}/alerts/{alert_id}"),
     ("get", "/api/teams/{team_id}/tabs"),
     ("get", "/api/teams/{team_id}/rules"),
+    ("get", "/api/teams/{team_id}/linked-rules/{l3_team_id}"),
     ("get", "/api/rules/{uid}"),
     ("post", "/api/rules/resolve"),
     ("get", "/api/folders/{uid}/rules"),
@@ -67,7 +68,7 @@ def test_openapi_is_committed(schema: dict[str, Any]) -> None:
 
 
 def test_every_planned_route_exists(schema: dict[str, Any]) -> None:
-    assert len(PLANNED) == len(set(PLANNED)) == 28
+    assert len(PLANNED) == len(set(PLANNED)) == 29
     assert set(PLANNED) <= operations(schema)
 
 
@@ -142,6 +143,7 @@ STAGE2_PROPERTIES = {
         "checked",
         "application",
         "component",
+        "owner",
     },
     "FolderSection": {"folder", "v1_left", "migrated", "v2", "rules"},
     "RulesPage": {"as_of", "stale", "counts", "sections", "rule_count"},
@@ -171,7 +173,7 @@ STAGE2_PROPERTIES = {
 # Fields with a default: an answer that lacks them stays valid, so they are properties but not
 # required.
 DEFAULTED = {
-    "RuleRow": {"application", "component"},
+    "RuleRow": {"application", "component", "owner"},
     "RulePage": {"fixes"},
     "Side": {"migrated_this_week", "done_by"},
     "EditIn": {"settings"},

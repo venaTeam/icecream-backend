@@ -2872,6 +2872,105 @@
           }
         }
       }
+    },
+    "/api/teams/{team_id}/linked-rules/{l3_team_id}": {
+      "get": {
+        "summary": "Linked Rules",
+        "description": "The rules of one LVL3 team that the LVL2 team's link covers, V1 not migrated first, then\nby title. Only that team's folders are read (its 60 s snapshot), and only those the caller may\nView are listed. The registry and the open requests are one read each, whatever the count.",
+        "operationId": "linked_rules_api_teams__team_id__linked_rules__l3_team_id__get",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Team Id"
+            }
+          },
+          {
+            "name": "l3_team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "L3 Team Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkedRules"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "`folder_access`: the caller may View none of the LVL3 team's folders.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: an unknown team, or an LVL3 team the team does not serve. Nothing is said of which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`grafana_unavailable`, `grafana_admin_error`: a View check could not be made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`grafana_unavailable` (no rules read yet), `database_unavailable`, `schema_missing`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3667,6 +3766,124 @@
           "L3"
         ]
       },
+      "LinkedRuleRow": {
+        "properties": {
+          "uid": {
+            "type": "string",
+            "title": "Uid"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "application": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application"
+          },
+          "operator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operator",
+            "description": "A V1 rule's `operator` label, a V2 rule's `Appchi - ` label."
+          },
+          "schema": {
+            "$ref": "#/components/schemas/SchemaVersion"
+          },
+          "migrated": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MigrationRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the rule has a live V2 copy: nothing to request."
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RequestRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rule's open request, if it has one."
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "uid",
+          "title",
+          "application",
+          "operator",
+          "schema",
+          "migrated",
+          "request",
+          "url"
+        ],
+        "title": "LinkedRuleRow"
+      },
+      "LinkedRules": {
+        "properties": {
+          "team": {
+            "$ref": "#/components/schemas/TeamSummary",
+            "description": "The LVL3 team that owns the rules."
+          },
+          "applications": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Applications",
+            "description": "The applications the link names, as typed; none means every application."
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/LinkedRuleRow"
+            },
+            "type": "array",
+            "title": "Rules",
+            "description": "The rules of the LVL3 team's folders the caller may View and the link covers: V1 not migrated first, then by title."
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale"
+          }
+        },
+        "type": "object",
+        "required": [
+          "team",
+          "applications",
+          "rules",
+          "as_of",
+          "stale"
+        ],
+        "title": "LinkedRules"
+      },
       "LoginIn": {
         "properties": {
           "username": {
@@ -4176,6 +4393,42 @@
         ],
         "title": "ProblemRow"
       },
+      "RequestRef": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequestState"
+          },
+          "from_team": {
+            "$ref": "#/components/schemas/TeamSummary"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Requested At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "from_team",
+          "requested_at"
+        ],
+        "title": "RequestRef"
+      },
+      "RequestState": {
+        "type": "string",
+        "enum": [
+          "requested",
+          "approved",
+          "declined",
+          "withdrawn"
+        ]
+      },
       "ResolveIn": {
         "properties": {
           "url": {
@@ -4574,6 +4827,17 @@
             ],
             "title": "Component",
             "description": "For a rule outside the team's folders, its newest alert's component that week; None for a rule the folders hold."
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TeamSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an LVL2 team's Rules page, for a rule in a folder of the team that a linked LVL3 team also lists: that LVL3 team (the first by name), which owns the rule. None elsewhere."
           }
         },
         "type": "object",

@@ -38,10 +38,12 @@ from icecream.contract.models import (
     RuleRow,
     RulesPage,
     State,
+    TeamSummary,
 )
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderViews
 from icecream.grafana.rule_cache import LiveRule, Snapshot
+from icecream.links import LinkedTeam, owner_of
 from icecream.registry.live import LiveMigrations, live_migrations, migration_ref
 from icecream.registry.store import MigrationRow
 from icecream.standard import v2_operator
@@ -307,11 +309,17 @@ class TeamRules:
         return {folder for folder in found if folder}
 
     def row(
-        self, uid: str, groups: Sequence[RuleGroup], *, may_view: Mapping[str, bool]
+        self,
+        uid: str,
+        groups: Sequence[RuleGroup],
+        *,
+        may_view: Mapping[str, bool],
+        owner: TeamSummary | None = None,
     ) -> RuleRow:
         """The rule as a row. Alerts and problems are those of `groups` (any week's); the state
         is today's whatever the week (RS-6). A title, here or in a reference to another rule, is
-        given only for a rule whose folder `may_view` allows; else it is the rule's UID."""
+        given only for a rule whose folder `may_view` allows; else it is the rule's UID. `owner` is
+        the linked LVL3 team that owns the rule, when the page says so."""
         view = self._views[uid]
         facts = view.facts
         mine = [g for g in groups if g.rule_uid == uid]
@@ -351,6 +359,7 @@ class TeamRules:
             checked=all(g.checked for g in mine),
             application=label.application if label else None,
             component=label.component if label else None,
+            owner=owner,
         )
 
 
@@ -381,11 +390,14 @@ def rules_page(
     groups: Sequence[RuleGroup],
     snapshot: Snapshot,
     state: State | Literal["all"] | None = None,
+    l3: Sequence[LinkedTeam] = (),
 ) -> RulesPage:
     """The Rules screen: **Not in your folders** first, when it has rules (RU-1), by application
     then title, then a section for each of the team's folders in its order, even one with no rules
     (RU-7), by state then title. `groups` are the chosen week's. No View filter: only `state`
-    leaves rows out. Copies are listed but not counted in the tab number or the section numbers."""
+    leaves rows out. Copies are listed but not counted in the tab number or the section numbers.
+    `l3` are the team's linked LVL3 teams: a row in a folder one of them also lists names it as
+    its owner."""
     shown = listed(rules)
 
     by_rule: defaultdict[str, list[RuleGroup]] = defaultdict(list)  # one pass, not one a row
@@ -395,8 +407,14 @@ def rules_page(
 
     def section(folder: FolderRef | None, members: list[RuleView]) -> FolderSection:
         board = [view for view in members if not rules.is_copy(view.uid)]
+        owner = owner_of(folder.uid, l3) if folder else None
         rows = [
-            rules.row(view.uid, by_rule[view.uid], may_view=NO_VIEW_CHECK)
+            rules.row(
+                view.uid,
+                by_rule[view.uid],
+                may_view=NO_VIEW_CHECK,
+                owner=owner.team.summary() if owner else None,
+            )
             for view in members
             if state in (None, "all", view.state)
         ]

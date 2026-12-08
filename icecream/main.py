@@ -43,6 +43,7 @@ from icecream.routes import (
     teams,
     weekly,
 )
+from icecream.routes import requests as request_routes
 from icecream.session.middleware import SessionMiddleware
 from icecream.session.recheck import SessionRechecker, TeamDirectory
 from icecream.session.store import SessionStore, SqlSessionStore
@@ -171,6 +172,7 @@ def create_app(
         weekly,
         rules_api,
         checks,
+        request_routes,
     ):
         app.include_router(module.router)
 

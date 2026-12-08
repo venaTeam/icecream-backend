@@ -7,11 +7,16 @@ import re
 from pathlib import Path
 
 import pytest
+import respx
 from fastapi import FastAPI
 from fastapi.routing import iter_route_contexts
+from fastapi.testclient import TestClient
 
 from icecream.__main__ import main
 from icecream.grafana.client import GrafanaClient
+from tests.conftest import mock_ruler
+from tests.test_linked_rules import FakeTeams, link, rule, team
+from tests.test_team_rules import FakeWeekly
 
 ROOT = Path(__file__).resolve().parent.parent
 LIST_READ = re.compile(r"list_rules|list_folders|/api/search|dash-folder|\bRuleCache\b")
@@ -61,3 +66,25 @@ def test_no_legacy_rule_route(app: FastAPI) -> None:
         "/api/rules/{uid}/clone-and-delete",
     }
     assert legacy & paths(app) == set()
+
+
+def test_opening_rules_reads_no_linked_team_folder(
+    logged_in: TestClient,
+    app: FastAPI,
+    mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An LVL2 team's Rules page reads the team's own folders; its LVL3 team's are read only when
+    that team's block is opened (`GET /api/teams/{id}/linked-rules/{id}`)."""
+    teams = FakeTeams(
+        team("ops", "Cloud OPs", "L2", "ops-own", links=[link("strm", "Streaming", "L3", "kafka")]),
+        team("strm", "Streaming", "L3", "strm-kafka"),
+    )
+    monkeypatch.setattr(app.state.services, "teams", teams)
+    monkeypatch.setattr(app.state.services, "weekly", FakeWeekly([]))
+    served = [rule("own", "Own rule", folder="ops-own"), rule("theirs", "Their rule", "kafka")]
+    ruler, _ = mock_ruler(mock, served, {"ops-own": "Cloud OPs", "strm-kafka": "Streaming"})
+
+    assert logged_in.get("/api/teams/ops/rules").status_code == 200
+
+    assert {call.request.url.path.rsplit("/", 1)[-1] for call in ruler.calls} == {"ops-own"}

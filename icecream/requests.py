@@ -23,6 +23,7 @@ from alerts_bi_shared.db.connection import Database, WebDatabasePool
 from alerts_bi_shared.logging_setup import log
 from sqlalchemy.exc import IntegrityError
 
+from icecream.contract.models import RequestState
 from icecream.errors import ApiError, DatabaseUnavailableError
 from icecream.jsonio import dumps
 from icecream.sql import utc_naive
@@ -35,7 +36,6 @@ LIST_LIMIT = 500
 OPEN_INDEX = "ux_migration_requests_open"
 
 Source = Literal["v1", "assistant", "ops", "owner"]
-RequestState = Literal["requested", "approved", "declined", "withdrawn"]
 
 
 @dataclass(frozen=True)

@@ -184,7 +184,13 @@ async def team_rules(
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
     rules, snapshot, chosen, _ = await load_team_rules(services, record, week)
     log.info("[rules] team page: %d rule(s)", len(rules.views()))
-    return rules_page(record, rules, chosen, snapshot, state)
+    # Only the team's links are read, never a linked team's folders: an owner is named by folder.
+    l3 = (
+        await run_in_threadpool(services.teams.linked_l3, team_id)
+        if record.level == "L2" and record.links
+        else []
+    )
+    return rules_page(record, rules, chosen, snapshot, state, l3)
 
 
 def _policy_names(answer: Any) -> list[str]:
