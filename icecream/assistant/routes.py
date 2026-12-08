@@ -31,10 +31,11 @@ from icecream.assistant.runtime import AssistantRuntime, RuntimeDep
 from icecream.assistant.tools import Toolbox
 from icecream.assistant.usage import Usage, migration_counts
 from icecream.contract.models import MigrateIn
-from icecream.deps import CallerDep, Services, ServicesDep, require_session
+from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
 from icecream.errors import ApiError, error_response
-from icecream.grafana.access import ViewCache
+from icecream.grafana.access import FolderAccess, ViewCache
 from icecream.grafana.errors import failure
+from icecream.requests import MigrationRequest
 from icecream.urls import (
     folder_url,
     parse_absolute_url,
@@ -107,6 +108,12 @@ class ChatContext(StrictBody):
     )
     # The team page the chat is open on: a card migrates for it. Checked by the card's create.
     team: str | None = Field(default=None, max_length=64)
+    # The migration request open on the review screen: added to the prompt only when the person
+    # may read it (the View check the request's route makes).
+    request_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    # The request form's current values, from the browser: untrusted text. The prompt keeps the
+    # standard's own fields only, each cut to its length limit (`prompt._known_values`).
+    draft: dict[str, str] | None = None
 
 
 class ChatBody(StrictBody):
@@ -158,6 +165,9 @@ async def chat(
     try:
         async with runtime.semaphore:
             schema = await get_standard(services)  # 502 compliance_error when it can't load
+            open_request = await _readable_request(
+                services, caller, body.context.request_id if body.context else None
+            )
             settings = runtime.settings
             toolbox = Toolbox(
                 IcecreamBackend(
@@ -177,7 +187,11 @@ async def chat(
                 run_turn(
                     [message.model_dump() for message in body.messages],
                     system_prompt=build_system_prompt(
-                        schema, dry_run=settings.dry_run_enabled, context=context_items
+                        schema,
+                        dry_run=settings.dry_run_enabled,
+                        context=context_items,
+                        request=open_request,
+                        draft=body.context.draft if body.context else None,
                     ),
                     model=runtime.model,
                     tools=toolbox,
@@ -286,6 +300,22 @@ def _context_items(grafana_url: str, context: ChatContext | None) -> list[OpenIt
         if item not in unique:  # duplicates add nothing; keep the first
             unique.append(item)
     return unique
+
+
+async def _readable_request(
+    services: Services, caller: Caller, request_id: int | None
+) -> MigrationRequest | None:
+    """The request, when the caller may read it as `GET /api/requests/{id}` lets them: View on
+    its folder. None, with no word of why, for a request that does not exist, one they may not
+    View and a View check that can't be made. One SQL read, and of Grafana only that View answer
+    (kept 30 s)."""
+    if request_id is None:
+        return None
+    request = await run_in_threadpool(services.requests.get, request_id)
+    access = FolderAccess(services.admin, caller, services.view_cache)
+    if request is None or not await access.can_view(request.folder_uid):
+        return None
+    return request
 
 
 class SearchBody(StrictBody):
