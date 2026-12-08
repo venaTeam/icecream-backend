@@ -30,7 +30,6 @@ from icecream.actions.write import (
     PASTE_FOLDER,
     allowed,
     destination,
-    forced_operator,
     new_uid,
     post_rule,
     record,
@@ -40,6 +39,7 @@ from icecream.actions.write import (
 from icecream.contract.models import FolderRef, Migrated, MigrateIn, RuleRef
 from icecream.errors import ApiError
 from icecream.grafana.errors import RuleNotFoundError, failure
+from icecream.links import copy_operator
 from icecream.permissions import FolderPermission
 from icecream.registry.store import RegistryStore
 from icecream.standard import sends_to_v2
@@ -131,12 +131,15 @@ async def migrate(
     if created_via is not None and (created_via not in _NAMED_VIA or body.delete_original):
         raise ValueError("created_via is not a surface that makes a plain clone")  # no value (NF-5)
     team = await get_team(services, body.team)  # an unknown team is a 404 before any check (A4)
-    operator = forced_operator(team)
+    # The copy's operator follows the original's V1 operator (`copy_operator`), so it is chosen
+    # once the original is read. A team with no links can only get its own: refused now (TX-3).
+    l2 = await run_in_threadpool(services.teams.linked_l2, team.team_id) if team.links else []
+    if not l2:
+        copy_operator(team, {}, [])
 
     # 1. The values and the destination.
     schema = await get_standard(services)
     check_values(schema, body.values, v2=True)
-    labels, annotations = build_labels(schema, body.values, operator)
     chosen = None
     if body.folder_url is not None:
         chosen = parse_folder_url(body.folder_url, services.settings.grafana_url)
@@ -156,6 +159,8 @@ async def migrate(
             raise ApiError(409, "changed", CHANGED)  # GR-6
         if sends_to_v2(original.get("labels") or {}):
             raise ApiError(409, "unavailable", UNAVAILABLE)  # only a v1 rule migrates
+        operator = copy_operator(team, original.get("labels") or {}, l2)
+        labels, annotations = build_labels(schema, body.values, operator)
 
         # 4. Once while its copy exists (GR-4, LM-1).
         if (row := await live_copy(services, uid)) is not None:

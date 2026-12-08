@@ -4,16 +4,20 @@ its applications. Admin migration 028 holds them; `teams.py` reads and writes th
 The rules are Icecream's, not SQL's (the tables only keep what was checked here): a link joins an
 L3 team to an L2 team, a team never links to itself, and the applications of one L3 team go each
 to one L2 team only. Only an org Admin changes the level and the links (`changes_level_or_links`).
+
+A link also decides which rules an L2 team may request (`covers`, `owner_of`) and the operator of a
+V1 rule's V2 copy (`copy_operator`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from icecream.contract.models import Level, Team, TeamIn, TeamLink, TeamLinkIn
 from icecream.errors import INVALID, ApiError
+from icecream.standard import sends_to_v2
 
 if TYPE_CHECKING:
     from icecream.teams import TeamRecord
@@ -22,6 +26,7 @@ if TYPE_CHECKING:
 ADMIN_ONLY = "Only admins can change the level and the LVL2 teams."
 NEED_APPLICATIONS = "With more than one LVL2 team, list the applications for each."
 ONE_TEAM_PER_APPLICATION = "{name} is listed for two LVL2 teams. An application can go to only one."
+NO_OPERATOR = "No v2 operator mapped"  # TX-3
 
 
 @dataclass(frozen=True)
@@ -93,3 +98,46 @@ def changes_level_or_links(body: TeamIn, current: Team | None) -> bool:
     # The links an L2 team lists are its LVL3 teams': set on their side, never on its own.
     stored = current.links if current is not None and current.level == "L3" else []
     return _by_team(body.links) != _by_team(stored)
+
+
+def covers(applications: Sequence[str], rule_labels: Mapping[str, str]) -> bool:
+    """Whether a link with `applications` (none: all) covers a rule: its `application` label is
+    one of them, compared trimmed and ignoring case. A rule without one matches no list."""
+    if not applications:
+        return True
+    application = (rule_labels.get("application") or "").strip().lower()
+    return bool(application) and any(a.strip().lower() == application for a in applications)
+
+
+def _first_by_name(teams: Iterable[LinkedTeam]) -> LinkedTeam | None:
+    return min(
+        teams, key=lambda linked: (linked.team.name.casefold(), linked.team.name), default=None
+    )
+
+
+def owner_of(folder_uid: str, l3_teams: Sequence[LinkedTeam]) -> LinkedTeam | None:
+    """The linked L3 team that lists the folder, the first by name when several do."""
+    return _first_by_name(linked for linked in l3_teams if folder_uid in linked.team.folder_uids)
+
+
+def copy_operator(
+    team: TeamRecord, rule_labels: Mapping[str, str], l2_teams: Sequence[LinkedTeam]
+) -> str:
+    """G-2: the operator of `team`'s V2 copy of the V1 rule with `rule_labels`, never a body's: the
+    team's first mapped V2 operator, unless the rule's `operator` label (trimmed, exact) is not one
+    of the team's V1 operators but one of a linked L2 team's (`l2_teams`); then that team's first.
+    Of two such teams, the one whose applications cover the rule, else the first by name. TX-3
+    when the chosen team mapped none, or its first is no `Appchi - ` label."""
+    chosen = team
+    operator = (rule_labels.get("operator") or "").strip()
+    if operator and operator not in {o.strip() for o in team.v1_operators}:
+        mapping = [l2 for l2 in l2_teams if operator in {o.strip() for o in l2.team.v1_operators}]
+        owner = _first_by_name(
+            l2 for l2 in mapping if covers(l2.applications, rule_labels)
+        ) or _first_by_name(mapping)
+        if owner is not None:
+            chosen = owner.team
+    v2 = next(iter(chosen.v2_operators), "")
+    if not sends_to_v2({v2: "true"}):
+        raise ApiError(400, "no_operator", NO_OPERATOR)
+    return v2

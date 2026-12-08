@@ -28,6 +28,7 @@ from icecream.grafana.access import FolderAccess
 from icecream.grafana.client import GRAFANA_UNREACHABLE, GrafanaClient
 from icecream.grafana.errors import GrafanaAdminAuthError, RuleNotFoundError, failure
 from icecream.grafana.rule_cache import LiveRule
+from icecream.links import copy_operator
 from icecream.registry.store import MigrationRow
 from icecream.rules import RULE_DELETED, load_team_rules
 from icecream.standard import StandardSchema, resolve_field_value, v2_operator
@@ -280,8 +281,16 @@ async def rule_form(services: Services, caller: Caller, team_id: str, uid: str) 
         else await run_in_threadpool(services.weekly.rule_alerts, week.run_id, uid)
     )
     values = _values(rule, schema)
-    # A v2 rule has its own operator; a v1 rule gets the team's first.
-    policy = (v2_operator(rule.labels) if rule.schema == "v2" else None) or team_operator(team)
+    # A v2 rule has its own operator; a v1 rule's copy gets the one migrate gives it, none when
+    # migrate would refuse it (TX-3).
+    if rule.schema == "v2":
+        policy = v2_operator(rule.labels) or team_operator(team)
+    else:
+        l2 = await run_in_threadpool(services.teams.linked_l2, team.team_id) if team.links else []
+        try:
+            policy = copy_operator(team, rule.labels, l2)
+        except ApiError:
+            policy = None
     return RuleForm(
         rule=rules.row(uid, groups, may_view=may_view),
         folder=rules.folder_ref(rule.folder_uid, may_view),

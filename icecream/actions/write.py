@@ -11,7 +11,7 @@ import secrets
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from icecream.actions.reads import FOLDER_NOT_FOUND, RULE_NEEDS_ACCESS, team_operator, unavailable
+from icecream.actions.reads import FOLDER_NOT_FOUND, RULE_NEEDS_ACCESS, unavailable
 from icecream.errors import ApiError
 from icecream.grafana.errors import (
     FolderNotFoundError,
@@ -24,15 +24,12 @@ from icecream.grafana.rule_cache import LiveRule
 from icecream.permissions import FolderPermission, check_folder_permission
 from icecream.registry.store import RegistryStore
 from icecream.rules import RULE_DELETED
-from icecream.standard import sends_to_v2
 
 if TYPE_CHECKING:
     from icecream.deps import Caller, Services
-    from icecream.teams import TeamRecord
 
 log = logging.getLogger(__name__)
 
-NO_OPERATOR = "No v2 operator mapped"  # TX-3
 PASTE_FOLDER = "Paste the folder's URL from Grafana; it contains /dashboards/f/."
 DESTINATION_NEEDS_ACCESS = "The destination requires Grafana folder access."
 NOT_CREATED = "The v2 rule could not be created. The original is still in Grafana."
@@ -43,15 +40,6 @@ CHANGED = "This rule changed in Grafana after you opened it. Load it again to se
 def refuse(field: str, message: str) -> ApiError:
     """400 with the message under the field it is about."""
     return ApiError(400, field, message, {field: message})
-
-
-def forced_operator(team: TeamRecord) -> str:
-    """G-2: the operator of the team's new v2 rule, never the body's. TX-3 when the admins mapped
-    none, or the first is no `Appchi - ` label (the rule would not send to Appchi V2)."""
-    operator = team_operator(team) or ""
-    if not sends_to_v2({operator: "true"}):
-        raise ApiError(400, "no_operator", NO_OPERATOR)
-    return operator
 
 
 async def fresh[T](call: Awaitable[T]) -> T:

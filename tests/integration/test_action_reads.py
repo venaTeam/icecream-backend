@@ -25,7 +25,7 @@ from alerts_bi_shared.db.connection import WebDatabasePool
 from fastapi.testclient import TestClient
 
 from icecream.config import Settings
-from icecream.contract.models import TeamIn
+from icecream.contract.models import TeamIn, TeamLinkIn
 from icecream.main import create_app
 from icecream.registry.store import SqlRegistry
 from icecream.sql import open_pool
@@ -100,6 +100,7 @@ def clean(pool: WebDatabasePool) -> None:
     with pool.connect() as db, db.transaction():
         db.execute("DELETE FROM review_publications WHERE run_id LIKE :p", like)
         db.execute("DELETE FROM runs WHERE run_id LIKE :p", like)  # and its alerts
+        db.execute("DELETE FROM team_links WHERE l3_team_id LIKE :p OR l2_team_id LIKE :p", like)
         for table in ("team_operators", "team_folders", "team_changes", "teams"):
             db.execute(f"DELETE FROM {table} WHERE team_id LIKE :p", like)
         db.execute(
@@ -986,6 +987,39 @@ def test_the_policy_is_none_for_a_team_with_no_v2_operator(
     grafana.serve(rule("lat", "Checkout latency"))
 
     assert form(client, team_id, "lat").json()["policy"] is None
+
+
+def test_the_policy_is_the_one_migrate_gives_the_copy(
+    client: TestClient,
+    pool: WebDatabasePool,
+    grafana: Grafana,
+) -> None:
+    """A rule carrying a linked LVL2 team's V1 operator: that team's V2 operator (`copy_operator`)."""
+    store = TeamStore(pool, GRAFANA)
+    ops = store.create(
+        TeamIn(
+            name="Icecream AR Ops",
+            v1_operators=["CLOUD-OPS"],
+            v2_operators=["Appchi - cloud-ops"],
+            folders=[],
+            level="L2",
+        ),
+        "alice",
+    )
+    strm = store.create(
+        TeamIn(
+            name="Icecream AR Strm",
+            v1_operators=["STREAMING"],
+            v2_operators=["Appchi - streaming"],
+            folders=[f"{GRAFANA}/dashboards/f/{API}/x"],
+            level="L3",
+            links=[TeamLinkIn(team_id=ops.team_id)],
+        ),
+        "alice",
+    )
+    grafana.serve(rule("lat", "Checkout latency", labels={"operator": "CLOUD-OPS"}))
+
+    assert form(client, strm.team_id, "lat").json()["policy"] == "Appchi - cloud-ops"
 
 
 def test_the_alerts_are_the_latest_weeks(

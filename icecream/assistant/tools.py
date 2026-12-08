@@ -9,7 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from icecream.actions.payloads import build_labels, check_values
@@ -426,8 +426,9 @@ class Toolbox:
         )
         return {"valid": not problems, "problems": problems}
 
-    async def _team_operators(self) -> list[str]:
-        return await self._backend.team_operators(self._team) if self._team else []
+    async def _team_operators(self, rule_labels: Mapping[str, str] | None = None) -> list[str]:
+        """The team's v2 operators; with a V1 rule's labels, only the one its copy gets."""
+        return await self._backend.team_operators(self._team, rule_labels) if self._team else []
 
     async def _known_values(self, _args: dict[str, Any]) -> dict[str, Any]:
         # The open team's rules; with no team page open there are none to read.
@@ -504,7 +505,8 @@ class Toolbox:
             )
         if not all(isinstance(value, str) for value in [*labels.values(), *annotations.values()]):
             return _refused("Every label and annotation value must be text.")
-        team_operators = await self._team_operators()
+        # The operator migrate gives this rule's copy (`copy_operator`), never the model's.
+        team_operators = await self._team_operators(target.get("labels") or {})
         labels = _forced(labels, team_operators)
         # Every value for the evidence fields must be backed by the rule's evidence.
         await self._ensure_evidence(target["rule_url"], target["rule_uid"])

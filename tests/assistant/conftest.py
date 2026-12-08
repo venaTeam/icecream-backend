@@ -9,6 +9,8 @@ import pytest
 from fastapi import FastAPI
 
 from icecream.config import Settings
+from icecream.contract.models import TeamLink
+from icecream.links import LinkedTeam
 from icecream.teams import TeamRecord
 from icecream.weekly import RuleLabel, Week
 
@@ -33,10 +35,14 @@ def settings(settings: Settings) -> Settings:
 
 class MappedTeams:
     """The team store with one team, t1, which the admins mapped to "Appchi - ops". A test gives
-    it folders with `folders`."""
+    it folders with `folders`, and LVL2 teams with `l2`."""
 
     def __init__(self) -> None:
         self.folders: list[str] = []
+        self.l2: list[LinkedTeam] = []
+
+    def linked_l2(self, team_id: str) -> list[LinkedTeam]:
+        return list(self.l2) if team_id == "t1" else []
 
     def get(self, team_id: str) -> TeamRecord | None:
         if team_id != "t1":
@@ -48,8 +54,11 @@ class MappedTeams:
             v2_operators=["Appchi - ops"],
             folders=[],
             version=1,
-            level=None,
-            links=[],
+            level="L3" if self.l2 else None,
+            links=[
+                TeamLink(team_id=t.team.team_id, name=t.team.name, level="L2", applications=[])
+                for t in self.l2
+            ],
             folder_uids=list(self.folders),
         )
 

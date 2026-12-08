@@ -21,7 +21,6 @@ from icecream.actions.reads import get_standard, get_team
 from icecream.actions.write import (
     PASTE_FOLDER,
     destination,
-    forced_operator,
     new_uid,
     post_rule,
     record,
@@ -30,6 +29,7 @@ from icecream.actions.write import (
     undo_rule,
 )
 from icecream.contract.models import Created, CreateIn, FolderRef, RuleRef
+from icecream.links import copy_operator
 from icecream.standard import js_trim
 from icecream.urls import folder_url, parse_folder_url, rule_view_url
 
@@ -50,7 +50,7 @@ async def create_rule(services: Services, caller: Caller, body: CreateIn) -> Cre
         raise refuse("folder_url", PASTE_FOLDER)
     if not (title := js_trim(body.title or "")):
         raise refuse("title", GIVE_TITLE)
-    operator = forced_operator(team)
+    operator = copy_operator(team, {}, [])  # no V1 original: the team's own operator
 
     # 4. The values.
     schema = await get_standard(services)

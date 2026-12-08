@@ -882,3 +882,27 @@ async def test_with_a_folder_open_a_card_is_only_for_its_rules(folder: str, prop
     outcome = await toolbox.run("propose_migration", proposal())
     assert outcome.content["proposed"] is proposed
     assert bool(toolbox.migrations) is proposed
+
+
+async def test_the_card_has_the_operator_migrate_gives_the_copy() -> None:
+    """A V1 rule that carries a linked LVL2 team's operator: the card shows, and its draft is
+    checked against, that team's V2 operator, as migrate will write it (`copy_operator`)."""
+    backend = FakeBackend()
+    backend.copy_operator = "Appchi - cloud-ops"
+    toolbox = toolbox_for(backend)
+    outcome = await toolbox.run("propose_migration", proposal())
+    assert outcome.content["proposed"] is True, outcome.content
+    card = toolbox.migrations["o1"]
+    assert backend.copy_labels == {"operator": "KAFKA", "object": "broker"}
+    assert card["policy"] == "Appchi - cloud-ops"
+    assert card["labels"]["Appchi - cloud-ops"] == "true"
+    assert "Appchi - ops" not in card["labels"]
+
+
+async def test_no_card_when_migrate_would_give_the_copy_no_operator() -> None:
+    backend = FakeBackend()
+    backend.team_ops = {"t1": []}
+    toolbox = toolbox_for(backend)
+    outcome = await toolbox.run("propose_migration", proposal())
+    assert outcome.content["proposed"] is False
+    assert "o1" not in toolbox.migrations

@@ -27,10 +27,11 @@ from icecream.assistant.tools import Toolbox
 from icecream.deps import Caller, Services
 from icecream.errors import DatabaseUnavailableError
 from icecream.grafana.access import ViewCache
+from icecream.links import LinkedTeam
 from icecream.progress import PACE_WEEKS
 from icecream.session.middleware import COOKIE_NAME, read_session_id
 from icecream.session.store import SessionStore
-from icecream.teams import TEAM_NOT_FOUND
+from icecream.teams import TEAM_NOT_FOUND, TeamRecord
 from icecream.weekly import MigratedWeek, Week
 from tests.conftest import (
     ADMIN_TOKEN,
@@ -716,6 +717,30 @@ async def test_team_operators_are_the_admins_mapping(
     assert await backend.team_operators("t2") == []
 
 
+async def test_with_a_rules_labels_only_the_operator_of_its_copy(
+    backend: IcecreamBackend, services: Services
+) -> None:
+    """The operator migrate gives the copy (`copy_operator`): a linked LVL2 team's when the rule
+    carries its V1 operator, the team's own otherwise, none when migrate would refuse."""
+    teams: Any = services.teams
+    ops = TeamRecord(
+        team_id="ops",
+        name="Cloud Ops",
+        v1_operators=["CLOUD-OPS"],
+        v2_operators=["Appchi - cloud-ops"],
+        folders=[],
+        version=1,
+        level="L2",
+        links=[],
+        folder_uids=[],
+    )
+    teams.l2 = [LinkedTeam(ops, ())]
+    assert await backend.team_operators("t1", {"operator": "CLOUD-OPS"}) == ["Appchi - cloud-ops"]
+    assert await backend.team_operators("t1", {"operator": "KAFKA"}) == ["Appchi - ops"]
+    teams.l2 = [LinkedTeam(ops.model_copy(update={"v2_operators": []}), ())]
+    assert await backend.team_operators("t1", {"operator": "CLOUD-OPS"}) == []
+
+
 @pytest.fixture
 def checkout(
     services: Services, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
@@ -802,6 +827,7 @@ async def test_migration_target(backend: IcecreamBackend, mock: respx.MockRouter
         "migrated": False,
         "is_v2": False,
         "original_annotations": {},
+        "labels": {"team": "ops"},
         "existing_v2": None,
     }
     assert (await backend.migration_target("v2"))["is_v2"] is True

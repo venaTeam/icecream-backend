@@ -32,7 +32,7 @@ from fastapi.testclient import TestClient
 from icecream.actions import lock
 from icecream.actions import migrate as migrate_action
 from icecream.config import Settings
-from icecream.contract.models import MigrateIn, TeamIn
+from icecream.contract.models import MigrateIn, TeamIn, TeamLinkIn
 from icecream.deps import Caller
 from icecream.errors import RegistryUnavailableError
 from icecream.main import create_app
@@ -96,6 +96,7 @@ def clean(pool: WebDatabasePool) -> None:
     with pool.connect() as db, db.transaction():
         db.execute("DELETE FROM review_publications WHERE run_id LIKE :p", like)
         db.execute("DELETE FROM runs WHERE run_id LIKE :p", like)  # and its alerts
+        db.execute("DELETE FROM team_links WHERE l3_team_id LIKE :p OR l2_team_id LIKE :p", like)
         for table in ("team_operators", "team_folders", "team_changes", "teams"):
             db.execute(f"DELETE FROM {table} WHERE team_id LIKE :p", like)
         db.execute(
@@ -164,6 +165,34 @@ def bare_team_id(pool: WebDatabasePool) -> str:
         "alice",
     )
     return record.team_id
+
+
+def linked_team(pool: WebDatabasePool, *ops_v2: str) -> str:
+    """An LVL3 team (own V1 operator STREAMING) served by an LVL2 team that maps CLOUD-OPS to
+    `ops_v2`."""
+    store = TeamStore(pool, GRAFANA)
+    ops = store.create(
+        TeamIn(
+            name=f"Icecream Mig {RUN} Ops",
+            v1_operators=["CLOUD-OPS"],
+            v2_operators=list(ops_v2),
+            folders=[],
+            level="L2",
+        ),
+        "alice",
+    )
+    strm = store.create(
+        TeamIn(
+            name=f"Icecream Mig {RUN} Strm",
+            v1_operators=["STREAMING"],
+            v2_operators=["Appchi - streaming"],
+            folders=[f"{GRAFANA}/dashboards/f/{SRC}/x"],
+            level="L3",
+            links=[TeamLinkIn(team_id=ops.team_id)],
+        ),
+        "alice",
+    )
+    return strm.team_id
 
 
 def original_rule(**extra: Any) -> dict[str, Any]:
@@ -488,6 +517,47 @@ def test_team_without_operator_is_400_no_operator_and_nothing_written(
     client: TestClient, grafana: Grafana, pool: WebDatabasePool, bare_team_id: str
 ) -> None:
     response = migrate(client, bare_team_id)
+
+    assert error(response) == (400, "no_operator", "No v2 operator mapped")
+    assert grafana.writes() == []
+    assert records(pool) == []
+
+
+@pytest.mark.parametrize(
+    ("operator", "written"),
+    [
+        ("CLOUD-OPS", "Appchi - cloud-ops"),
+        ("STREAMING", "Appchi - streaming"),
+        (None, "Appchi - streaming"),
+    ],
+)
+def test_the_copy_keeps_the_operator_its_v1_rule_sends_to(
+    client: TestClient,
+    grafana: Grafana,
+    pool: WebDatabasePool,
+    operator: str | None,
+    written: str,
+) -> None:
+    """A rule carrying the linked LVL2 team's V1 operator gets that team's V2 operator; the
+    team's own, or none, keeps the team's own."""
+    team = linked_team(pool, "Appchi - cloud-ops")
+    labels = {"team": "ops"} | ({"operator": operator} if operator else {})
+    grafana.original.respond(json=original_rule(labels=labels))
+
+    response = migrate(client, team)
+
+    assert response.status_code == 200, response.text
+    [sent] = grafana.posted
+    assert {k for k in sent["labels"] if k.startswith("Appchi - ")} == {written}
+
+
+def test_a_linked_lvl2_team_without_a_v2_operator_is_no_operator(
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool
+) -> None:
+    team = linked_team(pool)
+    grafana.original.respond(json=original_rule(labels={"operator": "CLOUD-OPS"}))
+
+    response = migrate(client, team)
 
     assert error(response) == (400, "no_operator", "No v2 operator mapped")
     assert grafana.writes() == []

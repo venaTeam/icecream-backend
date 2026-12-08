@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+from collections.abc import Mapping
 from typing import Any, Protocol
 
 from starlette.concurrency import run_in_threadpool
@@ -29,9 +30,11 @@ from icecream.assistant.rule_condition import (
     parse_for,
 )
 from icecream.deps import Caller, Services
+from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess, ViewCache
 from icecream.grafana.errors import FolderNotFoundError, RuleNotFoundError, failure
 from icecream.grafana.rule_cache import LiveRule, _live_rule
+from icecream.links import copy_operator
 from icecream.permissions import grants_allow
 from icecream.registry.live import live_migrations
 from icecream.rules import load_team_rules, viewable
@@ -121,7 +124,9 @@ class AssistantBackend(Protocol):
 
     async def folder_scan(self, folder_url: str) -> dict[str, Any]: ...
 
-    async def team_operators(self, team_id: str) -> list[str]: ...
+    async def team_operators(
+        self, team_id: str, rule_labels: Mapping[str, str] | None = None
+    ) -> list[str]: ...
 
     async def team_progress(self, team_id: str) -> dict[str, Any]: ...
 
@@ -399,13 +404,24 @@ class IcecreamBackend:
             self._viewable = [rule for rule in rules if viewable(may_view, rule.folder_uid)]
         return self._viewable
 
-    async def team_operators(self, team_id: str) -> list[str]:
-        """The team's v2 operators as the admins mapped them (`team_operators`), in order."""
+    async def team_operators(
+        self, team_id: str, rule_labels: Mapping[str, str] | None = None
+    ) -> list[str]:
+        """The team's v2 operators as the admins mapped them (`team_operators`), in order. With a
+        V1 rule's labels, only the one migrate gives its copy (`copy_operator`): none when
+        migrate would refuse it (TX-3)."""
+        teams = self._services.teams
         try:
-            record = await run_in_threadpool(self._services.teams.get, team_id)
+            record = await run_in_threadpool(teams.get, team_id)
+            if record is None or rule_labels is None:
+                return list(record.v2_operators) if record else []
+            l2 = await run_in_threadpool(teams.linked_l2, team_id) if record.links else []
         except Exception as exc:
             raise _tool_error(exc) from exc
-        return list(record.v2_operators) if record else []
+        try:
+            return [copy_operator(record, rule_labels, l2)]
+        except ApiError:
+            return []
 
     async def team_progress(self, team_id: str) -> dict[str, Any]:
         """V2-5 for the open team: its rules (its folders, the team cache) and the weeks the pace
@@ -495,6 +511,8 @@ class IcecreamBackend:
             "original_annotations": {
                 str(k): v for k, v in annotations.items() if isinstance(v, str)
             },
+            # The V1 labels, which choose the copy's operator (`team_operators`).
+            "labels": {str(k): v for k, v in labels.items() if isinstance(v, str)},
             "existing_v2": None
             if same_name is None
             else {

@@ -11,9 +11,13 @@ from icecream.errors import ApiError
 from icecream.links import (
     NEED_APPLICATIONS,
     ONE_TEAM_PER_APPLICATION,
+    LinkedTeam,
     changes_level_or_links,
     clean_links,
+    covers,
+    owner_of,
 )
+from icecream.teams import TeamRecord
 
 LEVELS: dict[str, Level | None] = {"ops": "L2", "dops": "L2", "strm": "L3", "none": None}
 
@@ -151,3 +155,37 @@ def test_the_links_of_an_l2_team_are_not_its_to_send() -> None:
 
     assert not changes_level_or_links(body(links=[]), current)
     assert changes_level_or_links(body(links=[{"team_id": "strm"}]), current)
+
+
+def _linked(team_id: str, name: str, folders: list[str]) -> LinkedTeam:
+    record = TeamRecord(
+        team_id=team_id,
+        name=name,
+        v1_operators=[],
+        v2_operators=[],
+        folders=[],
+        version=1,
+        level="L3",
+        links=[],
+        folder_uids=folders,
+    )
+    return LinkedTeam(record, ())
+
+
+def test_covers_ignores_case_and_spaces() -> None:
+    assert covers(["kafka"], {"application": " Kafka "})
+    assert not covers(["kafka"], {"application": "flink"})
+
+
+def test_no_application_label_matches_only_an_unfiltered_link() -> None:
+    assert covers([], {}) and not covers(["kafka"], {})
+
+
+def test_owner_is_first_by_name_when_two_list_the_folder() -> None:
+    zeta = _linked("z", "zeta streaming", ["f1"])
+    alpha = _linked("a", "Alpha Streaming", ["f1", "f2"])
+    other = _linked("o", "Aaa Other", ["f3"])
+
+    assert owner_of("f1", [zeta, alpha, other]) == alpha
+    assert owner_of("f3", [zeta, alpha, other]) == other
+    assert owner_of("f9", [zeta, alpha, other]) is None
