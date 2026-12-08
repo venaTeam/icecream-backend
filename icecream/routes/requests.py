@@ -426,7 +426,11 @@ async def read_request(
         elif (copy := await reads.live_copy(services, request.rule_uid)) is not None:
             if copy.created_via == "request" and copy.team_id == request.to_team_id:
                 # This request's approval made it and its close failed: approved, not withdrawn.
-                await _approve_after_copy(services, request.id, SYSTEM, None, str(copy.created_uid))
+                # Guarded (still `requested`), so a decision taken since the read stands.
+                if await _close(
+                    services, request.id, "approved", by=SYSTEM, copy_uid=copy.created_uid
+                ):
+                    log.info("[requests] request %s approved by the system", request.id)
                 request = await _get(services, request_id)
             else:
                 reason = MIGRATED_ELSEWHERE
@@ -496,13 +500,12 @@ async def approve_request(
 
 
 async def _approve_after_copy(
-    services: Services, request_id: int, by: str, final: Draft | None, copy_uid: str
+    services: Services, request_id: int, by: str, final: Draft, copy_uid: str
 ) -> None:
-    """The copy exists and this request made it, so the record says approved: after another close
+    """This approval's `migrate()` made the copy, so the record says approved: after another close
     (a decline, a withdraw, a system withdraw that saw this very copy) landed while migrate made
-    it, after the approval's own close failed, or at a read that finds the copy while the request
-    waits (`final` None: the values are not known). Logged by id and state, never a note or
-    reason. A failure is logged: the copy stands."""
+    it, or after the approval's own close failed. Logged by id and state, never a note or reason.
+    A failure is logged: the copy stands."""
     try:
         before = await run_in_threadpool(services.requests.get, request_id)
         await run_in_threadpool(

@@ -625,6 +625,35 @@ def test_a_request_whose_copy_exists_is_never_left_waiting(
     assert stored is not None and (stored.decided_by, stored.final) == (SYSTEM, None)
 
 
+def test_the_read_time_approval_never_overrides_a_decision(
+    logged_in: TestClient,
+    world: World,
+    requests: RequestStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read found the request waiting and its own copy live, but a decline landed before the
+    system's close: the decline stands."""
+    request_id = sent_id(logged_in)
+    world.may("strm-kafka", EDIT)
+    with monkeypatch.context() as broken:
+        broken.setattr(requests, "close", fail)
+        broken.setattr(requests, "approve_after_copy", fail)
+        assert approve(logged_in, request_id).status_code == 200
+    real = routes.reads.live_copy
+
+    async def declined_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        assert requests.close(request_id, "declined", by="dave", reason="Not ours.")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(routes.reads, "live_copy", declined_meanwhile)
+
+    page = logged_in.get(f"/api/requests/{request_id}").json()
+
+    assert (page["request"]["state"], page["request"]["reason"]) == ("declined", "Not ours.")
+    stored = requests.get(request_id)
+    assert stored is not None and (stored.decided_by, stored.copy_uid) == ("dave", None)
+
+
 # Declining and withdrawing
 
 

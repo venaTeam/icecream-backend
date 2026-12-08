@@ -117,12 +117,9 @@ class RequestStore(Protocol):
         ValueError for `state` "requested": a request is never reopened."""
         ...
 
-    def approve_after_copy(
-        self, request_id: int, *, by: str, final: Draft | None, copy_uid: str
-    ) -> None:
-        """Approved with its copy, whatever its state: only for a copy this request's approval made
-        while its own close did not land (the record must say what happened). `final` None: the
-        values it was made with are not known."""
+    def approve_after_copy(self, request_id: int, *, by: str, final: Draft, copy_uid: str) -> None:
+        """Approved with its copy, whatever its state: only for an approval whose `migrate()` made
+        the copy while its own close did not land (the record must say what happened)."""
         ...
 
 
@@ -293,9 +290,7 @@ class SqlRequests:
             )
         return bool(changed)
 
-    def approve_after_copy(
-        self, request_id: int, *, by: str, final: Draft | None, copy_uid: str
-    ) -> None:
+    def approve_after_copy(self, request_id: int, *, by: str, final: Draft, copy_uid: str) -> None:
         with self._db() as db, db.transaction():
             db.execute(
                 """UPDATE migration_requests
@@ -306,7 +301,7 @@ class SqlRequests:
                     "id": request_id,
                     "by": by,
                     "now": utc_naive(self._clock()),
-                    "final": None if final is None else _draft_json(final),
+                    "final": _draft_json(final),
                     "copy_uid": copy_uid,
                 },
             )

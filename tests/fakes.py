@@ -307,9 +307,7 @@ class MemoryRequests:
         )
         return True
 
-    def approve_after_copy(
-        self, request_id: int, *, by: str, final: Draft | None, copy_uid: str
-    ) -> None:
+    def approve_after_copy(self, request_id: int, *, by: str, final: Draft, copy_uid: str) -> None:
         row = self.get(request_id)
         if row is not None:
             self._rows[self._rows.index(row)] = dataclasses.replace(
