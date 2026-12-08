@@ -309,3 +309,22 @@ def test_no_model_facing_text_says_guess() -> None:
     found = [str(p) for p in sources if "guess" in p.read_text(encoding="utf-8").lower()]
     assert found == []
     assert "guess" not in build_system_prompt(SCHEMA).lower()
+
+
+FORM_BUTTON = (
+    'Beside this form the card\'s button is "Use in the draft", not "Create v2 rule": it copies the '
+    "card's values into the form, and nothing is created or sent from the chat; the person sends or "
+    "approves with the form's own button."
+)
+
+
+def test_beside_a_form_the_assistant_names_the_button_that_is_there() -> None:
+    beside = " ".join(build_system_prompt(SCHEMA, draft={"severity": "high"}).split())
+    assert FORM_BUTTON in beside
+    assert FORM_BUTTON in " ".join(
+        build_system_prompt(SCHEMA, draft={}).split()
+    )  # an empty form too
+    assert FORM_BUTTON not in " ".join(build_system_prompt(SCHEMA).split())
+    assert "Use in the draft" not in build_system_prompt(
+        SCHEMA, context=[OpenItem("rule", RULE_LINK)]
+    )
