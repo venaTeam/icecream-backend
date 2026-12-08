@@ -5174,7 +5174,7 @@
                 "type": "null"
               }
             ],
-            "description": "What the owner approved; None until then."
+            "description": "What the owner approved; None until then, and None for a request the system marked approved when it found the copy that request's approval made."
           },
           "form": {
             "anyOf": [

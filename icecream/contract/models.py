@@ -708,7 +708,10 @@ class RequestsPage(BaseModel):
 class RequestPage(BaseModel):
     request: RequestRow
     asked: DraftOut = Field(description="The draft as it was sent; never changed.")
-    final: DraftOut | None = Field(description="What the owner approved; None until then.")
+    final: DraftOut | None = Field(
+        description="What the owner approved; None until then, and None for a request the system "
+        "marked approved when it found the copy that request's approval made."
+    )
     form: RuleForm | None = Field(
         description="The rule's form, read fresh, with the owner's operator; None once the rule "
         "is gone."
