@@ -166,7 +166,7 @@ async def chat(
     try:
         async with runtime.semaphore:
             schema = await get_standard(services)  # 502 compliance_error when it can't load
-            open_request = await _readable_request(
+            readable = await _readable_request(
                 services, caller, body.context.request_id if body.context else None
             )
             settings = runtime.settings
@@ -191,7 +191,7 @@ async def chat(
                         schema,
                         dry_run=settings.dry_run_enabled,
                         context=context_items,
-                        request=open_request,
+                        request=readable,
                         draft=body.context.draft if body.context else None,
                     ),
                     model=runtime.model,

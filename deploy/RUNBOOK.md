@@ -85,7 +85,7 @@ What changes for this deploy:
 
 1. Collect the inputs (section 1), with the Grafana token (1.8) and the integration check (1.9).
 2. Get the code (section 2).
-3. Database: migrations 023 to 027, then the teams import (section 3).
+3. Database: migrations 023 to 028, then the teams import (section 3).
 4. Deploy admin and run the weekly job (section 4).
 5. Grafana prerequisites (section 5).
 6. Build the Icecream images, and find the exporter image in the mirror (section 6).
@@ -104,10 +104,11 @@ hosts before and after cutover. Section 10 moves the old hosts to Icecream.
 
 This runbook uses the word for two unrelated things. Always say which one.
 
-**1. SQL schema migrations: admin's `001` to `027`.**
+**1. SQL schema migrations: admin's `001` to `028`.**
 
 They change the database's tables and views. This deploy needs `023_teams`,
-`024_icecream_alerts`, `025_web_sessions`, `026_rule_migrations` and `027_rule_changes` (section 3).
+`024_icecream_alerts`, `025_web_sessions`, `026_rule_migrations`, `027_rule_changes` and
+`028_team_links_requests` (section 3).
 
 - **Files.** Each is a SQL file `src/engine/db/migrations/0NN_<name>.sql` with an Alembic revision
   `src/engine/db/migrations/versions/0NN_<name>.py`. `env.py` builds the connection from the
@@ -126,8 +127,8 @@ They change the database's tables and views. This deploy needs `023_teams`,
   Each line says `applied` or `pending`.
 - **See that they applied.** In 3.5, the Job prints one `applied <revision>` line for each. After
   4.1, the `migrate` log says `database is up to date`, and `db status` shows every line
-  `applied`, the last one `027_rule_changes`. In SQL, `SELECT version_num FROM alembic_version`
-  answers `027_rule_changes` (4.2).
+  `applied`, the last one `028_team_links_requests`. In SQL, `SELECT version_num FROM
+  alembic_version` answers `028_team_links_requests` (4.2).
 - **No way back.** They only go forward. Downgrades are not implemented, and going back means a
   database restore (11.2).
 
@@ -203,7 +204,7 @@ the files named in the table. The AI assistant never sees them.
 
 | # | Input | Used in | Notes |
 |---|---|---|---|
-| D1 | Written approval from Yarin to apply admin migrations 023 to 027 from the **unmerged** branch `feat/icecream` (PR #52) to this database | 3.4 | **STOP without it.** Migrations only go forward. If PR #52 changes one of these files before it merges, a later image refuses the database with `APPLIED BUT FILE CHANGED` (admin: `deploy/openshift/README.md` 7.3). |
+| D1 | Written approval from Yarin to apply admin migrations 023 to 028 from the **unmerged** branch `feat/icecream` (PR #52) to this database | 3.4 | **STOP without it.** Migrations only go forward. If PR #52 changes one of these files before it merges, a later image refuses the database with `APPLIED BUT FILE CHANGED` (admin: `deploy/openshift/README.md` 7.3). |
 | D2 | Fresh install or upgrade of alerts-bi-admin | 3.2 | Found by a command in 3.2. Do not ask. |
 | D3 | On an upgrade with pending migrations: the database owner's four written confirmations (backup, window size, window outside the weekly schedule, how to run the migrations) | 3.4 | admin: `deploy/openshift/README.md` 7.4. **STOP without them.** |
 | D4 | Turn on the Icecream assistant now? (`yes` or `no`) | 6.3, 7.4 | `no` skips 7.4 and 8.6. |
@@ -235,7 +236,7 @@ the files named in the table. The AI assistant never sees them.
 | S3 | `SQL_DATABASE`: the one database admin migrates. Use the same value in admin and Icecream | 3.3, 7.2 | no |
 | S4 | `SQL_ENCRYPT`: `true` or `false`. Use the same value in admin and Icecream | 3.3, 7.2 | no |
 | S5 | Admin SQL login `SQL_USER` / `SQL_PASSWORD`. It must be able to connect to `master`, and be `db_owner` on `SQL_DATABASE` (admin: README section 2) | admin `secrets.env` | **yes** |
-| S6 | Icecream SQL login `SQL_USER` / `SQL_PASSWORD`. It needs read and write access to the tables in 7.1. It needs no schema-change rights (backend: `deploy/openshift/secrets.example.env`). **OPEN ITEM:** the repositories hold no grant script for this login. The database owner either grants the tables in 7.1 or reuses the admin login. The login must **not** be a member of `alerts_bi_reader`, because migrations 023 to 027 DENY that role on these tables | Icecream `secrets.env` | **yes** |
+| S6 | Icecream SQL login `SQL_USER` / `SQL_PASSWORD`. It needs read and write access to the tables in 7.1. It needs no schema-change rights (backend: `deploy/openshift/secrets.example.env`). **OPEN ITEM:** the repositories hold no grant script for this login. The database owner either grants the tables in 7.1 or reuses the admin login. The login must **not** be a member of `alerts_bi_reader`, because migrations 023 to 028 DENY that role on these tables | Icecream `secrets.env` | **yes** |
 
 ### 1.4 alerts-bi-admin
 
@@ -674,10 +675,10 @@ so in the deployment record.
 
 ---
 
-## 3. Database (SQL Server): admin migrations 023 to 027, then the teams import
+## 3. Database (SQL Server): admin migrations 023 to 028, then the teams import
 
 Admin owns every migration. Icecream holds none. The backend's `/healthz` needs the tables of
-migrations 020 and 023 to 027 (backend: `icecream/health.py`).
+migrations 020 and 023 to 028 (backend: `icecream/health.py`).
 
 | Migration | Creates (from admin: `src/engine/db/migrations/`) |
 |---|---|
@@ -686,6 +687,7 @@ migrations 020 and 023 to 027 (backend: `icecream/health.py`).
 | `025_web_sessions` | table `web_sessions` |
 | `026_rule_migrations` | tables `rule_migrations` and `rule_migration_seed_scans` |
 | `027_rule_changes` | table `rule_changes` (append only: a trigger refuses UPDATE and DELETE) |
+| `028_team_links_requests` | column `teams.team_level`; tables `team_links`, `team_link_applications` and `migration_requests` |
 
 Migrations run as `alerts-bi-admin db setup`. It creates `SQL_DATABASE` if it is missing,
 applies only the missing migrations and refuses checksum drift (admin: README section 5;
@@ -819,7 +821,7 @@ admin_job alerts-bi-db-status db status
 ```
 
 **Expect** `database: <SQL_DATABASE>`, every line `applied` or `pending`, and `succeeded=1`.
-`023_teams` to `027_rule_changes` are `pending`, unless an earlier deploy applied them.
+`023_teams` to `028_team_links_requests` are `pending`, unless an earlier deploy applied them.
 
 - `APPLIED BUT FILE CHANGED`: **STOP.** Never stamp or edit.
 - `revision:` names a migration that is not listed: **STOP.** The database is newer than this image.
@@ -860,7 +862,7 @@ admin_job alerts-bi-db-status-after db status
 ```
 
 **Expect** one `applied <revision>` line for each pending migration and `succeeded=1`, then
-every migration `applied`, the last one `027_rule_changes`. Never interrupt `db setup`, and never
+every migration `applied`, the last one `028_team_links_requests`. Never interrupt `db setup`, and never
 add a time limit. If the stream stops with `FAILED` while the Job still runs, follow it with
 `oc logs -n "$NS" -f job/alerts-bi-migrate`. If it really failed, **STOP**. Do not start the console.
 
@@ -929,7 +931,7 @@ oc exec -n "$NS" deploy/alerts-bi-admin -c admin -- alerts-bi-admin weekly-statu
 
 - `/healthz` returns JSON starting `{"ok":true`, with `elasticsearch` and `sql_server` each
   `"ok":true`, then `200`. Run `curl` from a machine that can reach the router.
-- Every migration is `applied`, the last one `027_rule_changes`.
+- Every migration is `applied`, the last one `028_team_links_requests`.
 - `registry db is valid: <n> teams`, with the same `<n>`, and each team with the same `sha256`,
   as the file in 3.6. **STOP** on any difference.
 - The due weeks are listed, and nothing runs.
@@ -961,7 +963,7 @@ sql_query "SELECT version_num FROM alembic_version"
 sql_query "SELECT compatibility_level FROM sys.databases WHERE name = DB_NAME()"
 ```
 
-**Expect** `027_rule_changes`, and a level of `130` or more. Icecream's registry queries use
+**Expect** `028_team_links_requests`, and a level of `130` or more. Icecream's registry queries use
 `OPENJSON`, which needs level 130 (backend: `icecream/registry/store.py`). **STOP** on a lower
 level: the database owner must raise it.
 
@@ -1241,7 +1243,8 @@ These are the tables `/healthz` probes (backend: `icecream/health.py`):
 
 - `web_sessions`;
 - `rule_migrations` and `rule_migration_seed_scans`;
-- `teams`, `team_operators` and `team_folders`;
+- `teams` (with `team_level`), `team_operators` and `team_folders`;
+- `team_links`, `team_link_applications` and `migration_requests`;
 - the views `icecream_alerts` and `icecream_weeks`;
 - the view `portal_reviews`;
 - `rule_changes`.
@@ -1253,7 +1256,8 @@ The rights the code needs:
 
 - **Writes:** `web_sessions` (INSERT, UPDATE, DELETE), `rule_migrations` (INSERT, UPDATE),
   `rule_changes` (INSERT), `teams` (INSERT, UPDATE), `team_operators` and `team_folders` (INSERT,
-  DELETE), `team_changes` (INSERT).
+  DELETE), `team_changes` (INSERT), `team_links` (INSERT, DELETE), `team_link_applications`
+  (INSERT; its rows go with their link, ON DELETE CASCADE), `migration_requests` (INSERT, UPDATE).
 - **Reads:** SELECT on all of the above. `rule_migration_seed_scans` needs SELECT only: `/healthz`
   probes it, and nothing else reads or writes it now (`icecream/registry/store.py`).
 
@@ -1709,7 +1713,7 @@ sql_query "SELECT source, COUNT(*) AS n FROM rule_migrations GROUP BY source"
 
 **Expect:**
 
-- `027_rule_changes`.
+- `028_team_links_requests`.
 - A level of `130` or more: the registry queries use `OPENJSON` (backend: `icecream/registry/store.py`).
 - Either no row with `source` `old tool`, or a count you write down (an earlier import).
 
@@ -2139,7 +2143,7 @@ oc set env deployment/icecream-backend -c icecream-backend -n "$NS" ASSISTANT_EN
 
 - **No migration was applied** in 3.5: redeploy the previous release with its own files and
   digests (admin: README section 12).
-- **Migrations 023 to 027, or others, were applied:** an older admin image stops in its init
+- **Migrations 023 to 028, or others, were applied:** an older admin image stops in its init
   container with `Can't locate revision identified by '<revision>'`. There are two ways back:
   1. keep this admin image (the new tables do not change older tables);
   2. the database owner restores the backup from 3.5, with the previous image, files and registry.
