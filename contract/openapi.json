@@ -5363,7 +5363,7 @@
             },
             "type": "array",
             "title": "Requests",
-            "description": "Newest first, at most 500."
+            "description": "Waiting first, then newest first, at most 500."
           }
         },
         "type": "object",

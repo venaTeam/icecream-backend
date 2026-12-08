@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import secrets
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager, suppress
 
 from icecream.config import Settings
@@ -217,6 +217,11 @@ class MemoryRegistry:
         ]
 
 
+def _waiting_first(rows: Iterable[MigrationRequest]) -> list[MigrationRequest]:
+    """Waiting first, then newest (the highest id) first, at most `LIST_LIMIT`, as SQL orders."""
+    return sorted(rows, key=lambda row: (row.state != "requested", -row.id))[:LIST_LIMIT]
+
+
 class MemoryRequests:
     """A RequestStore in a list, as `SqlRequests` answers it."""
 
@@ -264,10 +269,10 @@ class MemoryRequests:
         return next((row for row in self._rows if row.id == request_id), None)
 
     def sent_by(self, team_id: str) -> list[MigrationRequest]:
-        return [row for row in reversed(self._rows) if row.from_team_id == team_id][:LIST_LIMIT]
+        return _waiting_first(row for row in self._rows if row.from_team_id == team_id)
 
     def received_by(self, team_id: str) -> list[MigrationRequest]:
-        return [row for row in reversed(self._rows) if row.to_team_id == team_id][:LIST_LIMIT]
+        return _waiting_first(row for row in self._rows if row.to_team_id == team_id)
 
     def waiting_for(self, team_id: str) -> int:
         return sum(

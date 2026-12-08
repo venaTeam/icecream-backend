@@ -31,7 +31,7 @@ from icecream.sql import utc_naive
 ALREADY_REQUESTED = "This rule already has an open request."
 # The `by` of a request the system withdraws (the rule was migrated outside it, or is gone).
 SYSTEM = "icecream"
-# The most a list answers: the newest.
+# The most a list answers: the waiting ones first, then the newest.
 LIST_LIMIT = 500
 OPEN_INDEX = "ux_migration_requests_open"
 
@@ -88,11 +88,12 @@ class RequestStore(Protocol):
     def get(self, request_id: int) -> MigrationRequest | None: ...
 
     def sent_by(self, team_id: str) -> list[MigrationRequest]:
-        """The team's requests in every state, newest first, at most 500."""
+        """The team's requests in every state, waiting first, then newest first, at most 500."""
         ...
 
     def received_by(self, team_id: str) -> list[MigrationRequest]:
-        """The requests to the team in every state, newest first, at most 500."""
+        """The requests to the team in every state, waiting first, then newest first, at most
+        500."""
         ...
 
     def waiting_for(self, team_id: str) -> int:
@@ -222,7 +223,8 @@ class SqlRequests:
         with self._db() as db:
             rows = db.query(
                 f"""SELECT TOP ({LIST_LIMIT}) {COLUMNS} FROM migration_requests
-                    WHERE {column} = :team_id ORDER BY id DESC""",
+                    WHERE {column} = :team_id
+                    ORDER BY CASE WHEN state = N'requested' THEN 0 ELSE 1 END, id DESC""",
                 {"team_id": team_id},
             )
         return [_request(row) for row in rows]

@@ -201,22 +201,26 @@ class RequestsContract:
         assert {uid: request.id for uid, request in found.items()} == {f"{PREFIX}o-open": open_id}
         assert requests.open_for([]) == {}
 
-    def test_sent_and_received_list_every_state_newest_first(
+    def test_sent_and_received_list_every_state_waiting_first_then_newest(
         self, requests: RequestStore, clock: FakeClock
     ) -> None:
         # Teams of their own, so rows of other tests in a shared table never show here.
         sender, owner = f"{PREFIX}ops-l", f"{PREFIX}strm-l"
         ids = []
-        for rule in ("l-a", "l-b", "l-c"):
+        for rule in ("l-a", "l-b", "l-c", "l-d"):
             clock.advance(1)
             ids.append(send(requests, rule, frm="ops-l", to="strm-l"))
-        requests.close(ids[0], "declined", by="bob", reason="No.")
-        assert [r.id for r in requests.sent_by(sender)] == ids[::-1]
-        assert [r.id for r in requests.received_by(owner)] == ids[::-1]
+        # The newest is closed: a capped list must never drop a waiting one for it.
+        requests.close(ids[3], "declined", by="bob", reason="No.")
+        requests.close(ids[1], "withdrawn", by="alice")
+        expected = [ids[2], ids[0], ids[3], ids[1]]
+        assert [r.id for r in requests.sent_by(sender)] == expected
+        assert [r.id for r in requests.received_by(owner)] == expected
         assert [r.state for r in requests.received_by(owner)] == [
             "requested",
             "requested",
             "declined",
+            "withdrawn",
         ]
         assert requests.sent_by(owner) == []
         assert requests.received_by(sender) == []

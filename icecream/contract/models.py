@@ -702,7 +702,7 @@ class RequestsPage(BaseModel):
         "one still waiting."
     )
     waiting: int = Field(description="The requests waiting for the team's decision.")
-    requests: list[RequestRow] = Field(description="Newest first, at most 500.")
+    requests: list[RequestRow] = Field(description="Waiting first, then newest first, at most 500.")
 
 
 class RequestPage(BaseModel):
