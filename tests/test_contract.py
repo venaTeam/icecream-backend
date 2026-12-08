@@ -36,6 +36,12 @@ PLANNED = [
     ("get", "/api/teams/{team_id}/tabs"),
     ("get", "/api/teams/{team_id}/rules"),
     ("get", "/api/teams/{team_id}/linked-rules/{l3_team_id}"),
+    ("post", "/api/teams/{team_id}/requests"),
+    ("get", "/api/teams/{team_id}/requests"),
+    ("get", "/api/requests/{request_id}"),
+    ("post", "/api/requests/{request_id}/approve"),
+    ("post", "/api/requests/{request_id}/decline"),
+    ("post", "/api/requests/{request_id}/withdraw"),
     ("get", "/api/rules/{uid}"),
     ("post", "/api/rules/resolve"),
     ("get", "/api/folders/{uid}/rules"),
@@ -68,7 +74,7 @@ def test_openapi_is_committed(schema: dict[str, Any]) -> None:
 
 
 def test_every_planned_route_exists(schema: dict[str, Any]) -> None:
-    assert len(PLANNED) == len(set(PLANNED)) == 29
+    assert len(PLANNED) == len(set(PLANNED)) == 35
     assert set(PLANNED) <= operations(schema)
 
 
@@ -287,7 +293,7 @@ STAGE3_PROPERTIES = {
         "fields",
         "what_to_fix",
     },
-    "TabCounts": {"to_fix", "rules"},
+    "TabCounts": {"to_fix", "rules", "requests"},
 }
 # The query parameters of each weekly route, and the schema each answers.
 WEEKLY_ROUTES = {

@@ -160,9 +160,10 @@ async def alert(
 
 @router.get("/tabs", responses=errors(404))
 async def tabs(team_id: str, services: ServicesDep, week: date | None = None) -> TabCounts:
-    """The numbers of the Alerts and Rules tabs (FR-5): the week's alerts in To fix, every
-    application, and the listed rules but the copies. A team with no week has nothing in To fix
-    and still its rules; an unknown key is 404 `week_not_found`."""
+    """The numbers of the Alerts, Rules and Requests tabs (FR-5): the week's alerts in To fix,
+    every application, the listed rules but the copies, and the requests waiting for the team.
+    A team with no week has nothing in To fix and still its rules; an unknown key is 404
+    `week_not_found`."""
     team = await run_in_threadpool(services.teams.get, team_id)
     if team is None:
         raise ApiError(404, "not_found", TEAM_NOT_FOUND)
@@ -172,4 +173,5 @@ async def tabs(team_id: str, services: ServicesDep, week: date | None = None) ->
         if chosen is None
         else await run_in_threadpool(services.weekly.to_fix_count, chosen.run_id, facts_json(rules))
     )
-    return TabCounts(to_fix=to_fix, rules=rule_count(rules))
+    requests = await run_in_threadpool(services.requests.waiting_for, team_id)
+    return TabCounts(to_fix=to_fix, rules=rule_count(rules), requests=requests)

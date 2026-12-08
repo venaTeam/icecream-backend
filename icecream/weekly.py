@@ -274,8 +274,8 @@ HISTORY_V2_SQL = """SELECT run_id, problem_mask, checked, COUNT(*) AS alerts FRO
 WHERE team_id = :team_id AND alert_schema = N'v2'
 GROUP BY run_id, problem_mask, checked"""
 
-# A migration (a clone, a clone-and-delete or an assistant clone) counts in the UTC week holding its
-# `migrated_at`. A row of the old tool has no team: it is the team's when its original fired for
+# A migration (a clone, a clone-and-delete, an assistant clone or an approved request) counts in
+# the UTC week holding its `migrated_at`. A row of the old tool has no team: it is the team's when its original fired for
 # it, or (a clone-and-delete row keeps the original's folder) sits in its folder. The windows are
 # HISTORY_WEEKS_SQL's own (`:weeks` bounds them), and each is counted by an APPLY that reads
 # `rule_migrations` by that window, so the `EXISTS` below runs only for the migrations in the weeks
@@ -289,7 +289,7 @@ FROM w CROSS APPLY (
   SELECT COUNT(*) AS migrated FROM rule_migrations AS m
   WHERE m.migrated_at >= w.window_start AND m.migrated_at < w.window_end
     AND m.original_uid IS NOT NULL
-    AND m.created_via IN (N'clone', N'clone-and-delete', N'assistant')
+    AND m.created_via IN (N'clone', N'clone-and-delete', N'assistant', N'request')
     AND (m.team_id = :team_id OR (m.team_id IS NULL AND (
          EXISTS (SELECT 1 FROM icecream_weeks AS k JOIN run_icecream_alerts AS a
                    ON a.run_id = k.run_id

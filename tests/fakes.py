@@ -291,6 +291,8 @@ class MemoryRequests:
         final: Draft | None = None,
         copy_uid: str | None = None,
     ) -> bool:
+        if state == "requested":
+            raise ValueError("a request is never reopened")
         row = self.get(request_id)
         if row is None or row.state != "requested":
             return False

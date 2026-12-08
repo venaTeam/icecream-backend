@@ -1,0 +1,616 @@
+"""Migration requests over HTTP: send, list, read, approve, decline, withdraw. The stores are in
+memory; Grafana and the compliance service are faked over HTTP, and approve runs Icecream's own
+`migrate()` with its SQL lock replaced by nothing (the lock's own tests are elsewhere)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from icecream.actions import migrate as migrate_action
+from icecream.contract.models import FolderRef, Level, TeamLink
+from icecream.links import LinkedTeam
+from icecream.registry.store import RegistryStore
+from icecream.requests import SYSTEM, RequestStore
+from icecream.routes import requests as routes
+from icecream.teams import TeamRecord
+from tests.conftest import GRAFANA, RULES, FakeClock, mock_permissions, mock_ruler, mock_schema
+from tests.test_linked_rules import FakeTeams
+from tests.test_permissions import grant
+from tests.test_team_rules import FakeWeekly
+
+UPDATED = "2026-01-01T00:00:00Z"
+VIEW = [grant("View", builtInRole="Viewer")]
+EDIT = [grant("Edit", builtInRole="Viewer")]
+HIDDEN = [grant("Edit", teamId=99, team="other")]
+TITLES = {"strm-kafka": "Streaming Kafka", "ops-own": "Cloud OPs"}
+VALUES = {"component": "kafka", "message": "Kafka broker down"}
+SOURCES = {"component": "v1", "message": "assistant"}
+MIGRATED_ELSEWHERE = "The rule was migrated outside this request."
+GONE = "The rule no longer exists."
+NOT_WAITING = "This request is no longer waiting."
+
+
+def team(
+    team_id: str,
+    name: str,
+    level: Level | None,
+    *folders: str,
+    v1: str,
+    v2: str,
+    links: list[TeamLink] | None = None,
+) -> TeamRecord:
+    return TeamRecord(
+        team_id=team_id,
+        name=name,
+        v1_operators=[v1],
+        v2_operators=[v2],
+        folders=[FolderRef(uid=f, title=f, url=f"{GRAFANA}/dashboards/f/{f}/") for f in folders],
+        version=1,
+        level=level,
+        links=links or [],
+        folder_uids=list(folders),
+    )
+
+
+class Weekly(FakeWeekly):
+    def to_fix_count(self, run_id: str, facts: str) -> int:
+        return 0
+
+
+class Teams(FakeTeams):
+    """An LVL3 team's LVL2 teams are the links it holds, as its LVL3 teams are an LVL2 team's."""
+
+    def linked_l2(self, team_id: str) -> list[LinkedTeam]:
+        return [
+            LinkedTeam(self.by_id[held.team_id], tuple(held.applications))
+            for held in self.by_id[team_id].links
+            if held.level == "L2"
+        ]
+
+
+def rule(uid: str, title: str, application: str, *, operator: str = "STREAMING") -> dict[str, Any]:
+    return {
+        "id": 1,
+        "uid": uid,
+        "title": title,
+        "folderUID": "strm-kafka",
+        "ruleGroup": "g",
+        "condition": "A",
+        "data": [],
+        "labels": {"operator": operator, "application": application, "object": "broker"},
+        "annotations": {"message": "Kafka broker is down"},
+        "provenance": "",
+        "updated": UPDATED,
+    }
+
+
+@dataclass
+class World:
+    teams: Teams
+    served: list[dict[str, Any]]
+    permissions: dict[str, respx.Route]
+    posted: list[dict[str, Any]] = field(default_factory=list)
+    migrate_calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def gone(self, uid: str) -> None:
+        self.served[:] = [r for r in self.served if r["uid"] != uid]
+
+    def may(self, folder: str, items: list[dict[str, Any]]) -> None:
+        self.permissions[folder].respond(json=items)
+
+
+@pytest.fixture
+def world(app: FastAPI, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch) -> World:
+    """ops (LVL2) serves strm (LVL3) for kafka. The caller may View strm's folder, not Edit it."""
+    teams = Teams(
+        team(
+            "ops",
+            "Cloud OPs",
+            "L2",
+            "ops-own",
+            v1="CLOUD-OPS",
+            v2="Appchi - cloud-ops",
+            links=[TeamLink(team_id="strm", name="Streaming", level="L3", applications=["kafka"])],
+        ),
+        team(
+            "strm",
+            "Streaming",
+            "L3",
+            "strm-kafka",
+            v1="STREAMING",
+            v2="Appchi - streaming",
+            links=[TeamLink(team_id="ops", name="Cloud OPs", level="L2", applications=["kafka"])],
+        ),
+        team("none", "No level", None, v1="NONE", v2="Appchi - none"),
+    )
+    services = app.state.services
+    monkeypatch.setattr(services, "teams", teams)
+    monkeypatch.setattr(services, "weekly", Weekly([]))
+    served = [
+        rule("kafka-down", "Kafka broker down", "kafka"),
+        rule("kafka-ops", "Kafka consumer lag", "kafka", operator="CLOUD-OPS"),
+        rule("flink-lag", "Flink job lag", "flink"),
+        {
+            **rule("kafka-v2", "Kafka under-replicated", "kafka"),
+            "labels": {"Appchi - x": "true", "application": "kafka"},
+        },
+    ]
+    mock_ruler(mock, served, TITLES)
+    mock_schema(mock)
+    world = World(
+        teams,
+        served,
+        {f: mock_permissions(mock, VIEW, f) for f in ("strm-kafka", "ops-own")},
+    )
+
+    def get_rule(_request: httpx.Request, uid: str) -> httpx.Response:
+        found = next((r for r in served if r["uid"] == uid), None)
+        return httpx.Response(200, json=found) if found else httpx.Response(404, json={})
+
+    def create(request: httpx.Request) -> httpx.Response:
+        sent = json.loads(request.content)
+        world.posted.append(sent)
+        served.append({**sent, "updated": UPDATED})
+        return httpx.Response(201, json={**sent, "updated": UPDATED})
+
+    mock.get(url__regex=rf"^{RULES}/(?P<uid>[^/?]+)$").mock(side_effect=get_rule)
+    mock.post(RULES).mock(side_effect=create)
+
+    @asynccontextmanager
+    async def no_lock(_pool: Any, _uid: str) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(migrate_action, "migration_lock", no_lock)
+    real = routes.migrate
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        world.migrate_calls.append({"body": args[3], **kwargs})
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "migrate", spy)
+    return world
+
+
+def send(client: TestClient, uid: str = "kafka-down", team_id: str = "ops", **extra: Any) -> Any:
+    body = {"rule_uid": uid, "values": VALUES, "sources": SOURCES, "note": "Ours too", **extra}
+    return client.post(f"/api/teams/{team_id}/requests", json=body)
+
+
+def approve(client: TestClient, request_id: int, **values: str) -> Any:
+    return client.post(
+        f"/api/requests/{request_id}/approve",
+        json={"values": {**VALUES, **values}, "updated": UPDATED},
+    )
+
+
+def error(response: Any) -> tuple[int, str]:
+    return response.status_code, response.json()["error"]
+
+
+def sent_id(client: TestClient, uid: str = "kafka-down") -> int:
+    response = send(client, uid)
+    assert response.status_code == 200, response.text
+    request_id: int = response.json()["request"]["id"]
+    return request_id
+
+
+# Sending
+
+
+@pytest.mark.parametrize(
+    ("team_id", "uid"),
+    [
+        ("ops", "flink-lag"),  # the link names kafka only
+        ("strm", "kafka-down"),  # an LVL3 team sends nothing
+        ("none", "kafka-down"),  # a team with no level
+        ("nobody", "kafka-down"),  # no such team
+    ],
+)
+def test_send_needs_a_link_that_covers_the_rule(
+    logged_in: TestClient, world: World, requests: RequestStore, team_id: str, uid: str
+) -> None:
+    assert error(send(logged_in, uid, team_id)) == (404, "not_found")
+    assert requests.received_by("strm") == []
+
+
+def test_send_needs_view_on_the_rules_folder(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    world.may("strm-kafka", HIDDEN)
+
+    response = send(logged_in)
+
+    assert error(response) == (403, "folder_access")
+    assert "Kafka" not in response.text
+    assert requests.received_by("strm") == []
+
+
+def test_send_refuses_a_v2_or_migrated_rule(
+    logged_in: TestClient, world: World, registry: RegistryStore
+) -> None:
+    assert error(send(logged_in, "kafka-v2")) == (409, "unavailable")
+
+    world.served.append({**rule("copy-1", "Kafka broker down v2", "kafka"), "labels": {}})
+    registry.record_migration(
+        original_uid="kafka-down",
+        original_title="Kafka broker down",
+        created_uid="copy-1",
+        created_title="Kafka broker down v2",
+        folder_uid="strm-kafka",
+        deleted_original=False,
+        created_via="clone",
+        migrated_by="bob",
+        team_id="strm",
+    )
+    assert error(send(logged_in)) == (409, "already_migrated")
+
+
+def test_send_refuses_an_invalid_draft(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    """The standard's own refusal, as migrate answers it (`check_values`)."""
+    response = send(logged_in, values={"component": "kafka"})
+
+    assert error(response) == (400, "missing_fields")
+    assert requests.received_by("strm") == []
+
+
+def test_send_refuses_what_does_not_fit_before_the_store(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    assert error(send(logged_in, "k" * 65)) == (422, "invalid_request")
+    assert error(send(logged_in, note="n" * 2001)) == (422, "invalid_request")
+    # SQL Server counts UTF-16 units: 1001 emoji are 2002 of them.
+    assert error(send(logged_in, note="\U0001f600" * 1001)) == (422, "invalid_request")
+    assert requests.received_by("strm") == []
+
+
+def test_send_stores_title_folder_owner_and_sources(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    # What the browser could send of its own is never read: the server finds each from the rule.
+    response = send(
+        logged_in,
+        sources={**SOURCES, "stray": "ops"},
+        team="dops",
+        to_team_id="other",
+        rule_title="Not the title",
+    )
+
+    assert response.status_code == 200, response.text
+    page = response.json()
+    (stored,) = requests.received_by("strm")
+    assert (stored.rule_uid, stored.rule_title, stored.folder_uid) == (
+        "kafka-down",
+        "Kafka broker down",
+        "strm-kafka",
+    )
+    assert (stored.from_team_id, stored.to_team_id, stored.requested_by) == ("ops", "strm", "alice")
+    assert (stored.asked.values, stored.asked.sources) == (VALUES, SOURCES)
+    assert stored.note == "Ours too"
+    assert page["request"]["id"] == stored.id
+    assert page["request"]["to_team"]["name"] == "Streaming"
+    assert page["asked"] == {"values": VALUES, "sources": SOURCES}
+    assert page["form"]["updated"] == UPDATED
+    assert page["form"]["policy"] == "Appchi - streaming"
+    assert page["may_decide"] is False  # View, not Edit
+
+
+def test_a_second_send_for_the_rule_is_409(logged_in: TestClient, world: World) -> None:
+    sent_id(logged_in)
+
+    assert error(send(logged_in)) == (409, "already_requested")
+
+
+def test_a_long_title_is_cut_to_the_column(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    world.served[0]["title"] = "K" * 600
+
+    sent_id(logged_in)
+
+    assert requests.received_by("strm")[0].rule_title == "K" * 512
+
+
+# Listing
+
+
+def test_lists_by_level_and_tabs_count(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    request_id = sent_id(logged_in)
+
+    sent = logged_in.get("/api/teams/ops/requests").json()
+    received = logged_in.get("/api/teams/strm/requests").json()
+    neither = logged_in.get("/api/teams/none/requests").json()
+
+    assert (sent["side"], [r["id"] for r in sent["requests"]]) == ("sent", [request_id])
+    assert (received["side"], received["waiting"]) == ("received", 1)
+    assert [r["id"] for r in received["requests"]] == [request_id]
+    row = received["requests"][0]
+    assert row["rule"] == {"uid": "kafka-down", "title": "Kafka broker down"}
+    assert (row["from_team"]["name"], row["to_team"]["name"], row["state"]) == (
+        "Cloud OPs",
+        "Streaming",
+        "requested",
+    )
+    assert row["requested_at"].endswith("Z")
+    assert neither == {"side": None, "waiting": 0, "requests": []}
+    assert logged_in.get("/api/teams/strm/tabs").json()["requests"] == 1
+    assert logged_in.get("/api/teams/ops/tabs").json()["requests"] == 0
+    assert error(logged_in.get("/api/teams/nobody/requests")) == (404, "not_found")
+
+
+def test_a_list_hides_the_title_of_a_rule_the_caller_may_not_view(
+    logged_in: TestClient, world: World, clock: FakeClock
+) -> None:
+    sent_id(logged_in)
+    clock.advance(31)  # past the View answers kept
+    world.may("strm-kafka", HIDDEN)
+
+    response = logged_in.get("/api/teams/strm/requests")
+
+    assert response.json()["requests"][0]["rule"]["title"] == "kafka-down"
+    assert "Kafka broker down" not in response.text
+
+
+def test_a_list_reads_no_rule_of_grafana(
+    logged_in: TestClient, world: World, mock: respx.MockRouter
+) -> None:
+    sent_id(logged_in)
+    sent_id(logged_in, "kafka-ops")
+    before = len(mock.calls)
+
+    assert logged_in.get("/api/teams/strm/requests").status_code == 200
+
+    asked = [call.request.url.path for call in list(mock.calls)[before:]]
+    assert not [path for path in asked if "alert-rules" in path or "ruler" in path]
+
+
+# Approving
+
+
+def test_approve_migrates_as_the_reviewer_into_the_rules_folder_and_keeps_v1(
+    logged_in: TestClient,
+    world: World,
+    requests: RequestStore,
+    registry: RegistryStore,
+    mock: respx.MockRouter,
+) -> None:
+    request_id = sent_id(logged_in)
+    world.may("strm-kafka", EDIT)
+    assert logged_in.get(f"/api/requests/{request_id}").json()["may_decide"] is True
+
+    response = approve(logged_in, request_id, message="Kafka broker is down")
+
+    assert response.status_code == 200, response.text
+    copy_uid = response.json()["copy"]["uid"]
+    (call,) = world.migrate_calls
+    body = call["body"]
+    assert (body.team, body.folder_url, body.delete_original, body.updated) == (
+        "strm",
+        None,
+        False,
+        UPDATED,
+    )
+    assert call["created_via"] == "request"
+    stored = requests.get(request_id)
+    assert stored is not None
+    assert (stored.state, stored.copy_uid, stored.decided_by) == ("approved", copy_uid, "alice")
+    assert stored.final is not None
+    assert stored.final.values == {**VALUES, "message": "Kafka broker is down"}
+    assert stored.final.sources == {"component": "v1", "message": "owner"}
+    (row,) = registry.migrations_for(["kafka-down"])
+    assert (row.created_via, row.team_id, row.folder_uid) == ("request", "strm", "strm-kafka")
+    assert not [c for c in mock.calls if c.request.method == "DELETE"]  # V1 stays
+    page = logged_in.get(f"/api/requests/{request_id}").json()
+    assert page["final"]["sources"]["message"] == "owner"
+    assert (page["request"]["state"], page["may_decide"]) == ("approved", False)
+
+
+def test_approve_gives_the_lvl2_operator_when_the_rule_carries_it(
+    logged_in: TestClient, world: World
+) -> None:
+    request_id = sent_id(logged_in, "kafka-ops")
+    world.may("strm-kafka", EDIT)
+
+    assert approve(logged_in, request_id).status_code == 200
+
+    (copy,) = world.posted
+    assert copy["labels"].get("Appchi - cloud-ops") == "true"
+    assert "Appchi - streaming" not in copy["labels"]
+
+
+def test_approve_without_edit_is_403_and_request_still_waits(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    request_id = sent_id(logged_in)
+
+    assert error(approve(logged_in, request_id)) == (403, "folder_access")
+    stored = requests.get(request_id)
+    assert stored is not None and stored.state == "requested"
+    assert world.posted == []
+
+
+def test_changed_rule_is_409_and_request_still_waits(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    request_id = sent_id(logged_in)
+    world.may("strm-kafka", EDIT)
+    world.served[0]["updated"] = "2026-02-02T00:00:00Z"
+
+    assert error(approve(logged_in, request_id)) == (409, "changed")
+    stored = requests.get(request_id)
+    assert stored is not None and stored.state == "requested"
+
+
+def test_approve_refuses_an_invalid_draft_and_request_still_waits(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    request_id = sent_id(logged_in)
+    world.may("strm-kafka", EDIT)
+
+    assert error(approve(logged_in, request_id, message="")) == (400, "missing_fields")
+    stored = requests.get(request_id)
+    assert stored is not None and stored.state == "requested"
+
+
+def test_second_decision_is_409_not_waiting_and_one_copy(
+    logged_in: TestClient, world: World
+) -> None:
+    request_id = sent_id(logged_in)
+    world.may("strm-kafka", EDIT)
+    assert approve(logged_in, request_id).status_code == 200
+
+    response = approve(logged_in, request_id)
+
+    assert error(response) == (409, "not_waiting")
+    assert response.json()["message"] == NOT_WAITING
+    assert len(world.posted) == 1
+
+    withdrawn = sent_id(logged_in, "kafka-ops")
+    assert logged_in.post(f"/api/requests/{withdrawn}/withdraw?team=ops").status_code == 200
+    assert error(approve(logged_in, withdrawn)) == (409, "not_waiting")
+    assert len(world.posted) == 1
+
+
+def test_a_withdraw_that_lands_during_approve_still_answers_the_copy(
+    logged_in: TestClient,
+    world: World,
+    requests: RequestStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Approve passed its state check; the sender withdrew while migrate ran. The rule is migrated,
+    so the answer says so; the request keeps the withdraw."""
+    request_id = sent_id(logged_in)
+    world.may("strm-kafka", EDIT)
+    real = routes.migrate
+
+    async def withdrawn_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        assert requests.close(request_id, "withdrawn", by="carol")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "migrate", withdrawn_meanwhile)
+
+    response = approve(logged_in, request_id)
+
+    assert response.status_code == 200
+    stored = requests.get(request_id)
+    assert stored is not None and (stored.state, stored.copy_uid) == ("withdrawn", None)
+
+
+# Declining and withdrawing
+
+
+def test_decline_needs_a_reason_and_edit_on_the_folder(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    request_id = sent_id(logged_in)
+    path = f"/api/requests/{request_id}/decline"
+
+    for reason in ("", "   ", "r" * 2001):
+        assert error(logged_in.post(path, json={"reason": reason})) == (422, "invalid_request")
+    assert error(logged_in.post(path, json={"reason": "Not ours."})) == (403, "folder_access")
+
+    world.may("strm-kafka", EDIT)
+    assert logged_in.post(path, json={"reason": " Not ours. "}).status_code == 200
+    stored = requests.get(request_id)
+    assert stored is not None
+    assert (stored.state, stored.reason, stored.decided_by) == ("declined", "Not ours.", "alice")
+    assert error(logged_in.post(path, json={"reason": "Again."})) == (409, "not_waiting")
+
+
+def test_withdraw_only_from_the_sending_side(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    request_id = sent_id(logged_in)
+    path = f"/api/requests/{request_id}/withdraw"
+
+    assert error(logged_in.post(f"{path}?team=strm")) == (404, "not_found")
+    assert error(logged_in.post("/api/requests/999/withdraw?team=ops")) == (404, "not_found")
+    assert logged_in.post(f"{path}?team=ops").status_code == 200
+    stored = requests.get(request_id)
+    assert stored is not None and (stored.state, stored.decided_by) == ("withdrawn", "alice")
+    assert error(logged_in.post(f"{path}?team=ops")) == (409, "not_waiting")
+
+
+# Reading one
+
+
+def test_reading_withdraws_when_the_rule_was_migrated_elsewhere_or_is_gone(
+    logged_in: TestClient, world: World, requests: RequestStore, registry: RegistryStore
+) -> None:
+    migrated = sent_id(logged_in)
+    world.served.append({**rule("copy-1", "Kafka broker down v2", "kafka"), "labels": {}})
+    registry.record_migration(
+        original_uid="kafka-down",
+        original_title="Kafka broker down",
+        created_uid="copy-1",
+        created_title="Kafka broker down v2",
+        folder_uid="strm-kafka",
+        deleted_original=False,
+        created_via="clone",
+        migrated_by="bob",
+        team_id="strm",
+    )
+    gone = sent_id(logged_in, "kafka-ops")
+    world.gone("kafka-ops")
+
+    first = logged_in.get(f"/api/requests/{migrated}").json()
+    second = logged_in.get(f"/api/requests/{gone}").json()
+
+    assert (first["request"]["state"], first["request"]["reason"]) == (
+        "withdrawn",
+        MIGRATED_ELSEWHERE,
+    )
+    assert first["form"] is not None
+    assert (second["request"]["state"], second["request"]["reason"]) == ("withdrawn", GONE)
+    assert second["form"] is None
+    for request_id in (migrated, gone):
+        stored = requests.get(request_id)
+        assert stored is not None and stored.decided_by == SYSTEM
+
+
+def test_reading_needs_view_on_the_rules_folder(
+    logged_in: TestClient, world: World, clock: FakeClock
+) -> None:
+    request_id = sent_id(logged_in)
+    clock.advance(31)  # past the View answers kept
+    world.may("strm-kafka", HIDDEN)
+
+    response = logged_in.get(f"/api/requests/{request_id}")
+
+    assert error(response) == (403, "folder_access")
+    assert "Kafka" not in response.text
+    assert error(logged_in.get("/api/requests/999")) == (404, "not_found")
+    assert error(logged_in.get(f"/api/requests/{2**63}")) == (422, "invalid_request")
+
+
+def test_lists_load_after_the_link_and_level_are_removed(
+    logged_in: TestClient, world: World, requests: RequestStore
+) -> None:
+    request_id = sent_id(logged_in)
+    ops, strm = world.teams.by_id["ops"], world.teams.by_id["strm"]
+    world.teams.by_id["ops"] = ops.model_copy(update={"level": None, "links": []})
+    world.teams.by_id["strm"] = strm.model_copy(update={"links": []})
+
+    sent = logged_in.get("/api/teams/ops/requests")
+    received = logged_in.get("/api/teams/strm/requests")
+
+    assert sent.status_code == 200 and sent.json()["side"] is None
+    assert [r["id"] for r in received.json()["requests"]] == [request_id]
+    assert logged_in.get(f"/api/requests/{request_id}").status_code == 200
+    world.may("strm-kafka", EDIT)
+    assert approve(logged_in, request_id).status_code == 200
+    stored = requests.get(request_id)
+    assert stored is not None and stored.state == "approved"

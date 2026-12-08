@@ -45,7 +45,7 @@ def test_counts_read_the_registry(pool: WebDatabasePool) -> None:
     # The test database may hold other files' rows, so only this test's own are compared.
     before = migration_counts(pool)
     registry = SqlRegistry(pool, lambda: 1_700_000_000.0)
-    for n, via in enumerate(["assistant", "clone", "create", "seed"]):
+    for n, via in enumerate(["assistant", "clone", "create", "seed", "request"]):
         row = registry.record_migration(
             original_uid=f"{PREFIX}o{n}",
             original_title="Broker down",
@@ -60,5 +60,5 @@ def test_counts_read_the_registry(pool: WebDatabasePool) -> None:
     after = migration_counts(pool)
     assert {via: after.get(via, 0) - before.get(via, 0) for via in after} == {
         "assistant": 1,
-        "form": 2,
+        "form": 3,  # a clone, a create and an approved request; a seed is no one's
     }

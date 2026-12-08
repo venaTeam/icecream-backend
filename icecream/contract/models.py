@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic_core import PydanticCustomError
 
 # An instant on the wire says it is UTC ("...Z"): a browser reads a time with no offset as its own
 # local time. SQL Server's DATETIME2 columns come back naive, and they hold UTC. Not a `type`
@@ -52,6 +53,33 @@ type Phase = Literal["no_data", "phase_0", "phase_1", "phase_2", "done"]
 type Level = Literal["L2", "L3"]
 # Where a migration request stands: only `requested` is open.
 type RequestState = Literal["requested", "approved", "declined", "withdrawn"]
+# Where a value of a request's draft came from; `owner` is the reviewer's change.
+type DraftSource = Literal["v1", "assistant", "ops", "owner"]
+
+
+def _utf16_at_most(limit: int) -> AfterValidator:
+    """SQL Server counts NVARCHAR in UTF-16 units, so a character outside the BMP counts twice:
+    the same refusal as `max_length`, by its count."""
+
+    def check(text: str) -> str:
+        if len(text.encode("utf-16-le", "surrogatepass")) // 2 > limit:
+            raise PydanticCustomError(
+                "string_too_long",
+                "String should have at most {max_length} characters",
+                {"max_length": limit},
+            )
+        return text
+
+    return AfterValidator(check)
+
+
+# A request's texts, as wide as their columns (admin's migration 028).
+RequestNote = Annotated[str, Field(max_length=2000), _utf16_at_most(2000)]
+Reason = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=2000),
+    _utf16_at_most(2000),
+]
 
 
 class ErrorBody(BaseModel):
@@ -539,6 +567,7 @@ class AlertPage(BaseModel):
 class TabCounts(BaseModel):
     to_fix: int
     rules: int
+    requests: int = Field(description="The requests waiting for the team's decision.")
 
 
 class RuleForm(BaseModel):
@@ -619,3 +648,65 @@ class Deleted(BaseModel):
         "rule that is no live copy, and for a copy whose original is already deleted (it reopens "
         "nothing)."
     )
+
+
+class RequestIn(BaseModel):
+    rule_uid: str = Field(max_length=64)
+    values: dict[str, str]
+    sources: dict[str, Literal["v1", "assistant", "ops"]] = Field(
+        description="Each value's source; a value with none is `ops`, a source with no value is "
+        "dropped."
+    )
+    note: RequestNote | None = None
+
+
+class DraftOut(BaseModel):
+    values: dict[str, str]
+    sources: dict[str, DraftSource]
+
+
+class RequestRow(BaseModel):
+    id: int
+    rule: RuleRef = Field(
+        description="The V1 rule as it was sent. Its title is its uid for a caller who may not "
+        "View its folder."
+    )
+    from_team: TeamSummary = Field(description="The LVL2 team that sent it.")
+    to_team: TeamSummary = Field(description="The LVL3 team that owns the rule and decides.")
+    state: RequestState
+    note: str | None
+    requested_at: Instant
+    decided_at: Instant | None
+    reason: str | None = Field(description="Why it was declined, or withdrawn by the system.")
+    copy_uid: str | None = Field(description="The V2 rule an approval made.")
+
+
+class RequestsPage(BaseModel):
+    side: Literal["sent", "received"] | None = Field(
+        description="`sent` for an LVL2 team, `received` for an LVL3 team; None (and no requests) "
+        "for a team with no level."
+    )
+    waiting: int = Field(description="The requests waiting for the team's decision.")
+    requests: list[RequestRow] = Field(description="Newest first, at most 500.")
+
+
+class RequestPage(BaseModel):
+    request: RequestRow
+    asked: DraftOut = Field(description="The draft as it was sent; never changed.")
+    final: DraftOut | None = Field(description="What the owner approved; None until then.")
+    form: RuleForm | None = Field(
+        description="The rule's form, read fresh, with the owner's operator; None once the rule "
+        "is gone."
+    )
+    may_decide: bool = Field(
+        description="Whether the request waits and the caller may Edit the rule's folder."
+    )
+
+
+class ApproveIn(BaseModel):
+    values: dict[str, str]
+    updated: str = Field(description="The `updated` of the form the values came from.")
+
+
+class DeclineIn(BaseModel):
+    reason: Reason

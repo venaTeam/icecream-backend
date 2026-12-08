@@ -1564,7 +1564,7 @@
     "/api/teams/{team_id}/tabs": {
       "get": {
         "summary": "Tabs",
-        "description": "The numbers of the Alerts and Rules tabs (FR-5): the week's alerts in To fix, every\napplication, and the listed rules but the copies. A team with no week has nothing in To fix\nand still its rules; an unknown key is 404 `week_not_found`.",
+        "description": "The numbers of the Alerts, Rules and Requests tabs (FR-5): the week's alerts in To fix,\nevery application, the listed rules but the copies, and the requests waiting for the team.\nA team with no week has nothing in To fix and still its rules; an unknown key is 404\n`week_not_found`.",
         "operationId": "tabs_api_teams__team_id__tabs_get",
         "parameters": [
           {
@@ -2971,6 +2971,651 @@
           }
         }
       }
+    },
+    "/api/teams/{team_id}/requests": {
+      "post": {
+        "summary": "Send Request",
+        "description": "Ask the LVL3 team that owns a V1 rule to migrate it with this draft. The team must be LVL2\nand linked to the owner (the first by name of the linked teams that list the rule's folder),\nfor the rule's application. The draft is checked against the standard now, as migrate checks\nit, so the owner never receives one that cannot be made.",
+        "operationId": "send_request_api_teams__team_id__requests_post",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Team Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`missing_fields`, `invalid_values` (the standard refuses the draft, as for migrate).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "`folder_access`: no View on the rule's folder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: an unknown team, a team that is not LVL2, or a rule no linked LVL3 team owns or whose application the link does not cover; `rule_deleted`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`unavailable` (the rule is not V1), `already_migrated`, `already_requested`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_request`: a value wider than its column.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      },
+      "get": {
+        "summary": "Team Requests",
+        "description": "What an LVL2 team sent, or what an LVL3 team received, newest first. One read of the\nrequests and one of the teams; of Grafana only the View answers of their folders, each once.",
+        "operationId": "team_requests_api_teams__team_id__requests_get",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Team Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestsPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/requests/{request_id}": {
+      "get": {
+        "summary": "Read Request",
+        "description": "One request with the rule's form, read fresh with the owner's operator. A request still\nwaiting whose rule is gone, or has a live copy, is withdrawn by the system now.",
+        "operationId": "read_request_api_requests__request_id__get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "`folder_access`: no View on the rule's folder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such request, or (withdraw) not one the team sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/requests/{request_id}/approve": {
+      "post": {
+        "summary": "Approve Request",
+        "description": "Migrate the rule as the reviewer, with the reviewer's values: into the rule's own folder,\nkeeping the V1 rule, with the operator `migrate()` gives it. Every refusal of migrate is\nanswered as it is and leaves the request waiting.",
+        "operationId": "approve_request_api_requests__request_id__approve_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Migrated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`missing_fields`, `no_operator` (the team has no v2 operator mapped), `invalid_values`, `folder_url`; the last two come with `fields`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "`folder_access`: no View on the rule's folder (Edit when the original is deleted), or no Edit on the destination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such request; `not_found` (an unknown team), or a destination folder Grafana no longer has.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`not_waiting`, or `changed` (the rule changed since the form was loaded: offer to load it again), `already_migrated`, `unavailable` (the rule is gone or is not v1), `title_exists` (the destination has a rule of that title), `migration_running` (the rule is being migrated).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`grafana_unavailable`, `grafana_admin_error`, `compliance_error`, `create_failed` (nothing was made), `create_and_undo_failed` (the copy may exist in Grafana).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`, `schema_missing`, `record_failed` (the copy was removed again), `record_and_undo_failed` (the copy exists in Grafana, unrecorded).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/requests/{request_id}/decline": {
+      "post": {
+        "summary": "Decline Request",
+        "description": "Close the request with a reason. Needs Edit on the rule's folder, as approving does.",
+        "operationId": "decline_request_api_requests__request_id__decline_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeclineIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "`folder_access`: no View on the rule's folder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such request, or (withdraw) not one the team sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`not_waiting`: the request was approved, declined or withdrawn already.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/requests/{request_id}/withdraw": {
+      "post": {
+        "summary": "Withdraw Request",
+        "description": "The sending team takes its request back. `team` must be the team that sent it.",
+        "operationId": "withdraw_request_api_requests__request_id__withdraw_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "team",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Team"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "`folder_access`: no View on the rule's folder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such request, or (withdraw) not one the team sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`not_waiting`: the request was approved, declined or withdrawn already.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3303,6 +3948,28 @@
         ],
         "title": "AlertsPage"
       },
+      "ApproveIn": {
+        "properties": {
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "updated": {
+            "type": "string",
+            "title": "Updated",
+            "description": "The `updated` of the form the values came from."
+          }
+        },
+        "type": "object",
+        "required": [
+          "values",
+          "updated"
+        ],
+        "title": "ApproveIn"
+      },
       "Box": {
         "properties": {
           "key": {
@@ -3406,6 +4073,21 @@
         ],
         "title": "Created"
       },
+      "DeclineIn": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "DeclineIn"
+      },
       "Deleted": {
         "properties": {
           "deleted": {
@@ -3439,6 +4121,39 @@
           "reopened_original"
         ],
         "title": "Deleted"
+      },
+      "DraftOut": {
+        "properties": {
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "sources": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DraftSource"
+            },
+            "type": "object",
+            "title": "Sources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "values",
+          "sources"
+        ],
+        "title": "DraftOut"
+      },
+      "DraftSource": {
+        "type": "string",
+        "enum": [
+          "v1",
+          "assistant",
+          "ops",
+          "owner"
+        ]
       },
       "EditIn": {
         "properties": {
@@ -4393,6 +5108,101 @@
         ],
         "title": "ProblemRow"
       },
+      "RequestIn": {
+        "properties": {
+          "rule_uid": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Rule Uid"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "sources": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "v1",
+                "assistant",
+                "ops"
+              ]
+            },
+            "type": "object",
+            "title": "Sources",
+            "description": "Each value's source; a value with none is `ops`, a source with no value is dropped."
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule_uid",
+          "values",
+          "sources"
+        ],
+        "title": "RequestIn"
+      },
+      "RequestPage": {
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/RequestRow"
+          },
+          "asked": {
+            "$ref": "#/components/schemas/DraftOut",
+            "description": "The draft as it was sent; never changed."
+          },
+          "final": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the owner approved; None until then."
+          },
+          "form": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleForm"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rule's form, read fresh, with the owner's operator; None once the rule is gone."
+          },
+          "may_decide": {
+            "type": "boolean",
+            "title": "May Decide",
+            "description": "Whether the request waits and the caller may Edit the rule's folder."
+          }
+        },
+        "type": "object",
+        "required": [
+          "request",
+          "asked",
+          "final",
+          "form",
+          "may_decide"
+        ],
+        "title": "RequestPage"
+      },
       "RequestRef": {
         "properties": {
           "id": {
@@ -4420,6 +5230,95 @@
         ],
         "title": "RequestRef"
       },
+      "RequestRow": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/RuleRef",
+            "description": "The V1 rule as it was sent. Its title is its uid for a caller who may not View its folder."
+          },
+          "from_team": {
+            "$ref": "#/components/schemas/TeamSummary",
+            "description": "The LVL2 team that sent it."
+          },
+          "to_team": {
+            "$ref": "#/components/schemas/TeamSummary",
+            "description": "The LVL3 team that owns the rule and decides."
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequestState"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Requested At"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why it was declined, or withdrawn by the system."
+          },
+          "copy_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copy Uid",
+            "description": "The V2 rule an approval made."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "rule",
+          "from_team",
+          "to_team",
+          "state",
+          "note",
+          "requested_at",
+          "decided_at",
+          "reason",
+          "copy_uid"
+        ],
+        "title": "RequestRow"
+      },
       "RequestState": {
         "type": "string",
         "enum": [
@@ -4428,6 +5327,46 @@
           "declined",
           "withdrawn"
         ]
+      },
+      "RequestsPage": {
+        "properties": {
+          "side": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sent",
+                  "received"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Side",
+            "description": "`sent` for an LVL2 team, `received` for an LVL3 team; None (and no requests) for a team with no level."
+          },
+          "waiting": {
+            "type": "integer",
+            "title": "Waiting",
+            "description": "The requests waiting for the team's decision."
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/RequestRow"
+            },
+            "type": "array",
+            "title": "Requests",
+            "description": "Newest first, at most 500."
+          }
+        },
+        "type": "object",
+        "required": [
+          "side",
+          "waiting",
+          "requests"
+        ],
+        "title": "RequestsPage"
       },
       "ResolveIn": {
         "properties": {
@@ -5203,12 +6142,18 @@
           "rules": {
             "type": "integer",
             "title": "Rules"
+          },
+          "requests": {
+            "type": "integer",
+            "title": "Requests",
+            "description": "The requests waiting for the team's decision."
           }
         },
         "type": "object",
         "required": [
           "to_fix",
-          "rules"
+          "rules",
+          "requests"
         ],
         "title": "TabCounts"
       },

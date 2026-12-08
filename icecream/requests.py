@@ -113,7 +113,8 @@ class RequestStore(Protocol):
         final: Draft | None = None,
         copy_uid: str | None = None,
     ) -> bool:
-        """Close a request that is still `requested`; False when it is not (or doesn't exist)."""
+        """Close a request that is still `requested`; False when it is not (or doesn't exist).
+        ValueError for `state` "requested": a request is never reopened."""
         ...
 
 
@@ -262,6 +263,8 @@ class SqlRequests:
         final: Draft | None = None,
         copy_uid: str | None = None,
     ) -> bool:
+        if state == "requested":
+            raise ValueError("a request is never reopened")
         with self._db() as db, db.transaction():
             # One statement: of two closes of one request, the second finds no row to change.
             changed = db.query(

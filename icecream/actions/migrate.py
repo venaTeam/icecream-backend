@@ -54,7 +54,7 @@ UNAVAILABLE = "This rule is no longer available for creation or migration."
 NOT_DELETED = "The v2 rule was created. The original was not deleted."
 # The surfaces that may name a plain clone. Closed: other readers of `created_via` (`rules`,
 # `registry`, History) give each stored value its meaning, so an unknown or reused one would mislead.
-_NAMED_VIA = frozenset({"assistant"})
+_NAMED_VIA = frozenset({"assistant", "request"})
 
 
 async def _original(services: Services, uid: str) -> dict[str, Any]:
@@ -124,7 +124,7 @@ async def migrate(
     uid: str,
     body: MigrateIn,
     *,
-    created_via: Literal["assistant"] | None = None,
+    created_via: Literal["assistant", "request"] | None = None,
 ) -> Migrated:
     """`created_via` names a plain clone made by another surface; None keeps "clone" and
     "clone-and-delete". A named surface never deletes: its row's `folder_uid` is the destination."""

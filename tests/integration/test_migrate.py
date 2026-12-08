@@ -435,13 +435,14 @@ def migrate_as(
     )
 
 
+@pytest.mark.parametrize("via", ["assistant", "request"])
 def test_created_via_is_recorded_as_given(
-    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str
+    client: TestClient, grafana: Grafana, pool: WebDatabasePool, team_id: str, via: str
 ) -> None:
-    migrate_as(client, team_id, created_via="assistant")
+    migrate_as(client, team_id, created_via=via)
 
     [row] = records(pool)
-    assert row["created_via"] == "assistant"
+    assert (row["created_via"], row["team_id"]) == (via, team_id)
     assert (row["folder_uid"], row["deleted_original"]) == (DST, False)  # the destination (A7)
     assert grafana.writes() == [f"POST {RULES.removeprefix(GRAFANA)}"]  # the original stays
 

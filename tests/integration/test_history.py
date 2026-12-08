@@ -296,16 +296,17 @@ def test_rules_migrated_counts_clones_of_the_team(
     assert migrated_of(reader.history(other)) == [1]
 
 
-def test_rules_migrated_counts_assistant_clones(
-    pool: WebDatabasePool, reader: WeeklyReader
+@pytest.mark.parametrize("via", ["assistant", "request"])
+def test_rules_migrated_counts_named_surface_clones(
+    pool: WebDatabasePool, reader: WeeklyReader, via: str
 ) -> None:
-    team_id, other = team(pool, "Assistant"), team(pool, "Assistant Other")
-    publish(pool, team_id, "as-a", WEEK_2, [])
-    publish(pool, other, "as-o", WEEK_2, [])
+    team_id, other = team(pool, f"Named {via}"), team(pool, f"Named {via} Other")
+    publish(pool, team_id, f"{via}-a", WEEK_2, [])
+    publish(pool, other, f"{via}-o", WEEK_2, [])
     in_week = datetime(2026, 11, 25, 12, tzinfo=UTC)
 
-    migrate(pool, in_week, "hist-assistant", team_id, via="assistant")
-    migrate(pool, in_week, "hist-assistant-theirs", other, via="assistant")  # another team's
+    migrate(pool, in_week, f"hist-{via}", team_id, via=via)
+    migrate(pool, in_week, f"hist-{via}-theirs", other, via=via)  # another team's
 
     assert migrated_of(reader.history(team_id)) == [1]
     assert migrated_of(reader.history(other)) == [1]

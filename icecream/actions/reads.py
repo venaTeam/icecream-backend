@@ -264,12 +264,14 @@ def _values(rule: LiveRule, schema: StandardSchema) -> dict[str, str | None]:
     return values
 
 
-async def rule_form(services: Services, caller: Caller, team_id: str, uid: str) -> RuleForm:
+async def rule_form(
+    services: Services, caller: Caller, team_id: str, uid: str, *, opened: LiveRule | None = None
+) -> RuleForm:
     """What the form of one rule starts from: its live values (read fresh, so `updated` is
     Grafana's now), the week's alerts of the rule (MG-4) and the operator the server will use
-    (MG-5)."""
+    (MG-5). `opened` is the rule when the caller has just opened it (`open_rule`): not read again."""
     team = await get_team(services, team_id)
-    rule, _raw = await open_rule(services, caller, uid)
+    rule = opened or (await open_rule(services, caller, uid))[0]
 
     schema = await get_standard(services)
     rules, _snapshot, groups, week = await load_team_rules(services, team, None, opened=rule)

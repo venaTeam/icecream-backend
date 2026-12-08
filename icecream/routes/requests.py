@@ -1,33 +1,78 @@
-"""Migration requests (docs: dev/mockups/lvl2-lvl3-requests-design.md, "API").
+"""Migration requests (docs: dev/mockups/lvl2-lvl3-requests-design.md, "The request" to "API").
 
-The rules of one linked LVL3 team are what an LVL2 team's block shows when it is opened.
+The rules of one linked LVL3 team are what an LVL2 team's block shows when it is opened. An LVL2
+team sends a request for one of them; the LVL3 team that owns it approves (Icecream's `migrate()`,
+as the reviewer), or declines; the LVL2 team may withdraw it while it waits. The server finds the
+rule's title, folder and owner itself, from Grafana with the caller's session: never from the body.
+
+A request is closed once (`RequestStore.close`, one guarded UPDATE): of two decisions, the second is
+409 `not_waiting`. Approve migrates before it closes, so a copy never exists without a decision
+having been tried; a withdraw that lands while migrate runs keeps the request withdrawn, and the
+answer is still the copy, as the rule is migrated. A request is withdrawn by the system when it is
+opened and its rule is gone or has a live copy; a list reads nothing of Grafana but View answers.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Collection, Mapping
 from functools import partial
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path
 from starlette.concurrency import run_in_threadpool
 
 from icecream.actions import reads
+from icecream.actions.migrate import UNAVAILABLE, migrate
+from icecream.actions.payloads import check_values
+from icecream.actions.write import allowed
 from icecream.aio import gather_limited
 from icecream.contract import errors
-from icecream.contract.models import LinkedRuleRow, LinkedRules, RequestRef, TeamSummary
+from icecream.contract.models import (
+    ApproveIn,
+    DeclineIn,
+    DraftOut,
+    LinkedRuleRow,
+    LinkedRules,
+    Migrated,
+    MigrateIn,
+    RequestIn,
+    RequestPage,
+    RequestRef,
+    RequestRow,
+    RequestsPage,
+    RuleForm,
+    RuleRef,
+    Status,
+    TeamSummary,
+)
 from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_session
-from icecream.errors import ApiError
+from icecream.errors import INVALID, ApiError
 from icecream.grafana.access import FolderAccess
+from icecream.grafana.errors import failure
 from icecream.grafana.rule_cache import LiveRule
 from icecream.links import rule_owner
+from icecream.permissions import FolderPermission
 from icecream.registry.live import live_migrations, migration_ref
-from icecream.requests import MigrationRequest
+from icecream.requests import SYSTEM, Draft, MigrationRequest, Source
+from icecream.routes.rules_api import MIGRATE_CODES
 from icecream.rules import gone_uids
 from icecream.standard import v2_operator
 from icecream.teams import TEAM_NOT_FOUND
 from icecream.urls import rule_view_url
 
+log = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_session)])
+
+# The texts of the answers.
+NOT_WAITING = "This request is no longer waiting."
+MIGRATED_ELSEWHERE = "The rule was migrated outside this request."
+GONE = "The rule no longer exists."
+NOT_FOUND = "Not found."  # the text of every other 404
+# A request's id: a BIGINT, so a wider one is 422 rather than SQL's overflow.
+RequestId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+# The widths of `migration_requests` (admin's migration 028), in UTF-16 units as SQL Server counts.
+TITLE_MAX, UID_MAX = 512, 64
 
 LINKED_RULES_CODES = {
     403: "`folder_access`: the caller may View none of the LVL3 team's folders.",
@@ -50,13 +95,17 @@ async def _viewable(services: Services, caller: Caller, folder_uids: Collection[
     return {uid for uid, may in zip(uids, answers, strict=True) if may}
 
 
-def _request_ref(request: MigrationRequest, teams: Mapping[str, TeamSummary]) -> RequestRef:
+def _team(teams: Mapping[str, TeamSummary], team_id: str) -> TeamSummary:
     # A request outlives its team: one the store no longer lists is named by its id.
-    sender = teams.get(request.from_team_id) or TeamSummary(
-        team_id=request.from_team_id, name=request.from_team_id, level=None, links=[]
-    )
+    return teams.get(team_id) or TeamSummary(team_id=team_id, name=team_id, level=None, links=[])
+
+
+def _request_ref(request: MigrationRequest, teams: Mapping[str, TeamSummary]) -> RequestRef:
     return RequestRef(
-        id=request.id, state=request.state, from_team=sender, requested_at=request.requested_at
+        id=request.id,
+        state=request.state,
+        from_team=_team(teams, request.from_team_id),
+        requested_at=request.requested_at,
     )
 
 
@@ -152,3 +201,282 @@ async def linked_rules(
         as_of=snapshot.as_of,
         stale=snapshot.stale,
     )
+
+
+SEND_CODES = {
+    400: "`missing_fields`, `invalid_values` (the standard refuses the draft, as for migrate).",
+    403: "`folder_access`: no View on the rule's folder.",
+    404: "`not_found`: an unknown team, a team that is not LVL2, or a rule no linked LVL3 team "
+    "owns or whose application the link does not cover; `rule_deleted`.",
+    409: "`unavailable` (the rule is not V1), `already_migrated`, `already_requested`.",
+    422: "`invalid_request`: a value wider than its column.",
+}
+READ_CODES = {
+    403: "`folder_access`: no View on the rule's folder.",
+    404: "`not_found`: no such request, or (withdraw) not one the team sent.",
+}
+DECIDE_CODES = {
+    **READ_CODES,
+    409: "`not_waiting`: the request was approved, declined or withdrawn already.",
+}
+# Migrate's own, and the request's.
+APPROVE_CODES = {
+    **MIGRATE_CODES,
+    404: "`not_found`: no such request; " + MIGRATE_CODES[404],
+    409: "`not_waiting`, or " + MIGRATE_CODES[409],
+}
+
+
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _cut(text: str, limit: int) -> str:
+    """At most `limit` UTF-16 units; a character cut in half is dropped."""
+    return text.encode("utf-16-le", "surrogatepass")[: 2 * limit].decode("utf-16-le", "ignore")
+
+
+def _row(request: MigrationRequest, teams: Mapping[str, TeamSummary], may_view: bool) -> RequestRow:
+    return RequestRow(
+        id=request.id,
+        # The title only for a caller who may View the rule's folder (GR-2).
+        rule=RuleRef(
+            uid=request.rule_uid, title=request.rule_title if may_view else request.rule_uid
+        ),
+        from_team=_team(teams, request.from_team_id),
+        to_team=_team(teams, request.to_team_id),
+        state=request.state,
+        note=request.note,
+        requested_at=request.requested_at,
+        decided_at=request.decided_at,
+        reason=request.reason,
+        copy_uid=request.copy_uid,
+    )
+
+
+def _draft(draft: Draft) -> DraftOut:
+    return DraftOut(values=draft.values, sources=draft.sources)
+
+
+async def _get(services: Services, request_id: int) -> MigrationRequest:
+    request = await run_in_threadpool(services.requests.get, request_id)
+    if request is None:
+        raise ApiError(404, "not_found", NOT_FOUND)
+    return request
+
+
+async def _close(
+    services: Services,
+    request_id: int,
+    state: Literal["approved", "declined", "withdrawn"],
+    *,
+    by: str,
+    reason: str | None = None,
+    final: Draft | None = None,
+    copy_uid: str | None = None,
+) -> bool:
+    close = partial(services.requests.close, by=by, reason=reason, final=final, copy_uid=copy_uid)
+    return await run_in_threadpool(close, request_id, state)
+
+
+async def _page(
+    services: Services, caller: Caller, request: MigrationRequest, form: RuleForm | None
+) -> RequestPage:
+    """The request with its form; the caller may View the rule's folder."""
+    teams = {t.team_id: t for t in await run_in_threadpool(services.teams.list)}
+    may_decide = request.state == "requested" and await allowed(
+        services, caller, request.folder_uid, FolderPermission.EDIT
+    )
+    return RequestPage(
+        request=_row(request, teams, may_view=True),
+        asked=_draft(request.asked),
+        final=_draft(request.final) if request.final else None,
+        form=form,
+        may_decide=may_decide,
+    )
+
+
+@router.post("/api/teams/{team_id}/requests", responses=errors(400, 404, 409, codes=SEND_CODES))
+async def send_request(
+    team_id: str, body: RequestIn, caller: CallerDep, services: ServicesDep
+) -> RequestPage:
+    """Ask the LVL3 team that owns a V1 rule to migrate it with this draft. The team must be LVL2
+    and linked to the owner (the first by name of the linked teams that list the rule's folder),
+    for the rule's application. The draft is checked against the standard now, as migrate checks
+    it, so the owner never receives one that cannot be made."""
+    team = await reads.get_team(services, team_id)
+    served = (
+        await run_in_threadpool(services.teams.linked_l3, team_id) if team.level == "L2" else []
+    )
+    if not served:  # before anything of Grafana is read
+        raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+    rule, _raw = await reads.open_rule(services, caller, body.rule_uid)
+    owner = rule_owner(rule.folder_uid, rule.labels, served)
+    if owner is None:
+        raise ApiError(404, "not_found", NOT_FOUND)
+    if rule.schema != "v1":
+        raise ApiError(409, "unavailable", UNAVAILABLE)
+    if (copy := await reads.live_copy(services, rule.uid)) is not None:
+        raise reads.already_migrated(rule.title, copy)
+    check_values(await reads.get_standard(services), body.values, v2=True)
+    if _units(rule.folder_uid) > UID_MAX:  # Grafana's uids are shorter: refused, never cut
+        raise ApiError(422, "invalid_request", INVALID, {"rule_uid": INVALID})
+    sources: dict[str, Source] = {name: body.sources.get(name, "ops") for name in body.values}
+    request = await run_in_threadpool(
+        partial(
+            services.requests.send,
+            rule_uid=rule.uid,
+            rule_title=_cut(rule.title, TITLE_MAX),  # only shown: cut, not refused
+            folder_uid=rule.folder_uid,
+            from_team_id=team.team_id,
+            to_team_id=owner.team.team_id,
+            asked=Draft(values=dict(body.values), sources=sources),
+            note=(body.note or "").strip() or None,
+            by=caller.login,
+        )
+    )
+    log.info("[requests] %s sent request %s for %s", team.team_id, request.id, rule.uid)
+    form = await reads.rule_form(services, caller, owner.team.team_id, rule.uid, opened=rule)
+    return await _page(services, caller, request, form)
+
+
+@router.get("/api/teams/{team_id}/requests", responses=errors(404))
+async def team_requests(team_id: str, caller: CallerDep, services: ServicesDep) -> RequestsPage:
+    """What an LVL2 team sent, or what an LVL3 team received, newest first. One read of the
+    requests and one of the teams; of Grafana only the View answers of their folders, each once."""
+    team = await reads.get_team(services, team_id)
+    side: Literal["sent", "received"] | None = (
+        "sent" if team.level == "L2" else "received" if team.level == "L3" else None
+    )
+    found = (
+        await run_in_threadpool(
+            services.requests.sent_by if side == "sent" else services.requests.received_by,
+            team_id,
+        )
+        if side
+        else []
+    )
+    waiting = await run_in_threadpool(services.requests.waiting_for, team_id)
+    teams = {t.team_id: t for t in await run_in_threadpool(services.teams.list)} if found else {}
+    viewable = await _viewable(services, caller, {r.folder_uid for r in found})
+    return RequestsPage(
+        side=side,
+        waiting=waiting,
+        requests=[_row(r, teams, r.folder_uid in viewable) for r in found],
+    )
+
+
+@router.get("/api/requests/{request_id}", responses=errors(404, codes=READ_CODES))
+async def read_request(
+    request_id: RequestId, caller: CallerDep, services: ServicesDep
+) -> RequestPage:
+    """One request with the rule's form, read fresh with the owner's operator. A request still
+    waiting whose rule is gone, or has a live copy, is withdrawn by the system now."""
+    request = await _get(services, request_id)
+    form: RuleForm | None
+    try:
+        form = await reads.rule_form(services, caller, request.to_team_id, request.rule_uid)
+    except ApiError as exc:
+        if exc.error != "rule_deleted":
+            raise
+        form = None
+        # The rule is gone: its folder, as sent, decides who may see the request (GR-2).
+        if request.folder_uid not in await _viewable(services, caller, [request.folder_uid]):
+            raise ApiError(403, "folder_access", reads.RULE_NEEDS_ACCESS) from None
+    if request.state == "requested":
+        reason = None
+        if form is None:
+            reason = GONE
+        # Grafana is asked only about the copies the registry records, as migrate asks.
+        elif await reads.live_copy(services, request.rule_uid) is not None:
+            reason = MIGRATED_ELSEWHERE
+        if reason and await _close(services, request.id, "withdrawn", by=SYSTEM, reason=reason):
+            log.info("[requests] request %s withdrawn by the system", request.id)
+            request = await _get(services, request_id)
+    return await _page(services, caller, request, form)
+
+
+@router.post(
+    "/api/requests/{request_id}/approve", responses=errors(400, 404, 409, codes=APPROVE_CODES)
+)
+async def approve_request(
+    request_id: RequestId, body: ApproveIn, caller: CallerDep, services: ServicesDep
+) -> Migrated:
+    """Migrate the rule as the reviewer, with the reviewer's values: into the rule's own folder,
+    keeping the V1 rule, with the operator `migrate()` gives it. Every refusal of migrate is
+    answered as it is and leaves the request waiting."""
+    request = await _get(services, request_id)
+    if request.state != "requested":
+        raise ApiError(409, "not_waiting", NOT_WAITING)
+    migrated = await migrate(
+        services,
+        caller,
+        request.rule_uid,
+        MigrateIn(
+            team=request.to_team_id,
+            values=body.values,
+            folder_url=None,
+            delete_original=False,
+            updated=body.updated,
+        ),
+        created_via="request",
+    )
+    asked = request.asked
+    final = Draft(
+        values=dict(body.values),
+        sources={
+            name: asked.sources.get(name, "owner") if value == asked.values.get(name) else "owner"
+            for name, value in body.values.items()
+        },
+    )
+    # The copy exists: whatever happens to the request now, the answer is the copy.
+    try:
+        closed = await _close(
+            services,
+            request.id,
+            "approved",
+            by=caller.login,
+            final=final,
+            copy_uid=migrated.copy_.uid,
+        )
+    except Exception as exc:
+        log.error(
+            "[requests] request %s made %s but was not closed: %s",
+            request.id,
+            migrated.copy_.uid,
+            failure(exc),
+        )
+    else:
+        if not closed:
+            log.warning(
+                "[requests] request %s was closed while %s was made from it",
+                request.id,
+                migrated.copy_.uid,
+            )
+    return migrated
+
+
+@router.post("/api/requests/{request_id}/decline", responses=errors(404, 409, codes=DECIDE_CODES))
+async def decline_request(
+    request_id: RequestId, body: DeclineIn, caller: CallerDep, services: ServicesDep
+) -> Status:
+    """Close the request with a reason. Needs Edit on the rule's folder, as approving does."""
+    request = await _get(services, request_id)
+    if not await allowed(services, caller, request.folder_uid, FolderPermission.EDIT):
+        raise ApiError(403, "folder_access", reads.RULE_NEEDS_ACCESS)
+    if not await _close(services, request.id, "declined", by=caller.login, reason=body.reason):
+        raise ApiError(409, "not_waiting", NOT_WAITING)
+    return Status(status="declined")
+
+
+@router.post("/api/requests/{request_id}/withdraw", responses=errors(404, 409, codes=DECIDE_CODES))
+async def withdraw_request(
+    request_id: RequestId, team: str, caller: CallerDep, services: ServicesDep
+) -> Status:
+    """The sending team takes its request back. `team` must be the team that sent it."""
+    request = await _get(services, request_id)
+    if request.from_team_id != team:  # the same 404 as an unknown id
+        raise ApiError(404, "not_found", NOT_FOUND)
+    if not await _close(services, request.id, "withdrawn", by=caller.login):
+        raise ApiError(409, "not_waiting", NOT_WAITING)
+    return Status(status="withdrawn")

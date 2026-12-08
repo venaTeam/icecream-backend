@@ -30,7 +30,7 @@ COUNTS_TTL_S = 15.0
 MIGRATION_COUNTS = """
 SELECT CASE WHEN created_via = N'assistant' THEN 'assistant' ELSE 'form' END AS via, COUNT(*) AS n
 FROM rule_migrations
-WHERE created_via IN (N'assistant', N'create', N'clone', N'clone-and-delete')
+WHERE created_via IN (N'assistant', N'create', N'clone', N'clone-and-delete', N'request')
 GROUP BY CASE WHEN created_via = N'assistant' THEN 'assistant' ELSE 'form' END"""
 
 

@@ -137,7 +137,7 @@ def test_tabs_equal_alerts_and_rules(client: TestClient, world: World) -> None:
     body = tabs(client, world.team_id)
 
     # The tab is the list's count under its defaults, and the Rules screen's.
-    assert body == {"to_fix": TO_FIX, "rules": RULES}
+    assert body == {"to_fix": TO_FIX, "rules": RULES, "requests": 0}
     assert found(client, world.team_id) == (TO_FIX, TO_FIX)
     assert rule_count(client, world.team_id) == RULES
 
@@ -151,7 +151,7 @@ def test_a_viewer_reads_the_same_tabs_and_rows(
     mock_permissions(mock, [], DB)
     viewer = sign_in("Viewer")
 
-    assert tabs(viewer, world.team_id) == {"to_fix": TO_FIX, "rules": RULES}
+    assert tabs(viewer, world.team_id) == {"to_fix": TO_FIX, "rules": RULES, "requests": 0}
     assert found(viewer, world.team_id) == (TO_FIX, TO_FIX)
     assert rule_count(viewer, world.team_id) == RULES
 
@@ -164,9 +164,13 @@ def test_tabs_read_the_week_asked_for(
     publish(pool, team_id, "old", alert(rule("lat"), Bit.HEARTBEAT), end=WEEK_1)
     publish(pool, team_id, "new", alert(rule("lat"), Bit.HEARTBEAT, n=3))
 
-    assert tabs(client, team_id) == {"to_fix": 3, "rules": 1}
+    assert tabs(client, team_id) == {"to_fix": 3, "rules": 1, "requests": 0}
     # The week's own alerts, today's rules.
-    assert tabs(client, team_id, week=str(WEEK_1.date())) == {"to_fix": 1, "rules": 1}
+    assert tabs(client, team_id, week=str(WEEK_1.date())) == {
+        "to_fix": 1,
+        "rules": 1,
+        "requests": 0,
+    }
     unknown = client.get(f"/api/teams/{team_id}/tabs", params={"week": "2020-01-05"})
     assert (unknown.status_code, unknown.json()["error"]) == (404, "week_not_found")
 
@@ -178,10 +182,10 @@ def test_tabs_without_a_week_or_a_team(
     grafana.serve([live(v1, "lat", "Latency", API)])
     nothing, ruled = team(pool, "Nothing", DB), team(pool, "Ruled", API)
 
-    assert tabs(client, nothing) == {"to_fix": 0, "rules": 0}
+    assert tabs(client, nothing) == {"to_fix": 0, "rules": 0, "requests": 0}
     # The Rules screen lists the team's live rules though no week was published.
     assert rule_count(client, ruled) == 1
-    assert tabs(client, ruled) == {"to_fix": 0, "rules": 1}
+    assert tabs(client, ruled) == {"to_fix": 0, "rules": 1, "requests": 0}
     keyed = client.get(f"/api/teams/{ruled}/tabs", params={"week": str(WEEK_1.date())})
     assert (keyed.status_code, keyed.json()["error"]) == (404, "week_not_found")
     missing = client.get(f"/api/teams/{uid('nobody')}/tabs")

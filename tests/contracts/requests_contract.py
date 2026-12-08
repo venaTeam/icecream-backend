@@ -135,6 +135,13 @@ class RequestsContract:
         assert not requests.close(request_id, "declined", by="carol", reason="Too late.")
         assert requests.get(request_id) == closed
 
+    def test_close_never_reopens(self, requests: RequestStore) -> None:
+        request_id = send(requests, "kafka-reopen", to="strm")
+        with pytest.raises(ValueError):
+            requests.close(request_id, "requested", by="bob")
+        stored = requests.get(request_id)
+        assert stored is not None and stored.decided_by is None
+
     def test_a_decline_keeps_its_reason(self, requests: RequestStore) -> None:
         request_id = send(requests, "flink-lag", to="strm")
         assert requests.close(request_id, "declined", by="bob", reason="Not ours.")
