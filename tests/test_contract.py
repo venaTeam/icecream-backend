@@ -36,6 +36,7 @@ PLANNED = [
     ("get", "/api/teams/{team_id}/tabs"),
     ("get", "/api/teams/{team_id}/rules"),
     ("get", "/api/teams/{team_id}/linked-rules/{l3_team_id}"),
+    ("get", "/api/teams/{team_id}/linked-alerts/{l2_team_id}"),
     ("post", "/api/teams/{team_id}/requests"),
     ("get", "/api/teams/{team_id}/requests"),
     ("get", "/api/requests/{request_id}"),
@@ -74,7 +75,7 @@ def test_openapi_is_committed(schema: dict[str, Any]) -> None:
 
 
 def test_every_planned_route_exists(schema: dict[str, Any]) -> None:
-    assert len(PLANNED) == len(set(PLANNED)) == 35
+    assert len(PLANNED) == len(set(PLANNED)) == 36
     assert set(PLANNED) <= operations(schema)
 
 

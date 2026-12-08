@@ -593,6 +593,7 @@ def test_title_search_answers_as_before_its_hash_join(pool: WebDatabasePool) -> 
         "rule": None,
         "bucket": None,
         "offset": 0,
+        "rule_uids": None,
     }
     title_sets = [
         [],
@@ -641,6 +642,7 @@ def test_a_problem_tag_search_finds_open_problems_only(pool: WebDatabasePool) ->
         "rule": None,
         "bucket": None,
         "offset": 0,
+        "rule_uids": None,
     }
     with pool.connect() as db:
         stuck = db.query(ALERTS_SQL, params | {"problem_bits": int(Bit.STUCK)})

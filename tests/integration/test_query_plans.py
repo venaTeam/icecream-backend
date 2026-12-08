@@ -301,7 +301,14 @@ def _alerts(world: World) -> dict[str, Any]:
         "rule": None,
         "bucket": None,
         "offset": 0,
+        "rule_uids": None,
     }
+
+
+def _linked(world: World) -> dict[str, Any]:
+    """The linked-alerts route: every alert of an LVL3 team's rules, 300 uids (25 of the week)."""
+    uids = [*world.rule_uids[:25], *(f"{PLAN}elsewhere-r{k}" for k in range(275))]
+    return _alerts(world) | {"fix": 0, "rule_uids": json.dumps(sorted(uids))}
 
 
 def _team(world: World) -> dict[str, Any]:
@@ -379,6 +386,12 @@ SCREENS: dict[str, list[Case]] = {
         (LETTERS_SQL, _run),
         (WEEK_ALERTS_SQL, _week_alerts),
         (TO_FIX_COUNT_SQL, _to_fix),
+    ],
+    "linked-alerts": [
+        (FIND_WEEK_SQL, _week),
+        (ALERTS_SQL, _linked),
+        (LETTERS_SQL, _run),
+        (WEEK_ALERTS_SQL, _week_alerts),
     ],
     # The assistant's context search: the week's fired rules the team's folders don't hold.
     "search": [

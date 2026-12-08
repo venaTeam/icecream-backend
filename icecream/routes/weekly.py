@@ -15,6 +15,7 @@ from icecream.contract import errors
 from icecream.contract.models import (
     AlertPage,
     AlertsPage,
+    LinkedAlerts,
     Overview,
     Plan,
     Problem,
@@ -32,7 +33,7 @@ from icecream.plan import build_plan
 from icecream.progress import PACE_WEEKS
 from icecream.rules import load_team_rules, rule_count
 from icecream.teams import TEAM_NOT_FOUND
-from icecream.weekly import AlertFilters
+from icecream.weekly import AlertFilters, WeekNotFound
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/teams/{team_id}", dependencies=[Depends(require_session)])
@@ -139,6 +140,66 @@ async def alerts(
     )
     log.info("[alerts] team %s, week %s: %d shown", team_id, chosen.key, answer.visible)
     return answer
+
+
+@router.get("/linked-alerts/{l2_team_id}", responses=errors(404))
+async def linked_alerts(
+    team_id: str,
+    l2_team_id: str,
+    services: ServicesDep,
+    week: date | None = None,
+    page: Annotated[int, Query(ge=1, le=100_000)] = 1,
+) -> LinkedAlerts:
+    """The alerts an LVL3 team sends on a linked LVL2 team's operator: those of the LVL2 team's
+    week with the page's key (no key: the LVL3 team's latest, else the LVL2 team's latest) that
+    one of the LVL3 team's rules fired, To fix or not, 25 a page, named by those rules. The team's
+    rules are every rule `load_team_rules` gives it (the folders', V1 and V2, copies, originals of
+    its migrations, deleted ones): an application cannot tell two LVL3 teams sharing the operator
+    apart, a rule can. An alert with no rule is never listed; a team with no rules lists none. The
+    link's applications are answered for the screen only. 404 `not_found` for a team that is
+    unknown, not LVL3 or not linked to that LVL2 team; an unknown key is 404 `week_not_found`."""
+    team = await run_in_threadpool(services.teams.get, team_id)
+    linked = (
+        await run_in_threadpool(services.teams.linked_l2, team_id)
+        if team is not None and team.level == "L3"
+        else []
+    )
+    link = next((lt for lt in linked if lt.team.team_id == l2_team_id), None)
+    if team is None or link is None:
+        raise ApiError(404, "not_found", TEAM_NOT_FOUND)
+    rules, _, _, chosen = await load_team_rules(services, team, week)
+    try:
+        l2_week = await run_in_threadpool(
+            services.weekly.week, l2_team_id, chosen.key if chosen else None
+        )
+    except WeekNotFound:
+        l2_week = None
+    l2, applications = link.team.summary(), list(link.applications)
+    if l2_week is None:
+        return LinkedAlerts(
+            team=l2,
+            applications=applications,
+            week=None,
+            rows=[],
+            page=page,
+            visible=0,
+            found=Totals(alerts=0, cycles=0, events=0),
+            hidden=0,
+        )
+    uids = tuple(view.uid for view in rules.views())
+    filters = AlertFilters(fix=False, rule_uids=uids, page=page)
+    shown = await run_in_threadpool(alerts_page, services.weekly, rules, l2_week, filters)
+    log.info("[linked-alerts] team %s, %s: %d shown", team_id, l2_team_id, shown.visible)
+    return LinkedAlerts(
+        team=l2,
+        applications=applications,
+        week=shown.week,
+        rows=shown.rows,
+        page=shown.page,
+        visible=shown.visible,
+        found=shown.found,
+        hidden=shown.week_alerts - shown.visible,  # `week_alerts`: the whole week, no app filter
+    )
 
 
 @router.get("/alerts/{alert_id}", responses=errors(404))

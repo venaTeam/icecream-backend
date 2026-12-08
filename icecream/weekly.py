@@ -127,6 +127,9 @@ class AlertFilters:
     rule: str | None = None
     q: str | None = None
     page: int = 1
+    # Only the alerts of these rules (the linked-alerts route); None: every alert, and an empty
+    # list none. An alert with no rule is in no list.
+    rule_uids: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -172,6 +175,8 @@ _LOWER_LIKE = "COLLATE Latin1_General_100_BIN2 LIKE LOWER(:pattern) ESCAPE '\\'"
 # have; page 1,000 and past the end for some): no run over 0.4 s. The titles as `rule_uid IN
 # (SELECT ... FROM OPENJSON)` were parsed again for each alert: 1.8 s for 600 matching titles, 5 s
 # for 2,500 (9 s on page 1,000).
+# `:rule_uids` (NULL: every alert) is a JSON list of uids, each once, compared in the column's binary
+# collation.
 ALERTS_SQL = f"""WITH week AS (
     SELECT a.alert_id, a.cycles, a.events,
            {BUCKET_SQL} AS bucket,
@@ -188,6 +193,9 @@ ALERTS_SQL = f"""WITH week AS (
         WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS tm ON tm.uid = a.rule_uid
     WHERE a.run_id = :run_id
       AND (:app IS NULL OR a.application = :app)
+      AND (:rule_uids IS NULL OR a.rule_uid IN (
+          SELECT uid FROM OPENJSON(:rule_uids)
+              WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$')))
       AND (:schema IS NULL OR a.alert_schema = :schema)
       AND (:fix = 0 OR {TO_FIX_SQL} = 1)
       AND (:problem = 0 OR (a.problem_mask & ~ISNULL(f.fixed_mask, 0) & :problem) <> 0)
@@ -632,6 +640,9 @@ class WeeklyReader:
             if filters.bucket is None
             else _BUCKET_OF.get(filters.bucket, filters.bucket),
             "offset": (filters.page - 1) * PAGE_ALERTS,
+            "rule_uids": None
+            if filters.rule_uids is None
+            else json.dumps(sorted(set(filters.rule_uids))),
         }
         with self._db() as db:
             rows = db.query(ALERTS_SQL, params)

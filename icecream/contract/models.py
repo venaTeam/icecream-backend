@@ -539,6 +539,27 @@ class AlertsPage(BaseModel):
     )
 
 
+class LinkedAlerts(BaseModel):
+    team: TeamSummary = Field(description="The LVL2 team whose operator the alerts carry.")
+    applications: list[str] = Field(
+        description="The applications the link names, as stored: shown on the block, no filter."
+    )
+    week: WeekRef | None = Field(
+        description="The LVL2 team's published week with the key of the LVL3 team's page week. "
+        "None when the LVL2 team has no such week."
+    )
+    rows: list[AlertRow] = Field(
+        description="25 a page: the week's alerts that the LVL3 team's rules fired, To fix or "
+        "not, in the Alerts page's order, named as the team's rules."
+    )
+    page: int
+    visible: int = Field(description="The alerts of the team's rules, on every page.")
+    found: Totals = Field(description="The totals of those alerts.")
+    hidden: int = Field(
+        description="The week's other alerts on the operator: another team's rules or no rule."
+    )
+
+
 class FieldValue(BaseModel):
     name: str
     value: str | None
