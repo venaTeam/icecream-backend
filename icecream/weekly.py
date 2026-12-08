@@ -175,8 +175,11 @@ _LOWER_LIKE = "COLLATE Latin1_General_100_BIN2 LIKE LOWER(:pattern) ESCAPE '\\'"
 # have; page 1,000 and past the end for some): no run over 0.4 s. The titles as `rule_uid IN
 # (SELECT ... FROM OPENJSON)` were parsed again for each alert: 1.8 s for 600 matching titles, 5 s
 # for 2,500 (9 s on page 1,000).
-# `:rule_uids` (NULL: every alert) is a JSON list of uids, each once, compared in the column's binary
-# collation.
+# `:rule_uids` (NULL: every alert) is a JSON list of uids, each once (a repeat would repeat its
+# alerts), compared in the column's binary collation. HASH, as the titles: on the week of 50,000,
+# the `IN (SELECT ... FROM OPENJSON)` form was a merge join, 0.57 s (median) for 2,500 uids and 0.75 s
+# on page 1,000; the join 0.16 s for 300 or 2,500 uids, either page. It costs the Alerts page
+# (NULL) about 20 ms.
 ALERTS_SQL = f"""WITH week AS (
     SELECT a.alert_id, a.cycles, a.events,
            {BUCKET_SQL} AS bucket,
@@ -191,11 +194,11 @@ ALERTS_SQL = f"""WITH week AS (
     {FACTS_JOIN}
     LEFT HASH JOIN OPENJSON(:title_uids)
         WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS tm ON tm.uid = a.rule_uid
+    LEFT HASH JOIN OPENJSON(:rule_uids)
+        WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$') AS ru ON ru.uid = a.rule_uid
     WHERE a.run_id = :run_id
+      AND (:rule_uids IS NULL OR ru.uid IS NOT NULL)
       AND (:app IS NULL OR a.application = :app)
-      AND (:rule_uids IS NULL OR a.rule_uid IN (
-          SELECT uid FROM OPENJSON(:rule_uids)
-              WITH (uid NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$')))
       AND (:schema IS NULL OR a.alert_schema = :schema)
       AND (:fix = 0 OR {TO_FIX_SQL} = 1)
       AND (:problem = 0 OR (a.problem_mask & ~ISNULL(f.fixed_mask, 0) & :problem) <> 0)

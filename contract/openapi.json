@@ -1448,7 +1448,7 @@
     "/api/teams/{team_id}/linked-alerts/{l2_team_id}": {
       "get": {
         "summary": "Linked Alerts",
-        "description": "The alerts an LVL3 team sends on a linked LVL2 team's operator: those of the LVL2 team's\nweek with the page's key (no key: the LVL3 team's latest, else the LVL2 team's latest) that\none of the LVL3 team's rules fired, To fix or not, 25 a page, named by those rules. The team's\nrules here are those in its folders, V1 and V2, with their originals and live copies\n(`TeamRules.in_folders`), never one that is the team's only because it fired in its week: an\napplication cannot tell two LVL3 teams sharing the operator apart, a folder can. An alert\nwith no rule is never listed; a team with no rules lists none. The link's applications are\nanswered for the screen only. 404 `not_found` for a team that is unknown, not LVL3 or not\nlinked to that LVL2 team; an unknown key is 404 `week_not_found`.",
+        "description": "The alerts an LVL3 team sends on a linked LVL2 team's operator: those of the LVL2 team's\nweek with the page's key (no key: the LVL3 team's latest, else the LVL2 team's latest) that\none of the LVL3 team's rules fired, To fix or not, 25 a page, named by those rules. The team's\nrules here are the rules in the team's folders today, V1 and V2 (`TeamRules.in_folders`): never\none that is the team's only because it fired in its week or through a migration record. An\napplication cannot tell two LVL3 teams sharing the operator apart, a folder can. An alert\nwith no rule is never listed; a team with no rules lists none. The link's applications are\nanswered for the screen only. 404 `not_found` for a team that is unknown, not LVL3 or not\nlinked to that LVL2 team; an unknown key is 404 `week_not_found`.",
         "operationId": "linked_alerts_api_teams__team_id__linked_alerts__l2_team_id__get",
         "parameters": [
           {
@@ -4640,7 +4640,7 @@
             },
             "type": "array",
             "title": "Rows",
-            "description": "25 a page: the week's alerts that the LVL3 team's rules fired, To fix or not, in the Alerts page's order, named as the team's rules."
+            "description": "25 a page: the week's alerts that the rules in the LVL3 team's folders today fired, To fix or not, in the Alerts page's order, named as the team's rules."
           },
           "page": {
             "type": "integer",
@@ -4649,7 +4649,7 @@
           "visible": {
             "type": "integer",
             "title": "Visible",
-            "description": "The alerts of the team's rules, on every page."
+            "description": "The alerts of those rules, on every page."
           },
           "found": {
             "$ref": "#/components/schemas/Totals",
@@ -4658,7 +4658,7 @@
           "hidden": {
             "type": "integer",
             "title": "Hidden",
-            "description": "The week's other alerts on the operator: another team's rules or no rule."
+            "description": "The week's other alerts on the operator: of rules not in the team's folders today, or of no rule."
           }
         },
         "type": "object",

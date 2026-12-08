@@ -133,6 +133,7 @@ def alerts(
 class World:
     teams: FakeTeams
     weekly: FakeWeekly
+    served: list[dict[str, Any]]  # the rules Grafana has
 
     def get(self, client: TestClient, team_id: str, l2: str = "cops", **query: Any) -> Any:
         return client.get(LINKED.format(team_id, l2), params=query)
@@ -183,7 +184,7 @@ def world(app: FastAPI, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch)
         grafana_rule("else-put", "Kafka lag", folder="else-f"),
     ]
     mock_ruler(mock, served, {"objs-f": "Object Storage", "comp-f": "Compute", "else-f": "Else"})
-    return World(teams, weekly)
+    return World(teams, weekly, served)
 
 
 def body_of(response: Any) -> Any:
@@ -328,27 +329,30 @@ def test_a_rule_of_another_teams_folder_that_fired_in_the_teams_week_is_not_list
     assert "comp-put" not in (world.weekly.pages[-1][1].rule_uids or ())
 
 
-def test_the_originals_and_copies_of_the_folders_rules_are_listed(
+def clone(registry: RegistryStore, original: str, copy: str, folder: str, team_id: str) -> None:
+    """A clone's record, as Icecream writes it: the folder is the copy's."""
+    registry.record_migration(
+        original_uid=original,
+        original_title=original,
+        created_uid=copy,
+        created_title=copy,
+        folder_uid=folder,
+        deleted_original=False,
+        created_via="clone",
+        migrated_by="alice",
+        team_id=team_id,
+    )
+
+
+def test_only_rules_in_the_folders_today_are_listed(
     logged_in: TestClient, world: World, registry: RegistryStore
 ) -> None:
-    """objs-put is a copy of objs-v1 (gone from Grafana); objs-put was also copied to
-    objs-put-v2, which lives in no folder of the team: the alerts of all three are the team's."""
-    # A clone's record holds the copy's folder.
-    for original, copy, folder in (
-        ("objs-v1", "objs-put", "objs-f"),
-        ("objs-put", "objs-put-v2", "else-f"),
-    ):
-        registry.record_migration(
-            original_uid=original,
-            original_title=original,
-            created_uid=copy,
-            created_title=copy,
-            folder_uid=folder,
-            deleted_original=False,
-            created_via="clone",
-            migrated_by="alice",
-            team_id="objs",
-        )
+    """objs-put is a copy of objs-v1 (gone from Grafana) and was copied again to objs-put-v2,
+    which lives in another folder: only objs-put lives in the team's folder, so only its alerts
+    are listed; the others are in `hidden`."""
+    clone(registry, "objs-v1", "objs-put", "objs-f", "objs")
+    clone(registry, "objs-put", "objs-put-v2", "else-f", "objs")
+    world.served.append(grafana_rule("objs-put-v2", "S3 put errors v2", folder="else-f"))
     world.weekly.alerts["cops-new"] += [
         *alerts("cops-new", "objs-v1", 1),
         *alerts("cops-new", "objs-put-v2", 1),
@@ -356,8 +360,36 @@ def test_the_originals_and_copies_of_the_folders_rules_are_listed(
 
     body = body_of(world.get(logged_in, "objs"))
 
-    assert body["visible"] == 5 and body["hidden"] == 5
-    assert {"objs-v1", "objs-put", "objs-put-v2"} <= set(world.weekly.pages[-1][1].rule_uids or ())
+    assert {r["rule"]["uid"] for r in body["rows"]} == {"objs-put"}
+    assert (body["visible"], body["hidden"]) == (3, 7)
+    assert set(world.weekly.pages[-1][1].rule_uids or ()) == {"objs-put"}
+
+
+def test_a_rule_cloned_into_the_other_teams_folder_is_that_teams(
+    logged_in: TestClient, world: World, registry: RegistryStore
+) -> None:
+    """Object Storage's rule was cloned into Compute's folder, and Compute's into Object
+    Storage's: each team lists the alerts of the rules living in its own folders, and every
+    listed row has its rule."""
+    clone(registry, "objs-put", "objs-put-copy", "comp-f", "comp")
+    clone(registry, "comp-put", "comp-put-copy", "objs-f", "objs")
+    world.served += [
+        grafana_rule("objs-put-copy", "S3 put errors (copy)", folder="comp-f"),
+        grafana_rule("comp-put-copy", "S3 put from compute (copy)", folder="objs-f"),
+    ]
+    world.weekly.alerts["cops-new"] += [
+        *alerts("cops-new", "objs-put-copy", 1),
+        *alerts("cops-new", "comp-put-copy", 1),
+    ]
+
+    objs = body_of(world.get(logged_in, "objs"))
+    comp = body_of(world.get(logged_in, "comp"))
+
+    assert all(row["rule"] is not None for row in [*objs["rows"], *comp["rows"]])
+    assert {r["rule"]["uid"] for r in objs["rows"]} == {"objs-put", "comp-put-copy"}
+    assert {r["rule"]["uid"] for r in comp["rows"]} == {"comp-put", "objs-put-copy"}
+    assert (objs["visible"], objs["hidden"]) == (4, 6)
+    assert (comp["visible"], comp["hidden"]) == (3, 7)
 
 
 def test_the_lvl2_week_says_whether_it_is_the_lvl2_teams_newest(

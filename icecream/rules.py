@@ -249,16 +249,9 @@ class TeamRules:
         return self._views.get(uid)
 
     def in_folders(self) -> set[str]:
-        """The rules in the team's folders with their originals and live copies: none that is the
-        team's only because it fired in its week from another team's folder."""
-        own = {view.uid for view in self._views.values() if view.in_team_folder}
-        records = [
-            r
-            for uid in own
-            for r in (self._live.copy_of.get(uid), self._live.migrated.get(uid))
-            if r
-        ]
-        return own | {uid for r in records for uid in (r.original_uid, r.created_uid) if uid}
+        """The rules in the team's folders today, as Grafana has them: none that is the team's only
+        because it fired in its week or through a migration record (anyone's, of any folder)."""
+        return {view.uid for view in self._views.values() if view.rule and view.in_team_folder}
 
     def is_copy(self, uid: str) -> bool:
         """A live copy made from another rule: the Rules tab number leaves it out."""

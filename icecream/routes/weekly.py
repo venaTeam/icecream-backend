@@ -154,8 +154,8 @@ async def linked_alerts(
     """The alerts an LVL3 team sends on a linked LVL2 team's operator: those of the LVL2 team's
     week with the page's key (no key: the LVL3 team's latest, else the LVL2 team's latest) that
     one of the LVL3 team's rules fired, To fix or not, 25 a page, named by those rules. The team's
-    rules here are those in its folders, V1 and V2, with their originals and live copies
-    (`TeamRules.in_folders`), never one that is the team's only because it fired in its week: an
+    rules here are the rules in the team's folders today, V1 and V2 (`TeamRules.in_folders`): never
+    one that is the team's only because it fired in its week or through a migration record. An
     application cannot tell two LVL3 teams sharing the operator apart, a folder can. An alert
     with no rule is never listed; a team with no rules lists none. The link's applications are
     answered for the screen only. 404 `not_found` for a team that is unknown, not LVL3 or not
@@ -202,7 +202,7 @@ async def linked_alerts(
         page=shown.page,
         visible=shown.visible,
         found=shown.found,
-        hidden=shown.week_alerts - shown.visible,  # `week_alerts`: the whole week, no app filter
+        hidden=max(0, shown.week_alerts - shown.visible),  # `week_alerts`: the whole week
     )
 
 

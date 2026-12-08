@@ -549,14 +549,15 @@ class LinkedAlerts(BaseModel):
         "None when the LVL2 team has no such week."
     )
     rows: list[AlertRow] = Field(
-        description="25 a page: the week's alerts that the LVL3 team's rules fired, To fix or "
-        "not, in the Alerts page's order, named as the team's rules."
+        description="25 a page: the week's alerts that the rules in the LVL3 team's folders today "
+        "fired, To fix or not, in the Alerts page's order, named as the team's rules."
     )
     page: int
-    visible: int = Field(description="The alerts of the team's rules, on every page.")
+    visible: int = Field(description="The alerts of those rules, on every page.")
     found: Totals = Field(description="The totals of those alerts.")
     hidden: int = Field(
-        description="The week's other alerts on the operator: another team's rules or no rule."
+        description="The week's other alerts on the operator: of rules not in the team's folders "
+        "today, or of no rule."
     )
 
 

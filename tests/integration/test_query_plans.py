@@ -655,6 +655,18 @@ def test_rule_labels_reads_the_week_once(world: World, db: Database) -> None:
     assert openjson_joins(plan) == ["Hash Match"]
 
 
+def test_the_linked_alerts_rule_list_is_hash_joined(world: World, db: Database) -> None:
+    """The linked-alerts route's rule uids (2,500, a large team) are joined by HASH, as the titles
+    are, each list parsed once: the `IN (SELECT ... FROM OPENJSON)` form was a merge join, 0.57 s
+    for 2,500 uids against 0.16 s."""
+    uids = [*world.rule_uids[:25], *(f"{PLAN}elsewhere-r{k}" for k in range(2_475))]
+    plan = plan_of(db, ALERTS_SQL, _linked(world) | {"rule_uids": json.dumps(sorted(uids))})
+
+    joins = openjson_joins(plan)
+    assert joins and set(joins) == {"Hash Match"}, joins
+    assert unbounded_reads(plan) == []
+
+
 def test_rule_uids_seeks_run_id_on_the_rule_index(world: World, db: Database) -> None:
     """`WeeklyReader.rule_uids`, which every context search runs: the week's distinct rules from
     `ix_run_icecream_alerts_rule`, by a seek on `run_id`, never the whole table."""
