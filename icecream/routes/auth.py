@@ -10,11 +10,12 @@ from fastapi import APIRouter
 
 from icecream.contract import errors
 from icecream.contract.models import LoginIn, Me, Status
-from icecream.deps import CallerDep, ServicesDep, SessionDep
+from icecream.deps import Caller, CallerDep, ServicesDep, SessionDep
 from icecream.errors import ApiError, DatabaseUnavailableError
 from icecream.grafana.client import GRAFANA_UNREACHABLE
 from icecream.grafana.errors import GrafanaAuthError, failure
 from icecream.grafana.users import role_in_org, team_refs
+from icecream.permissions import is_org_admin
 from icecream.session.store import SessionData
 
 log = logging.getLogger(__name__)
@@ -62,22 +63,21 @@ async def login(body: LoginIn, services: ServicesDep, session: SessionDep) -> Me
         raise ApiError(401, "unauthorized", WRONG_ACCOUNT)
 
     who = user.get("login") or body.username
+    data = SessionData(
+        login=who,
+        user_id=user.get("id"),
+        org_role=org_role,
+        teams=teams,
+        last_verified_at=services.clock(),
+    )
     try:
-        await session.login(
-            SessionData(
-                login=who,
-                user_id=user.get("id"),
-                org_role=org_role,
-                teams=teams,
-                last_verified_at=services.clock(),
-            )
-        )
+        await session.login(data)
     except DatabaseUnavailableError:
         raise
     except Exception:
         log.exception("Session save failed")
         raise ApiError(500, "session_error", "Could not save session.") from None
-    return Me(login=who)
+    return Me(login=who, is_admin=is_org_admin(Caller(session, data)))
 
 
 @router.post("/logout", responses=errors())
@@ -88,4 +88,4 @@ async def logout(session: SessionDep) -> Status:
 
 @router.get("/me", responses=errors())
 async def me(caller: CallerDep) -> Me:
-    return Me(login=caller.login)
+    return Me(login=caller.login, is_admin=is_org_admin(caller))

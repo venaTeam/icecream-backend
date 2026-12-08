@@ -80,6 +80,7 @@ class LoginIn(BaseModel):
 
 class Me(BaseModel):
     login: str
+    is_admin: bool = Field(description="Whether the caller is an org Admin in Grafana.")
 
 
 class Status(BaseModel):

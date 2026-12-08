@@ -3725,11 +3725,17 @@
           "login": {
             "type": "string",
             "title": "Login"
+          },
+          "is_admin": {
+            "type": "boolean",
+            "title": "Is Admin",
+            "description": "Whether the caller is an org Admin in Grafana."
           }
         },
         "type": "object",
         "required": [
-          "login"
+          "login",
+          "is_admin"
         ],
         "title": "Me"
       },

@@ -183,7 +183,10 @@ class TestSignIn:
     ) -> None:
         with started(sql_settings, clock) as client:
             response = sign_in(client, grafana_user)
-            assert (response.status_code, response.json()) == (200, {"login": grafana_user.login})
+            assert (response.status_code, response.json()) == (
+                200,
+                {"login": grafana_user.login, "is_admin": False},  # a new user: Viewer
+            )
             sid = session_id(sql_settings, client)
         table = rows(pool)
         mine = [row for row in table if row["login"] == grafana_user.login]
@@ -234,7 +237,10 @@ class TestSignIn:
         with started(sql_settings, clock) as second:
             use_cookie(second, cookie)
             response = second.get("/api/auth/me")
-        assert (response.status_code, response.json()) == (200, {"login": grafana_user.login})
+        assert (response.status_code, response.json()) == (
+            200,
+            {"login": grafana_user.login, "is_admin": False},  # a new user: Viewer
+        )
 
     def test_sign_out_deletes_the_row(
         self,
@@ -321,7 +327,7 @@ class TestTheDailyCheck:
                 response = down.get("/api/auth/me")
                 assert (response.status_code, response.json()) == (
                     200,
-                    {"login": grafana_user.login},
+                    {"login": grafana_user.login, "is_admin": False},
                 )
         assert len(rows(pool, grafana_user.login)) == 1
 

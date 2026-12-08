@@ -66,7 +66,10 @@ class TestLogin:
     ) -> None:
         mock_login(mock)
         response = login(client)
-        assert (response.status_code, response.json()) == (200, {"login": USERNAME})
+        assert (response.status_code, response.json()) == (
+            200,
+            {"login": USERNAME, "is_admin": False},
+        )
         cookie = response.headers["set-cookie"]
         assert cookie.startswith(f"{COOKIE_NAME}=s%3A")
         for attribute in ("; Path=/", "; HttpOnly", "; SameSite=Lax"):
@@ -343,7 +346,22 @@ class TestLogout:
 class TestMe:
     def test_answers_who_is_signed_in(self, logged_in: TestClient) -> None:
         response = logged_in.get("/api/auth/me")
-        assert (response.status_code, response.json()) == (200, {"login": USERNAME})
+        assert (response.status_code, response.json()) == (
+            200,
+            {"login": USERNAME, "is_admin": False},
+        )
+
+    @pytest.mark.parametrize(
+        ("role", "is_admin"), [("Admin", True), ("Editor", False), ("Viewer", False)]
+    )
+    def test_says_whether_the_caller_is_an_org_admin(
+        self, client: TestClient, mock: respx.MockRouter, role: str, is_admin: bool
+    ) -> None:
+        """The org role in the service account's org, at login and on /me alike."""
+        mock_login(mock, role=role)
+        signed_in = login(client)
+        assert signed_in.json() == {"login": USERNAME, "is_admin": is_admin}
+        assert client.get("/api/auth/me").json() == {"login": USERNAME, "is_admin": is_admin}
 
     def test_needs_a_session(self, client: TestClient) -> None:
         response = client.get("/api/auth/me")
