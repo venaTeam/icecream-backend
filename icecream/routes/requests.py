@@ -19,7 +19,7 @@ from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_sess
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.rule_cache import LiveRule
-from icecream.links import covers
+from icecream.links import rule_owner
 from icecream.registry.live import live_migrations, migration_ref
 from icecream.requests import MigrationRequest
 from icecream.rules import gone_uids
@@ -83,10 +83,13 @@ async def linked_rules(
     if owner.folder_uids and not viewable:
         raise ApiError(403, "folder_access", reads.FOLDER_NEEDS_ACCESS)
     snapshot = await services.rule_cache.snapshot(owner)
+    # A folder two linked LVL3 teams list is the first's by name: its rules are listed once.
     listed = [
         rule
         for rule in snapshot.rules.values()
-        if rule.folder_uid in viewable and covers(linked.applications, rule.labels)
+        if rule.folder_uid in viewable
+        and (found := rule_owner(rule.folder_uid, rule.labels, served)) is not None
+        and found.team.team_id == l3_team_id
     ]
 
     # The copy-exists rule, as every screen decides it (`load_team_rules`): a copy the snapshot

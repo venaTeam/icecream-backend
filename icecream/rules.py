@@ -43,7 +43,7 @@ from icecream.contract.models import (
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderViews
 from icecream.grafana.rule_cache import LiveRule, Snapshot
-from icecream.links import LinkedTeam, owner_of
+from icecream.links import LinkedTeam, rule_owner
 from icecream.registry.live import LiveMigrations, live_migrations, migration_ref
 from icecream.registry.store import MigrationRow
 from icecream.standard import v2_operator
@@ -397,7 +397,7 @@ def rules_page(
     (RU-7), by state then title. `groups` are the chosen week's. No View filter: only `state`
     leaves rows out. Copies are listed but not counted in the tab number or the section numbers.
     `l3` are the team's linked LVL3 teams: a row in a folder one of them also lists names it as
-    its owner."""
+    its owner (`rule_owner`: the first by name, and only when its link covers the rule)."""
     shown = listed(rules)
 
     by_rule: defaultdict[str, list[RuleGroup]] = defaultdict(list)  # one pass, not one a row
@@ -407,14 +407,15 @@ def rules_page(
 
     def section(folder: FolderRef | None, members: list[RuleView]) -> FolderSection:
         board = [view for view in members if not rules.is_copy(view.uid)]
-        owner = owner_of(folder.uid, l3) if folder else None
+
+        def owner(view: RuleView) -> TeamSummary | None:
+            if folder is None or view.rule is None:
+                return None
+            found = rule_owner(folder.uid, view.rule.labels, l3)
+            return found.team.summary() if found else None
+
         rows = [
-            rules.row(
-                view.uid,
-                by_rule[view.uid],
-                may_view=NO_VIEW_CHECK,
-                owner=owner.team.summary() if owner else None,
-            )
+            rules.row(view.uid, by_rule[view.uid], may_view=NO_VIEW_CHECK, owner=owner(view))
             for view in members
             if state in (None, "all", view.state)
         ]

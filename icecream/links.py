@@ -120,6 +120,15 @@ def owner_of(folder_uid: str, l3_teams: Sequence[LinkedTeam]) -> LinkedTeam | No
     return _first_by_name(linked for linked in l3_teams if folder_uid in linked.team.folder_uids)
 
 
+def rule_owner(
+    folder_uid: str, rule_labels: Mapping[str, str], l3_teams: Sequence[LinkedTeam]
+) -> LinkedTeam | None:
+    """The linked L3 team that owns a rule and that the acting team may ask: the folder's owner
+    (`owner_of`), when its link covers the rule's application; else None."""
+    owner = owner_of(folder_uid, l3_teams)
+    return owner if owner is not None and covers(owner.applications, rule_labels) else None
+
+
 def copy_operator(
     team: TeamRecord, rule_labels: Mapping[str, str], l2_teams: Sequence[LinkedTeam]
 ) -> str:

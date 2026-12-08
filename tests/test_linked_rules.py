@@ -439,8 +439,38 @@ def test_rules_page_marks_a_row_in_a_shared_folder_with_its_owner(
     owners = {row["uid"]: row["owner"] for section in page["sections"] for row in section["rules"]}
     assert owners["kafka-down"]["team_id"] == "strm"
     assert owners["kafka-down"]["name"] == "Streaming"
-    assert owners["flink-lag"]["team_id"] == "strm"  # the folder decides, not the application
     assert owners["own-1"] is None
+
+
+def test_rules_page_names_the_owner_only_when_the_link_covers_the_rule(
+    logged_in: TestClient, world: World
+) -> None:
+    """ops serves strm for kafka only: a flink rule in strm's folder is not ops's to ask for."""
+    world.teams.by_id["ops"] = team(
+        "ops", "Cloud OPs", "L2", "strm-kafka", links=world.teams.by_id["ops"].links
+    )
+
+    page = logged_in.get("/api/teams/ops/rules").json()
+
+    owners = {row["uid"]: row["owner"] for section in page["sections"] for row in section["rules"]}
+    assert owners["kafka-down"]["team_id"] == "strm"
+    assert owners["flink-lag"] is None
+    assert owners["no-app"] is None  # no application matches no list
+
+
+def test_a_folder_two_linked_lvl3_teams_list_is_the_first_by_names(
+    logged_in: TestClient, world: World
+) -> None:
+    """stor (Storage) lists strm-kafka too, and sorts before strm (Streaming): it owns the folder."""
+    world.teams.by_id["stor"] = team("stor", "Storage", "L3", "stor-s3", "strm-kafka")
+
+    strm, stor = (
+        world.uids(world.get(logged_in, "ops", "strm")),
+        world.uids(world.get(logged_in, "ops", "stor")),
+    )
+
+    assert "kafka-down" not in strm
+    assert {"kafka-down", "flink-lag", "no-app"} <= set(stor)
 
 
 def test_rules_page_has_no_owner_without_a_link(logged_in: TestClient, world: World) -> None:
