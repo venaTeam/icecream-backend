@@ -28,7 +28,14 @@ from icecream.errors import ApiError, DatabaseUnavailableError
 from icecream.links import ADMIN_ONLY
 from icecream.main import create_app
 from icecream.sql import open_pool, utc_naive
-from icecream.teams import NAME_TAKEN, NO_FOLDER_ACCESS, VERSION_CHANGED, TeamStore
+from icecream.teams import (
+    DEPARTMENT_ADMIN_ONLY,
+    NAME_TAKEN,
+    NO_FOLDER_ACCESS,
+    VERSION_CHANGED,
+    TeamStore,
+    too_long,
+)
 from tests.conftest import (
     COMPLIANCE,
     GRAFANA,
@@ -392,6 +399,8 @@ def test_change_recorded(store: TeamStore, pool: WebDatabasePool, clock: FakeClo
         "folders": [f"{G}/dashboards/f/a/"],
         "level": None,
         "links": [],
+        "department": None,
+        "group": None,
     }
     assert (second["changed_by"], second["changed_at"]) == ("bob", utc_naive(NOW + 60))
     assert second["before_"] == first["after"]
@@ -402,6 +411,8 @@ def test_change_recorded(store: TeamStore, pool: WebDatabasePool, clock: FakeClo
         "folders": [f"{G}/dashboards/f/a/", f"{G}/dashboards/f/b/"],
         "level": None,
         "links": [],
+        "department": None,
+        "group": None,
     }
 
 
@@ -422,6 +433,8 @@ def test_the_first_edit_of_an_imported_team_records_what_it_had(
         "folders": [],
         "level": None,
         "links": [],
+        "department": None,
+        "group": None,
     }
 
 
@@ -1162,6 +1175,8 @@ def test_routes_create_get_update(client: TestClient, pool: WebDatabasePool) -> 
         "version": 1,
         "level": None,
         "links": [],
+        "department": None,
+        "group": None,
     }
     assert created.json() == expected
     assert client.get("/api/teams/icecream-it-checkout-platform").json() == expected
@@ -1536,3 +1551,76 @@ def test_a_stale_lvl3_form_is_told_to_reload_when_its_lvl2_team_left(
     assert by_editor.json()["error"] == by_admin.json()["error"] == "version_changed"
     assert (reloaded["links"], reloaded["version"]) == ([], 2)
     assert again.status_code == 200
+
+
+# The department and the group (migration 029): free text, an admin's to set, as the level is.
+
+
+def test_department_and_group_are_stored_trimmed_kept_and_cleared(
+    store: TeamStore, pool: WebDatabasePool
+) -> None:
+    created = store.create(team(department=" Data Platforms ", group="Streaming"), "admin")
+    kept = store.update(created.team_id, team(v1_operators=["kafka-a"], version=1), "admin")
+    cleared = store.update(
+        created.team_id, team(department="Data Platforms", group="  ", version=2), "admin"
+    )
+
+    assert (created.department, created.group) == ("Data Platforms", "Streaming")
+    assert (kept.department, kept.group) == ("Data Platforms", "Streaming")  # keys left out
+    assert (cleared.department, cleared.group) == ("Data Platforms", None)
+    assert store.get(created.team_id) == cleared
+    assert rows(
+        pool, "SELECT department, team_group FROM teams WHERE team_id = :t", t=created.team_id
+    ) == [{"department": "Data Platforms", "team_group": None}]
+    changes = rows(
+        pool,
+        "SELECT [before] AS before_, after FROM team_changes WHERE team_id = :t ORDER BY id",
+        t=created.team_id,
+    )
+    last = changes[-1]
+    assert [json.loads(last[side])["group"] for side in ("before_", "after")] == ["Streaming", None]
+    assert json.loads(last["after"])["department"] == "Data Platforms"
+
+
+def test_a_team_may_have_a_group_and_no_department(store: TeamStore) -> None:
+    created = store.create(team(group="Streaming"), "admin")
+
+    assert (created.department, created.group) == (None, "Streaming")
+
+
+def test_only_an_admin_sets_the_department_and_the_group(
+    sign_in: Callable[[str], TestClient], store: TeamStore
+) -> None:
+    created = store.create(team(department="Data Platforms"), "admin")
+    path = f"/api/teams/{created.team_id}"
+    editor = sign_in("Editor")
+
+    refusals = [
+        editor.put(path, json=body(version=1, **change))
+        for change in ({"department": None}, {"department": "Other"}, {"group": "Streaming"})
+    ]
+    refused_create = editor.post("/api/teams", json=body("Icecream IT New", group="Streaming"))
+    sent_back = editor.put(
+        path, json=body(v1_operators=["kafka-a"], department=" Data Platforms ", version=1)
+    )
+
+    for answer in (*refusals, refused_create):
+        assert (answer.status_code, answer.json()) == (
+            403,
+            {"error": "admin_only", "message": DEPARTMENT_ADMIN_ONLY},
+        )
+    assert DEPARTMENT_ADMIN_ONLY == "Only admins can change the department and the group."
+    assert sent_back.status_code == 200
+    assert sent_back.json()["department"] == "Data Platforms"
+
+    admin = sign_in("Admin")
+    too_wide = admin.put(path, json=body(department="d" * 129, version=2))
+    saved = admin.put(path, json=body(department=None, group=" Streaming ", version=2))
+
+    assert (too_wide.status_code, too_wide.json()["fields"]) == (
+        422,
+        {"department": too_long(128)},
+    )
+    assert saved.status_code == 200
+    assert (saved.json()["department"], saved.json()["group"]) == (None, "Streaming")
+    assert admin.get(path).json()["group"] == "Streaming"

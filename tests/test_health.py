@@ -70,7 +70,7 @@ def test_schema_tables_are_the_agreed_nine() -> None:
 
 def test_health_expects_link_and_request_tables() -> None:
     assert {"team_links", "team_link_applications", "migration_requests"} <= set(SCHEMA_TABLES)
-    assert "team_level" in SCHEMA_TABLES["teams"]
+    assert {"team_level", "department", "team_group"} <= set(SCHEMA_TABLES["teams"])
 
 
 def test_logs_go_to_icecream_stream(

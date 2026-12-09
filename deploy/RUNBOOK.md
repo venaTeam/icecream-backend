@@ -688,6 +688,7 @@ migrations 020 and 023 to 028 (backend: `icecream/health.py`).
 | `026_rule_migrations` | tables `rule_migrations` and `rule_migration_seed_scans` |
 | `027_rule_changes` | table `rule_changes` (append only: a trigger refuses UPDATE and DELETE) |
 | `028_team_links_requests` | column `teams.team_level`; tables `team_links`, `team_link_applications` and `migration_requests` |
+| `029_team_department_group` | columns `teams.department` and `teams.team_group` |
 
 Migrations run as `alerts-bi-admin db setup`. It creates `SQL_DATABASE` if it is missing,
 applies only the missing migrations and refuses checksum drift (admin: README section 5;

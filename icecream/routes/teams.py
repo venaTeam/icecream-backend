@@ -33,10 +33,12 @@ from icecream.permissions import is_org_admin
 from icecream.rules import load_team_rules, rules_page
 from icecream.standard import OPERATOR_LABEL_PREFIX
 from icecream.teams import (
+    DEPARTMENT_ADMIN_ONLY,
     NO_FOLDER_ACCESS,
     TEAM_NOT_FOUND,
     VERSION_CHANGED,
     TeamRecord,
+    changes_department_or_group,
     validate_team,
 )
 from icecream.urls import quote_component
@@ -46,8 +48,9 @@ log = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_session)])
 
 SAVE_CODES = {
-    403: "`admin_only`: the body changes the level or the LVL2 teams and the caller is not an org "
-    "Admin (a key left out, or the stored value sent back, changes nothing)."
+    403: "`admin_only`: the body changes the level, the LVL2 teams, the department or the group "
+    "and the caller is not an org Admin (a key left out, or the stored value sent back, changes "
+    "nothing)."
 }
 
 
@@ -137,6 +140,8 @@ async def create_team(
     clean = validate_team(body, services.settings.grafana_url)
     if changes_level_or_links(body, None) and not is_org_admin(caller):
         raise ApiError(403, "admin_only", ADMIN_ONLY)
+    if changes_department_or_group(body, None) and not is_org_admin(caller):
+        raise ApiError(403, "admin_only", DEPARTMENT_ADMIN_ONLY)
     views = _Views(services, caller)
     if (refusal := await _refuse_unviewable(views, clean.folder_uids)) is not None:
         return refusal
@@ -162,6 +167,8 @@ async def update_team(
     # may have changed since, and it is told to reload before anything else.
     if changes_level_or_links(body, current) and not is_org_admin(caller):
         raise ApiError(403, "admin_only", ADMIN_ONLY)
+    if changes_department_or_group(body, current) and not is_org_admin(caller):
+        raise ApiError(403, "admin_only", DEPARTMENT_ADMIN_ONLY)
     views = _Views(services, caller)
     # Folders the team already has are not asked about again.
     added = [uid for uid in clean.folder_uids if uid not in current.folder_uids]

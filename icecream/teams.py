@@ -7,6 +7,7 @@ loader and its console: a team is created with the defaults and an edit never to
 
 Migration 028 adds the team's level (`team_level`) and the links between an LVL3 team and the
 LVL2 teams that serve it (`team_links`, `team_link_applications`); `links.py` has their rules.
+Migration 029 adds the team's department and group (`department`, `team_group`): free text.
 
 Every failure of the database is `DatabaseUnavailableError` (503). A refusal is an `ApiError`:
 422 with `fields` (the window's rules), 404, or 409 `name_taken` / `version_changed`.
@@ -52,6 +53,7 @@ OPERATOR_EMPTY = "An operator can't be empty."
 VERSION_REQUIRED = "Send the version you loaded."
 TEAM_NOT_FOUND = "Team not found."
 NO_FOLDER_ACCESS = "You don't have access to that folder in Grafana."
+DEPARTMENT_ADMIN_ONLY = "Only admins can change the department and the group."
 
 
 def too_long(limit: int) -> str:
@@ -60,6 +62,7 @@ def too_long(limit: int) -> str:
 
 # The column widths of migration 023, in UTF-16 units as SQL Server counts them.
 NAME_MAX, OPERATOR_MAX, APPLICATION_MAX = 200, 256, 200
+DEPARTMENT_MAX = 128  # migration 029: `department` and `team_group`
 
 _NOT_ID = re.compile(r"[^a-z0-9]+")
 # The window's own: a collation that ignores case, whatever the database default is.
@@ -88,6 +91,8 @@ class TeamRecord(Team):
             version=self.version,
             level=self.level,
             links=self.links,
+            department=self.department,
+            group=self.group,
         )
 
 
@@ -99,6 +104,8 @@ class CleanTeam:
     v1_operators: list[str]  # exactly as sent
     v2_operators: list[str]
     folders: list[tuple[str, str]]  # (uid, canonical URL), each folder once
+    department: str | None  # trimmed; blank is None
+    group: str | None
 
     @property
     def folder_uids(self) -> list[str]:
@@ -112,6 +119,21 @@ class CleanTeam:
 
 def _units(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _tidy(text: str | None) -> str | None:
+    """A department or group as it is stored: trimmed, and blank is not set."""
+    return (text or "").strip() or None
+
+
+def changes_department_or_group(body: TeamIn, current: Team | None) -> bool:
+    """Whether a save sends another department or group than the team has (`current`, None for a
+    new team): only an org Admin may. A key left out, or the stored value, changes nothing."""
+    return any(
+        field in body.model_fields_set
+        and _tidy(getattr(body, field)) != (getattr(current, field) if current else None)
+        for field in ("department", "group")
+    )
 
 
 def validate_team(body: TeamIn, grafana_url: str, *, saving: bool = False) -> CleanTeam:
@@ -153,11 +175,23 @@ def validate_team(body: TeamIn, grafana_url: str, *, saving: bool = False) -> Cl
             ):
                 fields["links"] = too_long(APPLICATION_MAX)
 
+    department, group = _tidy(body.department), _tidy(body.group)
+    for field, text in (("department", department), ("group", group)):
+        if text is not None and _units(text) > DEPARTMENT_MAX:
+            fields[field] = too_long(DEPARTMENT_MAX)
+
     if saving and body.version is None:
         fields["version"] = VERSION_REQUIRED
     if fields:
         raise ApiError(422, "invalid_request", INVALID, fields)
-    return CleanTeam(name, list(body.v1_operators), list(body.v2_operators), list(folders.items()))
+    return CleanTeam(
+        name,
+        list(body.v1_operators),
+        list(body.v2_operators),
+        list(folders.items()),
+        department,
+        group,
+    )
 
 
 def new_team_id(name: str, taken: Collection[str]) -> str:
@@ -173,7 +207,8 @@ def new_team_id(name: str, taken: Collection[str]) -> str:
 
 
 def _snapshot(team: Team) -> str:
-    """What `team_changes` keeps of a team: what the window edits, its level and its links."""
+    """What `team_changes` keeps of a team: what the window edits, its level, its links, its
+    department and its group."""
     return json.dumps(
         {
             "name": team.name,
@@ -184,6 +219,8 @@ def _snapshot(team: Team) -> str:
             "links": [
                 {"team_id": link.team_id, "applications": link.applications} for link in team.links
             ],
+            "department": team.department,
+            "group": team.group,
         },
         separators=(",", ":"),
         ensure_ascii=False,
@@ -244,7 +281,7 @@ def _read_many(
         return {}
     marks, binds = _in(team_ids)
     teams = db.query(
-        f"SELECT team_id, display_name, version, team_level FROM teams "
+        "SELECT team_id, display_name, version, team_level, department, team_group FROM teams "
         f"{'WITH (UPDLOCK) ' if lock else ''}WHERE team_id IN {marks}",
         binds,
     )
@@ -286,6 +323,8 @@ def _read_many(
             version=row["version"],
             level=row["team_level"],
             links=links.get(row["team_id"], []),
+            department=row["department"],
+            group=row["team_group"],
             folder_uids=[f["folder_uid"] for f in folders_of[row["team_id"]]],
         )
         for row in teams
@@ -480,8 +519,10 @@ class TeamStore:
             db.execute(
                 """INSERT INTO teams (team_id, display_name, name_key, weekly_enabled,
                                       v1_rule_effort_days, panels, version, created_at,
-                                      updated_at, updated_by, team_level)
-                   VALUES (:team_id, :name, :key, 1, NULL, N'[]', 1, :now, :now, :actor, :level)""",
+                                      updated_at, updated_by, team_level, department,
+                                      team_group)
+                   VALUES (:team_id, :name, :key, 1, NULL, N'[]', 1, :now, :now, :actor, :level,
+                           :department, :team_group)""",
                 {
                     "team_id": team_id,
                     "name": team.name,
@@ -489,6 +530,8 @@ class TeamStore:
                     "now": now,
                     "actor": actor,
                     "level": body.level,
+                    "department": team.department,
+                    "team_group": team.group,
                 },
             )
             _write_children(db, team_id, team)
@@ -510,11 +553,16 @@ class TeamStore:
             _refuse_taken_name(db, team, team_id)
             # A key left out keeps what is stored; `level: null` clears it.
             level = body.level if "level" in body.model_fields_set else before.level
+            # The same for the department and the group.
+            sent = body.model_fields_set
+            department = team.department if "department" in sent else before.department
+            group = team.group if "group" in sent else before.group
             if before.level == "L2" and level != "L2":
                 _release_l3_teams(db, team_id, actor, now, self._grafana_url)
             moved = db.query(
                 """UPDATE teams SET display_name = :name, name_key = :key, version = version + 1,
-                                    updated_at = :now, updated_by = :actor, team_level = :level
+                                    updated_at = :now, updated_by = :actor, team_level = :level,
+                                    department = :department, team_group = :team_group
                    OUTPUT inserted.version
                    WHERE team_id = :team_id AND version = :version""",
                 {
@@ -524,6 +572,8 @@ class TeamStore:
                     "now": now,
                     "actor": actor,
                     "level": level,
+                    "department": department,
+                    "team_group": group,
                     "version": body.version,
                 },
             )

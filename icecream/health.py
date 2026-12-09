@@ -1,7 +1,7 @@
 """GET /healthz: ready only when SQL Server answers and admin's migrations are applied.
 
 The tables are the ones this backend reads and writes; the columns are the ones it names, as
-admin's migrations 020 and 023 to 028 create them. A probe selects no rows (`TOP 0`), so a
+admin's migrations 020 and 023 to 029 create them. A probe selects no rows (`TOP 0`), so a
 table that is missing, or lacks a column, fails without reading anything.
 """
 
@@ -55,6 +55,8 @@ SCHEMA_TABLES: dict[str, tuple[str, ...]] = {
         "updated_at",
         "updated_by",
         "team_level",
+        "department",
+        "team_group",
     ),
     "team_operators": ("team_id", "schema", "position", "operator"),
     "team_folders": ("team_id", "position", "folder_uid", "url"),

@@ -436,7 +436,7 @@
             }
           },
           "403": {
-            "description": "`admin_only`: the body changes the level or the LVL2 teams and the caller is not an org Admin (a key left out, or the stored value sent back, changes nothing).",
+            "description": "`admin_only`: the body changes the level, the LVL2 teams, the department or the group and the caller is not an org Admin (a key left out, or the stored value sent back, changes nothing).",
             "content": {
               "application/json": {
                 "schema": {
@@ -622,7 +622,7 @@
             "description": "Unauthorized"
           },
           "403": {
-            "description": "`admin_only`: the body changes the level or the LVL2 teams and the caller is not an org Admin (a key left out, or the stored value sent back, changes nothing).",
+            "description": "`admin_only`: the body changes the level, the LVL2 teams, the department or the group and the caller is not an org Admin (a key left out, or the stored value sent back, changes nothing).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6431,6 +6431,29 @@
             "type": "array",
             "title": "Links",
             "description": "An LVL3 team's LVL2 teams, or an LVL2 team's LVL3 teams (read-only)."
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group",
+            "description": "The team's group in its department."
           }
         },
         "type": "object",
@@ -6510,6 +6533,30 @@
             ],
             "title": "Links",
             "description": "Admins only, on an LVL3 team: its LVL2 teams. Null (or no key) keeps the stored links."
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department",
+            "description": "Admins only, free text of at most 128 characters, stored trimmed. Leave the key out to keep the stored department; null (or blank) clears it."
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group",
+            "description": "Admins only: the team's group in its department. As `department`."
           }
         },
         "type": "object",

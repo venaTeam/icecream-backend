@@ -10,7 +10,7 @@ import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from icecream.contract.models import TeamIn
+from icecream.contract.models import Team, TeamIn
 from icecream.errors import ApiError
 from icecream.teams import (
     NAME_REQUIRED,
@@ -20,6 +20,7 @@ from icecream.teams import (
     VERSION_CHANGED,
     VERSION_REQUIRED,
     CleanTeam,
+    changes_department_or_group,
     new_team_id,
     too_long,
     validate_team,
@@ -330,6 +331,46 @@ def test_the_widest_values_pass() -> None:
     clean = validated(team(name="n" * 200, v1_operators=["o" * 256]))
 
     assert (len(clean.name), len(clean.v1_operators[0])) == (200, 256)
+
+
+def test_department_and_group_are_trimmed_and_blank_is_not_set() -> None:
+    clean = validated(team(department="  Data Platforms ", group="   "))
+
+    assert (clean.department, clean.group) == ("Data Platforms", None)
+    assert (validated(team()).department, validated(team(group="Streaming")).group) == (
+        None,
+        "Streaming",  # a group needs no department
+    )
+
+
+def test_a_department_or_group_wider_than_its_column_is_refused() -> None:
+    assert refused(team(department="d" * 129, group="\U0001f600" * 65)) == {
+        "department": too_long(128),
+        "group": too_long(128),
+    }
+    clean = validated(team(department=" " + "d" * 128 + " ", group="\U0001f600" * 64))
+    assert (len(clean.department or ""), len(clean.group or "")) == (128, 64)  # trimmed first
+
+
+def test_only_another_department_or_group_is_a_change() -> None:
+    stored = Team(
+        team_id="strm",
+        name="Streaming",
+        v1_operators=[],
+        v2_operators=[],
+        folders=[],
+        version=1,
+        level=None,
+        links=[],
+        department="Data Platforms",
+    )
+
+    assert not changes_department_or_group(team(), stored)  # keys left out
+    assert not changes_department_or_group(team(department=" Data Platforms ", group=" "), stored)
+    assert changes_department_or_group(team(department=None), stored)
+    assert changes_department_or_group(team(group="Streaming"), stored)
+    assert not changes_department_or_group(team(department="", group=None), None)
+    assert changes_department_or_group(team(department="Data Platforms"), None)
 
 
 def test_an_application_wider_than_its_column_is_refused_under_links() -> None:

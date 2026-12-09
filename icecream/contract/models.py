@@ -158,6 +158,8 @@ class Team(BaseModel):
     links: list[TeamLink] = Field(
         description="An LVL3 team's LVL2 teams, or an LVL2 team's LVL3 teams (read-only)."
     )
+    department: str | None = None
+    group: str | None = Field(default=None, description="The team's group in its department.")
 
 
 class TeamIn(BaseModel):
@@ -175,6 +177,15 @@ class TeamIn(BaseModel):
         default=None,
         description="Admins only, on an LVL3 team: its LVL2 teams. Null (or no key) keeps the "
         "stored links.",
+    )
+    department: str | None = Field(
+        default=None,
+        description="Admins only, free text of at most 128 characters, stored trimmed. Leave the "
+        "key out to keep the stored department; null (or blank) clears it.",
+    )
+    group: str | None = Field(
+        default=None,
+        description="Admins only: the team's group in its department. As `department`.",
     )
 
 
