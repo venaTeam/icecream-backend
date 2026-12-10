@@ -140,11 +140,27 @@ class TeamLinkIn(BaseModel):
     applications: list[str] = []
 
 
+class TeamProgress(BaseModel):
+    """A team's place in the migration, from its newest published week in SQL alone: the rules
+    counted are the ones that fired that week (a quiet rule is only in Grafana, never read here)."""
+
+    phase: Phase
+    v1_left: int = Field(description="v1 rules that fired in the week, not migrated or deleted.")
+    on_v2: int = Field(description="v2 rules that fired in the week.")
+    next_state: State | None = Field(
+        description="The state of the phase's next step (the rules page's order), or none."
+    )
+    next_count: int = Field(description="The rules in `next_state`; 0 with none.")
+
+
 class TeamSummary(BaseModel):
     team_id: str
     name: str
     level: Level | None
     links: list[TeamLink]
+    progress: TeamProgress | None = Field(
+        default=None, description="None: the team has no published week."
+    )
 
 
 class Team(BaseModel):
@@ -651,11 +667,31 @@ class Migrated(BaseModel):
     )
 
 
+type Operator = Literal["gt", "lt", "gte", "lte", "eq", "ne"]
+
+
+class NewRuleQuery(BaseModel):
+    """What a new rule alerts on: the query (A), its last value (B) compared with a threshold (C)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    expr: str = Field(min_length=1, max_length=4000, description="A PromQL query.")
+    datasource_uid: str | None = Field(
+        default=None, description="None: the team's Prometheus data source."
+    )
+    operator: Operator
+    threshold: float
+    for_: str = Field(alias="for", description="The pending period, as Grafana writes it: 5m.")
+
+
 class CreateIn(BaseModel):
     team: str
     folder_url: str | None = None
     title: str | None = None
     values: dict[str, str]
+    query: NewRuleQuery | None = Field(
+        default=None, description="None makes a rule that never fires, for a query added later."
+    )
 
 
 class Created(BaseModel):
@@ -690,6 +726,86 @@ class Deleted(BaseModel):
         "rule that is no live copy, and for a copy whose original is already deleted (it reopens "
         "nothing)."
     )
+
+
+class RuleAlertsItem(BaseModel):
+    alert_id: str = Field(description="Hex: the alert page's id.")
+    message: str = Field(description="As sent, cut to 300 characters.")
+    node_name: str | None
+    application: str
+    component: str | None
+    severity: str | None
+    events: int
+    cycles: int | None
+    active_minutes: int | None
+    first_seen: Instant
+    last_seen: Instant
+    problems: list[Problem]
+    checked_by_weekly_review: bool
+
+
+class RuleAlerts(BaseModel):
+    """The rule's alerts in the team's newest published week (the assistant's `rule_alerts`)."""
+
+    week_end: date | None = Field(description="None: the team has no published week.")
+    alerts: int = Field(description="The rule's alerts that week, all of them.")
+    events: int = Field(description="Their events, all of them.")
+    shown: list[RuleAlertsItem] = Field(description="Most events first, at most 20.")
+
+
+class ReplayIn(BaseModel):
+    team_id: str
+    pending: list[str] = Field(
+        min_length=1,
+        max_length=5,
+        description="Pending periods to try, as Grafana writes them: 10m, 1h30m (at most 24h).",
+    )
+
+
+class ReplayCount(BaseModel):
+    incidents: int
+
+
+class ReplayResult(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    for_: str = Field(alias="for")
+    incidents: int
+    dropped: int = Field(
+        description="Incidents with the current pending period that this one leaves out: they "
+        "stopped sooner than it, so they would not alert."
+    )
+    longest_dropped_minutes: int | None = Field(
+        description="How long the longest of those alerted with the current pending period, "
+        "whole minutes (Grafana's backtest); None when none."
+    )
+
+
+class Replay(BaseModel):
+    """The rule's 7 days before today (UTC) in Grafana's backtest, with its pending period and
+    with others: each a backtest of its own."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: Instant = Field(alias="from")
+    to: Instant
+    current_for: str = Field(description="The rule's own pending period.")
+    current: ReplayCount
+    results: list[ReplayResult] = Field(description="One for each pending period asked, in order.")
+
+
+class PreviewIn(BaseModel):
+    team_id: str
+    expr: str = Field(min_length=1, max_length=4000, description="A PromQL query.")
+    datasource_uid: str | None = Field(
+        default=None, description="None: the team's Prometheus data source."
+    )
+
+
+class QueryPreview(BaseModel):
+    series: int = Field(description="The series the query returns now.")
+    label_keys: list[str] = Field(description="Every label key of those series, sorted.")
+    sample: list[dict[str, str]] = Field(description="The labels of the first 5 series.")
 
 
 class RequestIn(BaseModel):

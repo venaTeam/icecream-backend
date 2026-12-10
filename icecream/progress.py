@@ -6,15 +6,24 @@ assistant's `team_progress` uses the same functions, so every screen says the sa
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from datetime import date, timedelta
 from math import ceil
 from typing import Any
 
+from icecream.contract.models import Phase, State, TeamProgress
 from icecream.rules import TeamRules, listed, state_counts
-from icecream.weekly import MigratedWeek
+from icecream.states import LANES, AlertFacts, RuleFacts, rule_state
+from icecream.weekly import MigratedWeek, WeekRule
 
 PACE_WEEKS = 4  # R-12: the mean of the last four published weeks
+# The next step of each phase, most pressing first (the mock's ORDER, in the rules page's states).
+NEXT_ORDER: dict[Phase, tuple[State, ...]] = {
+    "phase_0": ("delete_first", "fix_noise_first", "ready_to_migrate", "review_first"),
+    "phase_1": ("ready_to_migrate", "review_first", "migrated", "delete_first", "fix_noise_first"),
+    "phase_2": ("v2_delete", "v2_better_message"),
+}
 
 
 def v1_left(rules: TeamRules) -> int:
@@ -51,6 +60,28 @@ def steps(delete_lane: int) -> list[dict[str, Any]]:
     """The biggest next step: the Delete lane's rules, the only step there is (the thin MVP has no
     drafts or folder steps), or none."""
     return [{"kind": "delete_lane", "count": delete_lane}] if delete_lane else []
+
+
+def fired_progress(phase: Phase, fired: Sequence[WeekRule]) -> TeamProgress:
+    """The Teams list's progress of one team from its newest week's fired rules (no Grafana): each
+    rule's state is `rule_state` over its alerts, with the facts SQL holds (migrated: it has a
+    migration; deleted: Icecream deleted it as an original). A rule Grafana alone knows of, quiet
+    that week or gone by other means, is not counted."""
+    states = Counter(
+        rule_state(
+            RuleFacts(rule.schema, rule.migrated, rule.deleted),
+            [AlertFacts(rule.schema, mask, checked) for mask, checked in rule.alerts],
+        )
+        for rule in fired
+    )
+    next_state = next((s for s in NEXT_ORDER.get(phase, ()) if states[s]), None)
+    return TeamProgress(
+        phase=phase,
+        v1_left=sum(states[lane] for lane in LANES),
+        on_v2=sum(n for s, n in states.items() if s.startswith("v2")),
+        next_state=next_state,
+        next_count=states[next_state] if next_state else 0,
+    )
 
 
 def team_progress(rules: TeamRules, history: Sequence[MigratedWeek]) -> dict[str, Any]:

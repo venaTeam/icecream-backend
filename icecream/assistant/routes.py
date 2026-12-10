@@ -21,12 +21,13 @@ from icecream.actions.migrate import migrate
 from icecream.actions.reads import get_standard, get_team, open_rule
 from icecream.actions.write import CHANGED
 from icecream.assistant.agent import TurnTimeoutError, run_turn
-from icecream.assistant.backend import BACKTEST_TIMEOUT_S, IcecreamBackend
+from icecream.assistant.backend import IcecreamBackend, ToolError
 from icecream.assistant.config import AssistantSettings
 from icecream.assistant.evidence.cache import PreviewCache
 from icecream.assistant.grafana import AssistantGrafana
 from icecream.assistant.llm import ChatModel, ModelError, build_client
 from icecream.assistant.prompt import OpenItem, build_system_prompt
+from icecream.assistant.rule_draft import checked_draft, draft_messages
 from icecream.assistant.runtime import AssistantRuntime, RuntimeDep
 from icecream.assistant.tools import Toolbox
 from icecream.assistant.usage import Usage, migration_counts
@@ -35,6 +36,7 @@ from icecream.deps import Caller, CallerDep, Services, ServicesDep, require_sess
 from icecream.errors import ApiError, error_response
 from icecream.grafana.access import ViewCache
 from icecream.grafana.errors import failure
+from icecream.grafana.queries import BACKTEST_TIMEOUT_S
 from icecream.requests import MigrationRequest
 from icecream.routes.requests import open_request
 from icecream.urls import (
@@ -54,6 +56,10 @@ log = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/assistant", dependencies=[Depends(require_session)], include_in_schema=False
 )
+
+
+# The rule page's draft (v3), beside Icecream's rule routes: also not in the schema.
+rules_router = APIRouter(dependencies=[Depends(require_session)], include_in_schema=False)
 
 
 @router.get("/status")
@@ -237,9 +243,62 @@ async def chat(
             "suggestions": [asdict(suggestion) for suggestion in toolbox.suggestions],
             "migrations": list(toolbox.migrations.values()),
             "checklists": toolbox.checklists,
+            "actions": toolbox.actions,
             "steps": [asdict(step) for step in result.steps],
         }
     )
+
+
+class DraftBody(StrictBody):
+    team_id: str = Field(max_length=64)
+
+
+DRAFT_BODY_MESSAGE = "Send the team_id of the team the rule is drafted for."
+# A tool's refusal as the rule routes answer it: a rule the caller may not View is not found.
+DRAFT_REFUSALS: dict[str, tuple[int, str]] = {
+    "RULE_NOT_FOUND": (404, "rule_deleted"),
+    "INVALID_URL": (404, "rule_deleted"),
+    "NO_TEAM": (404, "not_found"),
+}
+
+
+@rules_router.post("/api/rules/{uid}/draft")
+async def draft(
+    uid: str, request: Request, caller: CallerDep, services: ServicesDep, runtime: RuntimeDep
+) -> Response:
+    """The rule's V2 application, component and message, drafted by one model call over its
+    evidence and alerts (no tools), each checked as a card's is. The chat's limits: one call in
+    flight per person, within the global cap (429 `busy`: the page retries)."""
+    body = await parse_body(request, DraftBody, DRAFT_BODY_MESSAGE)
+    login = caller.login
+    if runtime.semaphore.locked() or login in runtime.in_flight:
+        return error_response(429, "busy", BUSY_MESSAGE)
+    runtime.in_flight.add(login)
+    try:
+        async with runtime.semaphore:
+            await get_team(services, body.team_id)
+            schema = await get_standard(services)
+            backend = IcecreamBackend(
+                services, caller, runtime.grafana, runtime.query_access, runtime.previews
+            )
+            try:
+                evidence = await backend.evidence(uid)
+                alerts = await backend.rule_alerts(uid, body.team_id)
+            except ToolError as exc:
+                status, code = DRAFT_REFUSALS.get(exc.code, (502, "grafana_unavailable"))
+                return error_response(status, code, exc.message)
+            try:
+                reply = await runtime.model.complete(
+                    draft_messages(evidence, alerts),
+                    tools=None,
+                    timeout_s=runtime.settings.llm_timeout_ms / 1000,
+                )
+            except ModelError as exc:
+                log.warning("[assistant] draft model error: %s", failure(exc))
+                return error_response(502, "assistant_error", FAILED_MESSAGE)
+    finally:
+        runtime.in_flight.discard(login)
+    return JSONResponse(checked_draft(reply.content, evidence, schema))
 
 
 async def _until_done_or_gone(turn: asyncio.Future[Any], request: Request) -> bool:
@@ -488,6 +547,7 @@ def mount(app: FastAPI, services: Services, env: Mapping[str, str] | None = None
     )
     app.state.assistant = runtime
     app.include_router(router)
+    app.include_router(rules_router)
 
     # Wrapped, not edited: Icecream's lifespan stays as it is, and the runtime closes after it.
     icecream_lifespan = app.router.lifespan_context

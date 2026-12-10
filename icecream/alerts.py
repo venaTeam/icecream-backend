@@ -26,6 +26,8 @@ from icecream.contract.models import (
     AlertsPage,
     Category,
     FieldValue,
+    RuleAlerts,
+    RuleAlertsItem,
     RuleChoice,
     RuleRef,
     RuleRow,
@@ -43,6 +45,41 @@ if TYPE_CHECKING:
     from icecream.deps import Caller, Services
 
 ALERT_NOT_FOUND = "Alert not found."
+# What one answer shows of a rule's alerts: enough to see a pattern, bounded for a page and the
+# assistant's prompt alike.
+RULE_ALERT_LIMIT = 20
+ALERT_MESSAGE_CHARS = 300
+
+
+async def rule_alerts(weekly: WeeklyReader, team_id: str, uid: str) -> RuleAlerts:
+    """The rule's alerts in the team's newest published week, most events first (RP-2): the
+    weekly run's, never live. The caller has made the View check on the rule's folder."""
+    week = await run_in_threadpool(weekly.week, team_id, None)
+    records = [] if week is None else await run_in_threadpool(weekly.rule_alerts, week.run_id, uid)
+    return RuleAlerts(
+        week_end=week.key if week else None,
+        alerts=len(records),
+        events=sum(r.events for r in records),
+        shown=[
+            RuleAlertsItem(
+                alert_id=r.alert_id,
+                # The text is the rule author's: cut, and data to the model like the rule itself.
+                message=(r.message or "")[:ALERT_MESSAGE_CHARS],
+                node_name=r.node_name,
+                application=r.application,
+                component=r.component,
+                severity=r.severity,
+                events=r.events,
+                cycles=r.cycles,
+                active_minutes=None if r.active_seconds is None else r.active_seconds // 60,
+                first_seen=r.first_seen,
+                last_seen=r.last_seen,
+                problems=[name for bit, name in PROBLEM_OF.items() if r.problem_mask & bit],
+                checked_by_weekly_review=r.checked,
+            )
+            for r in records[:RULE_ALERT_LIMIT]
+        ],
+    )
 
 
 def named_rules(rules: TeamRules) -> set[str]:

@@ -12,54 +12,17 @@ import bisect
 import datetime as dt
 from typing import Any
 
-FIRING = frozenset({"Alerting", "Recovering"})
+# Core's since v3 (the replay pages use them); re-exported for the assistant.
+from icecream.replay import FIRING, Incidents, SeriesKey, incidents
+
+__all__ = ["FIRING", "Incidents", "SeriesKey", "compare", "incidents"]
+
 TOLERANCE_INTERVALS = 2
 TIMELINE_LIMIT = 200
 # A V2 that matches every V1 incident but stays firing far longer (one long incident
 # instead of many short ones) is noisier, not equivalent: counted as "extra".
 LONGER_FACTOR = 2
 LONGER_MIN_SECONDS = 3600
-
-SeriesKey = tuple[tuple[str, str], ...]
-Incidents = dict[SeriesKey, list[tuple[int, int]]]
-
-
-def incidents(frame: dict[str, Any], rule_label_keys: set[str]) -> Incidents:
-    """Runs of firing steps per series, as [start, end) in epoch ms.
-
-    Series are keyed by their labels minus the rule's own label keys, so the same query
-    series lines up across V1 and V2 although their rule labels differ.
-    """
-    fields = (frame.get("schema") or {}).get("fields") or []
-    columns = (frame.get("data") or {}).get("values") or []
-    if len(columns) < 2 or not columns[0]:
-        return {}
-    times = [int(t) for t in columns[0]]
-    step = times[1] - times[0] if len(times) > 1 else 0
-    found: Incidents = {}
-    for field, states in zip(fields[1:], columns[1:], strict=False):
-        labels = field.get("labels") or {}
-        key: SeriesKey = tuple(
-            sorted((k, str(v)) for k, v in labels.items() if k not in rule_label_keys)
-        )
-        runs: list[tuple[int, int]] = []
-        start: int | None = None
-        for index, state in enumerate(states):
-            # Grafana 13 sends each step as an object ({"previous": ..., "current": ...});
-            # Grafana 12 sends the state itself.
-            if isinstance(state, dict):
-                state = state.get("current")
-            firing = state in FIRING
-            if firing and start is None:
-                start = times[index]
-            elif not firing and start is not None:
-                runs.append((start, times[index]))
-                start = None
-        if start is not None:
-            runs.append((start, times[-1] + step))
-        if runs:
-            found.setdefault(key, []).extend(runs)
-    return found
 
 
 def _matched(

@@ -9,7 +9,6 @@ can't open in Icecream is never shown, and reads as one that doesn't exist.
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 import logging
 from typing import Any, Protocol
 
@@ -17,7 +16,8 @@ from starlette.concurrency import run_in_threadpool
 
 from icecream import progress
 from icecream.actions.reads import get_standard, live_copy
-from icecream.assistant.dryrun import compare, incidents
+from icecream.alerts import rule_alerts
+from icecream.assistant.dryrun import compare
 from icecream.assistant.evidence.cache import PreviewCache
 from icecream.assistant.evidence.collect import rule_evidence
 from icecream.assistant.evidence.extract import Evidence
@@ -32,16 +32,16 @@ from icecream.deps import Caller, Services
 from icecream.errors import ApiError
 from icecream.grafana.access import FolderAccess, ViewCache
 from icecream.grafana.errors import FolderNotFoundError, RuleNotFoundError, failure
+from icecream.grafana.queries import datasources, may_query
 from icecream.grafana.rule_cache import LiveRule, _live_rule
 from icecream.links import copy_operator, operator_team
-from icecream.permissions import grants_allow
 from icecream.registry.live import live_migrations
+from icecream.replay import BACKTESTS, DEFAULT_INTERVAL_S, backtest_body, incidents
 from icecream.rules import listed, load_team_rules, state_counts, viewable
 from icecream.standard import (
     classify_rule_against_schema,
     sends_to_v2,
 )
-from icecream.states import PROBLEM_OF
 from icecream.teams import TEAM_NOT_FOUND
 from icecream.urls import (
     parse_absolute_url,
@@ -73,21 +73,11 @@ QUERY_FORBIDDEN_MESSAGE = (
     "The user may not query one of this rule's data sources in Grafana, or that couldn't be "
     "checked, so no dry run is possible."
 )
-# Grafana's expression engine: a query step, not a data source anyone has permissions on.
-EXPRESSION_DATASOURCE = "__expr__"
-# A data source's lowest permission (Grafana Enterprise), the one a query needs.
-QUERY_LEVEL = 1
 FOLDER_LIST_LIMIT = 50
 CHECKLIST_LIMIT = 100
 KNOWN_VALUE_FIELDS = ("site", "application", "component", "network", "environment")
 KNOWN_VALUE_LIMIT = 30
 DRY_RUN_DAYS = 7
-DEFAULT_INTERVAL_S = 60
-# Grafana's backtest evaluates the rule once per step (a week at 1m is ~10k queries):
-# its own timeout, and at most two running at once across the process.
-BACKTEST_TIMEOUT_S = 60.0
-MAX_CONCURRENT_BACKTESTS = 2
-_backtests = asyncio.Semaphore(MAX_CONCURRENT_BACKTESTS)
 BACKTEST_DISABLED_MESSAGE = (
     "Grafana's backtest is switched off on this Grafana (feature toggle "
     "alertingBacktesting), so no dry run is possible here."
@@ -110,8 +100,6 @@ VERDICT_FIELD_KEYS = (
 
 # What one answer hands the model: enough to see a pattern, bounded for the prompt.
 TEAM_RULE_LIMIT = 40
-RULE_ALERT_LIMIT = 20
-ALERT_MESSAGE_CHARS = 300
 
 
 class ToolError(Exception):
@@ -196,34 +184,10 @@ class IcecreamBackend:
         return rule
 
     async def _may_query(self, rule: dict[str, Any]) -> bool:
-        """Whether the caller may query every data source the rule's queries read (A8, EA-4).
-
-        Grafana OSS has no per-data-source permissions (the API is 404, and Grafana's edition
-        says Open Source): there every org Viewer can query every data source in Explore, so
-        the folder View check already made is the answer. A check that fails any other way,
-        a 404 from anything but OSS included, is False (fail closed), not kept.
-        """
-        login = self._caller.login
-        sources = {
-            str(query.get("datasourceUid") or "")
-            for query in rule.get("data") or []
-            if isinstance(query, dict)
-        } - {EXPRESSION_DATASOURCE}
-        for uid in sorted(sources):
-            if not uid:
-                return False  # a query without a data source: nothing to check it against
-            allowed = self._query_access.get(login, uid)
-            if allowed is None:
-                try:
-                    grants = await self._grafana.datasource_permissions(uid)
-                except Exception as exc:
-                    log.warning("[assistant] data source check failed: %s", failure(exc))
-                    return False
-                allowed = grants is None or grants_allow(grants, self._caller, QUERY_LEVEL)
-                self._query_access.put(login, uid, allowed)
-            if not allowed:
-                return False
-        return True
+        """Whether the caller may query every data source the rule's queries read (A8, EA-4):
+        Icecream's own check (`may_query`), fail closed."""
+        sources = datasources(rule.get("data") or [])
+        return await may_query(self._grafana, self._caller, sources, self._query_access)
 
     async def _folder(self, folder_url: str) -> str:
         """The folder's UID once the caller may View it."""
@@ -499,41 +463,12 @@ class IcecreamBackend:
         """The rule's alerts in the open team's newest published week, most events first (the rule
         page's list, RP-2), after the View check on its folder. The weekly run's, never live."""
         rule = await self._rule(rule_url)
-        weekly = self._services.weekly
         try:
-            week = await run_in_threadpool(weekly.week, team_id, None)
-            records = (
-                []
-                if week is None
-                else await run_in_threadpool(
-                    weekly.rule_alerts, week.run_id, str(rule.get("uid") or "")
-                )
-            )
+            found = await rule_alerts(self._services.weekly, team_id, str(rule.get("uid") or ""))
         except Exception as exc:
             raise _tool_error(exc) from exc
-        return {
-            "week_end": week.key.isoformat() if week else None,
-            "alerts": len(records),
-            "events": sum(r.events for r in records),
-            "shown": [
-                {
-                    # The text is the rule author's: cut, and data to the model like the rule itself.
-                    "message": (r.message or "")[:ALERT_MESSAGE_CHARS],
-                    "node_name": r.node_name,
-                    "application": r.application,
-                    "component": r.component,
-                    "severity": r.severity,
-                    "events": r.events,
-                    "cycles": r.cycles,
-                    "active_minutes": None if r.active_seconds is None else r.active_seconds // 60,
-                    "first_seen": r.first_seen.isoformat(),
-                    "last_seen": r.last_seen.isoformat(),
-                    "problems": [name for bit, name in PROBLEM_OF.items() if r.problem_mask & bit],
-                    "checked_by_weekly_review": r.checked,
-                }
-                for r in records[:RULE_ALERT_LIMIT]
-            ],
-        }
+        # The alert ids are the pages' links, nothing the model can use.
+        return found.model_dump(mode="json", exclude={"shown": {"__all__": {"alert_id"}}})
 
     async def known_values(self, team_id: str) -> dict[str, list[dict[str, Any]]]:
         """Values of the common V2 labels, from the team's rules in folders the caller can
@@ -645,8 +580,8 @@ class IcecreamBackend:
         change = _condition_change(rule, threshold, for_)
 
         async def backtest(definition: dict[str, Any]) -> dict[str, Any]:
-            async with _backtests:
-                return await grafana.backtest(_backtest_body(definition, start_s, end_s, interval))
+            async with BACKTESTS:
+                return await grafana.backtest(backtest_body(definition, start_s, end_s, interval))
 
         try:
             v1_frame = await backtest(rule)
@@ -677,23 +612,6 @@ class IcecreamBackend:
                 "UPSTREAM_ERROR",
             ) from exc
         return {"condition": change, "dry_run": result}
-
-
-def _backtest_body(rule: dict[str, Any], start_s: int, end_s: int, interval: int) -> dict[str, Any]:
-    def iso(seconds: int) -> str:
-        return dt.datetime.fromtimestamp(seconds, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    return {
-        "from": iso(start_s),
-        "to": iso(end_s),
-        "interval": f"{interval}s",
-        "for": rule.get("for") or "0s",
-        "condition": rule.get("condition"),
-        "data": rule.get("data") or [],
-        "title": rule.get("title") or "",
-        "labels": rule.get("labels") or {},
-        "no_data_state": rule.get("noDataState") or "NoData",
-    }
 
 
 def _condition_change(

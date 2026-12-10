@@ -64,6 +64,17 @@ class Week:
 
 
 @dataclass(frozen=True)
+class WeekRule:
+    """A rule that fired in a team's newest week, with the facts SQL holds of it."""
+
+    uid: str
+    schema: Literal["v1", "v2"]
+    migrated: bool
+    deleted: bool
+    alerts: list[tuple[int, bool]] = field(default_factory=list)  # (problem mask, checked)
+
+
+@dataclass(frozen=True)
 class MigratedWeek:
     """A published week and the rules migrated in it: what the pace needs of `HistoryRow`."""
 
@@ -266,6 +277,28 @@ FIND_WEEK_SQL = """SELECT TOP 1 run_id, window_start, window_end FROM icecream_w
 WHERE team_id = :team_id
   AND (:key IS NULL OR CAST(window_end AS date) = CAST(:key AS date))
 ORDER BY window_end DESC, window_start DESC"""
+
+# The Teams list (v3): every team's newest published week, its phase and its fired rules' groups,
+# with what the registry says of each rule. One read for all teams, grouped in SQL (NF-3); the
+# registry is asked once per rule group, by its `original_uid` index. No Grafana.
+TEAMS_PROGRESS_SQL = """WITH latest AS (
+  SELECT team_id, run_id, ROW_NUMBER() OVER (PARTITION BY team_id
+                                             ORDER BY window_end DESC, window_start DESC) AS newest
+  FROM icecream_weeks),
+g AS (
+  SELECT l.team_id, r.phase_derived AS phase, a.rule_uid, a.alert_schema, a.problem_mask, a.checked
+  FROM latest AS l
+  JOIN portal_reviews AS r ON r.team_id = l.team_id AND r.run_id = l.run_id
+  LEFT JOIN icecream_alerts AS a ON a.run_id = l.run_id AND a.rule_uid IS NOT NULL
+  WHERE l.newest = 1
+  GROUP BY l.team_id, r.phase_derived, a.rule_uid, a.alert_schema, a.problem_mask, a.checked)
+SELECT g.*,
+  CASE WHEN EXISTS (SELECT 1 FROM rule_migrations AS m WHERE m.original_uid = g.rule_uid)
+       THEN 1 ELSE 0 END AS migrated,
+  CASE WHEN EXISTS (SELECT 1 FROM rule_migrations AS m
+                    WHERE m.original_uid = g.rule_uid AND m.deleted_original = 1)
+       THEN 1 ELSE 0 END AS deleted
+FROM g"""
 
 # HI-1: the team's weeks with their phase, then the v1 numbers, the v2 groups and the migrations.
 # `:weeks` keeps the newest that many weeks (R-12: the Overview's pace reads PACE_WEEKS), NULL all.
@@ -511,6 +544,23 @@ class WeeklyReader:
                 )
             )
         return rows
+
+    def week_rules(self) -> dict[str, tuple[Phase, list[WeekRule]]]:
+        """Every team with a published week: its newest week's phase and fired rules (the Teams
+        list's progress, v3). One read for all teams, no Grafana."""
+        with self._db() as db:
+            rows = db.query(TEAMS_PROGRESS_SQL)
+        found: dict[str, tuple[Phase, dict[tuple[str, str], WeekRule]]] = {}
+        for row in rows:
+            _, rules = found.setdefault(row["team_id"], (row["phase"] or "no_data", {}))
+            if row["rule_uid"] is None:  # a week with no alert
+                continue
+            key = (row["rule_uid"], row["alert_schema"])
+            rule = rules.setdefault(
+                key, WeekRule(*key, bool(row["migrated"]), bool(row["deleted"]))
+            )
+            rule.alerts.append((row["problem_mask"], bool(row["checked"])))
+        return {team: (phase, list(rules.values())) for team, (phase, rules) in found.items()}
 
     def migrated_weeks(self, team_id: str, newest: int | None = None) -> list[MigratedWeek]:
         """`history`'s weeks and their migrations without its alerts, newest first: the pace (V2-5)

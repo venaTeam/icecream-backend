@@ -333,6 +333,7 @@
     "/api/teams": {
       "get": {
         "summary": "List Teams",
+        "description": "Every team, with its progress from its newest published week: SQL only, no Grafana.",
         "operationId": "list_teams_api_teams_get",
         "responses": {
           "200": {
@@ -2125,7 +2126,345 @@
             }
           },
           "503": {
-            "description": "`database_unavailable`, `schema_missing`.",
+            "description": "`database_unavailable`, `schema_missing`, `backup_failed` (the rule's backup was not saved: nothing changed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rules/{uid}/alerts": {
+      "get": {
+        "summary": "Rule Alerts",
+        "description": "The rule's alerts in the team's newest published week, most events first, once the caller\nmay View its folder: the assistant's `rule_alerts`, for the rule page.",
+        "operationId": "rule_alerts_api_rules__uid__alerts_get",
+        "parameters": [
+          {
+            "name": "uid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Uid"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Team Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleAlerts"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/rules/{uid}/replay": {
+      "post": {
+        "summary": "Replay",
+        "description": "The rule's last 7 days in Grafana's backtest: its incidents with its own pending period and\nwith each one asked (one backtest, kept for the rule's version that day).",
+        "operationId": "replay_api_rules__uid__replay_post",
+        "parameters": [
+          {
+            "name": "uid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Uid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplayIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Replay"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`pending`: a pending period Grafana does not take (with `fields`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "`folder_access`: no View on the rule's folder; `query_access`: the caller may not query one of its data sources.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` (an unknown team), `rule_deleted`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`replay_unavailable`: Grafana's backtest is switched off: hide the replay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`busy` (a replay of the caller's is running: try again when it ends), `replay_limit` (the team replayed 30 rules in the last hour).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`grafana_unavailable`, `grafana_admin_error`, `compliance_error`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/rules/preview": {
+      "post": {
+        "summary": "Preview",
+        "description": "Test a new rule's query: the series it returns now, through Grafana's rule preview.",
+        "operationId": "preview_api_rules_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`datasource` (with `fields`), `query_failed` (Grafana could not run the query).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`query_access`: the caller may not query the data source.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` (an unknown team).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`busy`: a query test of the caller's is running.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`grafana_unavailable`, `grafana_admin_error`, `compliance_error`, `query_failed` (it took too long).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -2591,7 +2930,7 @@
             }
           },
           "400": {
-            "description": "`folder_url`, `title`, `invalid_values` (each with `fields`), `missing_fields`, `no_operator` (the team has no v2 operator mapped).",
+            "description": "`folder_url`, `title`, `invalid_values` (each with `fields`), `missing_fields`, `no_operator` (the team has no v2 operator mapped); with a query, `for` and `datasource` (each with `fields`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2611,7 +2950,7 @@
             }
           },
           "403": {
-            "description": "`folder_access`: no Edit on the folder.",
+            "description": "`folder_access`: no Edit on the folder; `query_access`: the caller may not query the query's data source.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4171,6 +4510,17 @@
             },
             "type": "object",
             "title": "Values"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NewRuleQuery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None makes a rule that never fires, for a query added later."
           }
         },
         "type": "object",
@@ -5024,6 +5374,61 @@
         ],
         "title": "NameValue"
       },
+      "NewRuleQuery": {
+        "properties": {
+          "expr": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Expr",
+            "description": "A PromQL query."
+          },
+          "datasource_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Datasource Uid",
+            "description": "None: the team's Prometheus data source."
+          },
+          "operator": {
+            "$ref": "#/components/schemas/Operator"
+          },
+          "threshold": {
+            "type": "number",
+            "title": "Threshold"
+          },
+          "for": {
+            "type": "string",
+            "title": "For",
+            "description": "The pending period, as Grafana writes it: 5m."
+          }
+        },
+        "type": "object",
+        "required": [
+          "expr",
+          "operator",
+          "threshold",
+          "for"
+        ],
+        "title": "NewRuleQuery",
+        "description": "What a new rule alerts on: the query (A), its last value (B) compared with a threshold (C)."
+      },
+      "Operator": {
+        "type": "string",
+        "enum": [
+          "gt",
+          "lt",
+          "gte",
+          "lte",
+          "eq",
+          "ne"
+        ]
+      },
       "Overview": {
         "properties": {
           "week": {
@@ -5267,6 +5672,39 @@
         ],
         "title": "Policy"
       },
+      "PreviewIn": {
+        "properties": {
+          "team_id": {
+            "type": "string",
+            "title": "Team Id"
+          },
+          "expr": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Expr",
+            "description": "A PromQL query."
+          },
+          "datasource_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Datasource Uid",
+            "description": "None: the team's Prometheus data source."
+          }
+        },
+        "type": "object",
+        "required": [
+          "team_id",
+          "expr"
+        ],
+        "title": "PreviewIn"
+      },
       "Problem": {
         "type": "string",
         "enum": [
@@ -5300,6 +5738,155 @@
           "rules"
         ],
         "title": "ProblemRow"
+      },
+      "QueryPreview": {
+        "properties": {
+          "series": {
+            "type": "integer",
+            "title": "Series",
+            "description": "The series the query returns now."
+          },
+          "label_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Label Keys",
+            "description": "Every label key of those series, sorted."
+          },
+          "sample": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Sample",
+            "description": "The labels of the first 5 series."
+          }
+        },
+        "type": "object",
+        "required": [
+          "series",
+          "label_keys",
+          "sample"
+        ],
+        "title": "QueryPreview"
+      },
+      "Replay": {
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "title": "From"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "title": "To"
+          },
+          "current_for": {
+            "type": "string",
+            "title": "Current For",
+            "description": "The rule's own pending period."
+          },
+          "current": {
+            "$ref": "#/components/schemas/ReplayCount"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/ReplayResult"
+            },
+            "type": "array",
+            "title": "Results",
+            "description": "One for each pending period asked, in order."
+          }
+        },
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "current_for",
+          "current",
+          "results"
+        ],
+        "title": "Replay",
+        "description": "The rule's 7 days before today (UTC) in Grafana's backtest, with its pending period and\nwith others: each a backtest of its own."
+      },
+      "ReplayCount": {
+        "properties": {
+          "incidents": {
+            "type": "integer",
+            "title": "Incidents"
+          }
+        },
+        "type": "object",
+        "required": [
+          "incidents"
+        ],
+        "title": "ReplayCount"
+      },
+      "ReplayIn": {
+        "properties": {
+          "team_id": {
+            "type": "string",
+            "title": "Team Id"
+          },
+          "pending": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Pending",
+            "description": "Pending periods to try, as Grafana writes them: 10m, 1h30m (at most 24h)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "team_id",
+          "pending"
+        ],
+        "title": "ReplayIn"
+      },
+      "ReplayResult": {
+        "properties": {
+          "for": {
+            "type": "string",
+            "title": "For"
+          },
+          "incidents": {
+            "type": "integer",
+            "title": "Incidents"
+          },
+          "dropped": {
+            "type": "integer",
+            "title": "Dropped",
+            "description": "Incidents with the current pending period that this one leaves out: they stopped sooner than it, so they would not alert."
+          },
+          "longest_dropped_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Longest Dropped Minutes",
+            "description": "How long the longest of those alerted with the current pending period, whole minutes (Grafana's backtest); None when none."
+          }
+        },
+        "type": "object",
+        "required": [
+          "for",
+          "incidents",
+          "dropped",
+          "longest_dropped_minutes"
+        ],
+        "title": "ReplayResult"
       },
       "RequestIn": {
         "properties": {
@@ -5691,6 +6278,165 @@
           "events"
         ],
         "title": "RuleAlert"
+      },
+      "RuleAlerts": {
+        "properties": {
+          "week_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Week End",
+            "description": "None: the team has no published week."
+          },
+          "alerts": {
+            "type": "integer",
+            "title": "Alerts",
+            "description": "The rule's alerts that week, all of them."
+          },
+          "events": {
+            "type": "integer",
+            "title": "Events",
+            "description": "Their events, all of them."
+          },
+          "shown": {
+            "items": {
+              "$ref": "#/components/schemas/RuleAlertsItem"
+            },
+            "type": "array",
+            "title": "Shown",
+            "description": "Most events first, at most 20."
+          }
+        },
+        "type": "object",
+        "required": [
+          "week_end",
+          "alerts",
+          "events",
+          "shown"
+        ],
+        "title": "RuleAlerts",
+        "description": "The rule's alerts in the team's newest published week (the assistant's `rule_alerts`)."
+      },
+      "RuleAlertsItem": {
+        "properties": {
+          "alert_id": {
+            "type": "string",
+            "title": "Alert Id",
+            "description": "Hex: the alert page's id."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "As sent, cut to 300 characters."
+          },
+          "node_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Name"
+          },
+          "application": {
+            "type": "string",
+            "title": "Application"
+          },
+          "component": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Component"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "events": {
+            "type": "integer",
+            "title": "Events"
+          },
+          "cycles": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycles"
+          },
+          "active_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Minutes"
+          },
+          "first_seen": {
+            "type": "string",
+            "format": "date-time",
+            "title": "First Seen"
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Seen"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "type": "array",
+            "title": "Problems"
+          },
+          "checked_by_weekly_review": {
+            "type": "boolean",
+            "title": "Checked By Weekly Review"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert_id",
+          "message",
+          "node_name",
+          "application",
+          "component",
+          "severity",
+          "events",
+          "cycles",
+          "active_minutes",
+          "first_seen",
+          "last_seen",
+          "problems",
+          "checked_by_weekly_review"
+        ],
+        "title": "RuleAlertsItem"
       },
       "RuleChoice": {
         "properties": {
@@ -6622,6 +7368,49 @@
         ],
         "title": "TeamLinkIn"
       },
+      "TeamProgress": {
+        "properties": {
+          "phase": {
+            "$ref": "#/components/schemas/Phase"
+          },
+          "v1_left": {
+            "type": "integer",
+            "title": "V1 Left",
+            "description": "v1 rules that fired in the week, not migrated or deleted."
+          },
+          "on_v2": {
+            "type": "integer",
+            "title": "On V2",
+            "description": "v2 rules that fired in the week."
+          },
+          "next_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/State"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The state of the phase's next step (the rules page's order), or none."
+          },
+          "next_count": {
+            "type": "integer",
+            "title": "Next Count",
+            "description": "The rules in `next_state`; 0 with none."
+          }
+        },
+        "type": "object",
+        "required": [
+          "phase",
+          "v1_left",
+          "on_v2",
+          "next_state",
+          "next_count"
+        ],
+        "title": "TeamProgress",
+        "description": "A team's place in the migration, from its newest published week in SQL alone: the rules\ncounted are the ones that fired that week (a quiet rule is only in Grafana, never read here)."
+      },
       "TeamSummary": {
         "properties": {
           "team_id": {
@@ -6648,6 +7437,17 @@
             },
             "type": "array",
             "title": "Links"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TeamProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None: the team has no published week."
           }
         },
         "type": "object",

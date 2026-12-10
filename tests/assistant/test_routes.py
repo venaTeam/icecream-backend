@@ -177,6 +177,7 @@ def test_chat_runs_a_rule_review(logged_in: TestClient, mock: respx.MockRouter) 
     assert body["reply"].startswith("Standard check")
     assert body["steps"] == [{"tool": "check_rule", "label": "Checked compliance", "ok": True}]
     assert (body["suggestions"], body["migrations"], body["checklists"]) == ([], [], [])
+    assert body["actions"] == []
     assert "Standard check" in system_prompt(llm)
 
 

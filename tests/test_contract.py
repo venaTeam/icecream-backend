@@ -55,6 +55,10 @@ PLANNED = [
     ("get", "/api/rules/{uid}/fixed-checks/{check_id}"),
     ("post", "/api/teams/{team_id}/folders/{uid}/fixed-checks"),
     ("get", "/healthz"),
+    # Icecream v3: the rule page's alerts and replay, and the new rule's query test.
+    ("get", "/api/rules/{uid}/alerts"),
+    ("post", "/api/rules/{uid}/replay"),
+    ("post", "/api/rules/preview"),
 ]
 # Routes that answer without a session.
 OPEN = {("post", "/api/auth/login"), ("post", "/api/auth/logout"), ("get", "/healthz")}
@@ -75,7 +79,7 @@ def test_openapi_is_committed(schema: dict[str, Any]) -> None:
 
 
 def test_every_planned_route_exists(schema: dict[str, Any]) -> None:
-    assert len(PLANNED) == len(set(PLANNED)) == 36
+    assert len(PLANNED) == len(set(PLANNED)) == 39
     assert set(PLANNED) <= operations(schema)
 
 
@@ -363,7 +367,7 @@ STAGE4_PROPERTIES = {
     },
     "MigrateIn": {"team", "values", "folder_url", "delete_original", "updated"},
     "Migrated": {"copy", "copy_url", "folder", "original_deleted", "warning"},
-    "CreateIn": {"team", "folder_url", "title", "values"},
+    "CreateIn": {"team", "folder_url", "title", "values", "query"},
     "Created": {"rule", "url", "folder"},
     "EditIn": {"team", "values", "updated", "settings"},
     "Saved": {"rule", "state", "previous", "updated"},
@@ -371,7 +375,7 @@ STAGE4_PROPERTIES = {
 }
 STAGE4_OPTIONAL = {
     "MigrateIn": {"folder_url", "delete_original"},
-    "CreateIn": {"folder_url", "title"},
+    "CreateIn": {"folder_url", "title", "query"},
     "EditIn": {"settings"},
     "RuleForm": {"owner", "v1_operator"},
 }
@@ -414,7 +418,8 @@ STAGE4_CODES = {
     },
     ("post", "/api/rules"): {
         "409": ["title_exists"],
-        "400": ["folder_url", "title", "no_operator", "invalid_values"],
+        "400": ["folder_url", "title", "no_operator", "invalid_values", "for", "datasource"],
+        "403": ["query_access"],
         "503": ["record_failed", "record_and_undo_failed"],
     },
     ("put", "/api/rules/{uid}"): {
@@ -428,6 +433,18 @@ STAGE4_CODES = {
         "409": ["migration_running"],
         "404": ["rule_deleted"],
         "502": ["delete_failed"],
+        "503": ["backup_failed"],
+    },
+    ("post", "/api/rules/{uid}/replay"): {
+        "400": ["pending"],
+        "403": ["query_access"],
+        "409": ["replay_unavailable"],
+        "429": ["busy", "replay_limit"],
+    },
+    ("post", "/api/rules/preview"): {
+        "400": ["datasource", "query_failed"],
+        "403": ["query_access"],
+        "429": ["busy"],
     },
 }
 

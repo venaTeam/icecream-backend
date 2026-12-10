@@ -217,6 +217,9 @@ class Toolbox:
         # folder checklists: both shown as cards, never written by the model.
         self.migrations: dict[str, dict[str, Any]] = {}
         self.checklists: list[dict[str, Any]] = []
+        # Buttons under the answer, from the tools that ran (v3): a group of the rules listed in
+        # one state, a replay of a rule dry-run. Never the model's text; one per target.
+        self.actions: list[dict[str, Any]] = []
         self._runners: dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = {
             "check_rule": lambda args: backend.check_rule(_rule_url(args)),
             "get_rule_definition": lambda args: backend.rule_definition(
@@ -349,6 +352,15 @@ class Toolbox:
                 )
             )
 
+    def _act(self, action: dict[str, Any]) -> None:
+        """Keep `action`, replacing an earlier one for the same state or rule."""
+        same = ("state", "uid")
+        self.actions = [
+            a
+            for a in self.actions
+            if not (a["kind"] == action["kind"] and all(a.get(k) == action.get(k) for k in same))
+        ] + [action]
+
     async def _operators(self, _args: dict[str, Any]) -> dict[str, Any]:
         if not self._team:
             raise ToolError(NO_TEAM, "NO_TEAM")
@@ -365,7 +377,11 @@ class Toolbox:
         state = args.get("state")
         if state is not None and state not in STATES:
             raise _BadArgumentsError(f"state must be one of {', '.join(sorted(STATES))}")
-        return await self._backend.team_rules(self._team, state)
+        result = await self._backend.team_rules(self._team, state)
+        uids = [rule["uid"] for rule in result.get("rules", [])]
+        if state is not None and uids:
+            self._act({"kind": "group", "state": state, "uids": uids})
+        return result
 
     async def _rule_alerts(self, args: dict[str, Any]) -> dict[str, Any]:
         if not self._team:
@@ -506,6 +522,8 @@ class Toolbox:
         self._dry_runs_left -= 1
         result = await self._backend.dry_run(rule_url, threshold=threshold, for_=for_)
         dry_run = result["dry_run"]
+        if uid := parse_rule_uid(rule_url):
+            self._act({"kind": "replay", "uid": uid})
 
         def unmatched(side: str) -> list[dict[str, str]]:
             return [

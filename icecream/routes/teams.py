@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date
@@ -30,6 +31,7 @@ from icecream.grafana.errors import GrafanaAdminAuthError, failure
 from icecream.grafana.rule_cache import GrafanaUnavailable
 from icecream.links import ADMIN_ONLY, changes_level_or_links
 from icecream.permissions import is_org_admin
+from icecream.progress import fired_progress
 from icecream.rules import load_team_rules, rules_page
 from icecream.standard import OPERATOR_LABEL_PREFIX
 from icecream.teams import (
@@ -121,7 +123,16 @@ async def _refuse_unviewable(views: _Views, uids: Sequence[str]) -> JSONResponse
 
 @router.get("/api/teams", responses=errors())
 async def list_teams(services: ServicesDep) -> list[TeamSummary]:
-    return await run_in_threadpool(services.teams.list)
+    """Every team, with its progress from its newest published week: SQL only, no Grafana."""
+    teams, weeks = await asyncio.gather(
+        run_in_threadpool(services.teams.list), run_in_threadpool(services.weekly.week_rules)
+    )
+    return [
+        team.model_copy(update={"progress": fired_progress(*weeks[team.team_id])})
+        if team.team_id in weeks
+        else team
+        for team in teams
+    ]
 
 
 @router.get("/api/teams/{team_id}", responses=errors(404))

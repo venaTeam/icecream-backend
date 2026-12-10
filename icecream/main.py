@@ -27,11 +27,13 @@ from icecream.deps import Services
 from icecream.errors import register_error_handlers
 from icecream.grafana.access import ViewCache
 from icecream.grafana.client import GrafanaClient
+from icecream.grafana.queries import BACKTEST_TIMEOUT_S, QueryGrafana
 from icecream.grafana.rule_cache import TeamRuleCache
 from icecream.jsonio import BodyLimitMiddleware
 from icecream.logs import configure
 from icecream.metrics import MetricsMiddleware
 from icecream.registry.store import RegistryStore, SqlRegistry
+from icecream.replay import Replays
 from icecream.requests import RequestStore, SqlRequests
 from icecream.routes import (
     auth,
@@ -131,6 +133,12 @@ def create_app(
         view_cache=ViewCache(clock),
         rechecker=rechecker,
         clock=clock,
+        queries=QueryGrafana(
+            grafana_http, settings.grafana_url, token=token, admin=True, timeout=BACKTEST_TIMEOUT_S
+        ),
+        query_access=ViewCache(clock),
+        replays=Replays(clock),
+        previews=set(),
     )
 
     @asynccontextmanager

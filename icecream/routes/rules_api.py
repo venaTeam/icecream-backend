@@ -19,7 +19,9 @@ from icecream.actions.create import create_rule as create_new_rule
 from icecream.actions.delete import delete_rule as remove_rule
 from icecream.actions.edit import edit_rule as save_rule
 from icecream.actions.migrate import migrate as migrate_rule
+from icecream.actions.query import preview as preview_query
 from icecream.actions.write import fresh
+from icecream.alerts import rule_alerts as alerts_of_rule
 from icecream.contract import errors
 from icecream.contract.models import (
     Created,
@@ -29,8 +31,13 @@ from icecream.contract.models import (
     FolderRules,
     Migrated,
     MigrateIn,
+    PreviewIn,
+    QueryPreview,
+    Replay,
+    ReplayIn,
     Resolved,
     ResolveIn,
+    RuleAlerts,
     RuleForm,
     RulePage,
     Saved,
@@ -41,6 +48,7 @@ from icecream.fixes import rule_fixes
 from icecream.grafana.access import FolderAccess
 from icecream.grafana.errors import failure
 from icecream.grafana.rule_cache import LiveRule
+from icecream.replay import replay_rule
 from icecream.rules import FOLDER_ACCESS, RULE_DELETED, load_team_rules
 from icecream.rules import rule_page as build_page
 from icecream.teams import TEAM_NOT_FOUND
@@ -69,8 +77,10 @@ MIGRATE_CODES = {
 }
 CREATE_CODES = {
     400: "`folder_url`, `title`, `invalid_values` (each with `fields`), `missing_fields`, "
-    "`no_operator` (the team has no v2 operator mapped).",
-    403: "`folder_access`: no Edit on the folder.",
+    "`no_operator` (the team has no v2 operator mapped); with a query, `for` and `datasource` "
+    "(each with `fields`).",
+    403: "`folder_access`: no Edit on the folder; `query_access`: the caller may not query the "
+    "query's data source.",
     404: f"{_TEAM}, or a folder Grafana no longer has.",
     409: "`title_exists`: the folder has a rule of that title.",
     502: f"{_GRAFANA}, `create_failed` (nothing was made), `create_and_undo_failed` (the rule may "
@@ -92,7 +102,26 @@ DELETE_CODES = {
     404: f"{_TEAM}, `rule_deleted`.",
     409: "`migration_running`: the rule is being migrated.",
     502: "`grafana_unavailable`, `grafana_admin_error`, `delete_failed` (nothing changed).",
-    503: _DB + ".",
+    503: _DB + ", `backup_failed` (the rule's backup was not saved: nothing changed).",
+}
+
+
+REPLAY_CODES = {
+    400: "`pending`: a pending period Grafana does not take (with `fields`).",
+    403: "`folder_access`: no View on the rule's folder; `query_access`: the caller may not query "
+    "one of its data sources.",
+    404: f"{_TEAM}, `rule_deleted`.",
+    409: "`replay_unavailable`: Grafana's backtest is switched off: hide the replay.",
+    429: "`busy` (a replay of the caller's is running: try again when it ends), `replay_limit` "
+    "(the team replayed 30 rules in the last hour).",
+    502: f"{_GRAFANA}.",
+}
+PREVIEW_CODES = {
+    400: "`datasource` (with `fields`), `query_failed` (Grafana could not run the query).",
+    403: "`query_access`: the caller may not query the data source.",
+    404: _TEAM + ".",
+    429: "`busy`: a query test of the caller's is running.",
+    502: f"{_GRAFANA}, `query_failed` (it took too long).",
 }
 
 
@@ -152,6 +181,30 @@ async def rule_page(
             # The page never needed the flapping read or the group's interval: it answers without.
             log.warning("[rules] the fixes of %s were left out: %s", uid, failure(exc))
     return page
+
+
+@router.get("/api/rules/{uid}/alerts", responses=errors(404))
+async def rule_alerts(
+    uid: str, team_id: str, caller: CallerDep, services: ServicesDep
+) -> RuleAlerts:
+    """The rule's alerts in the team's newest published week, most events first, once the caller
+    may View its folder: the assistant's `rule_alerts`, for the rule page."""
+    await reads.get_team(services, team_id)
+    await reads.open_rule(services, caller, uid, refused=FOLDER_ACCESS)
+    return await alerts_of_rule(services.weekly, team_id, uid)
+
+
+@router.post("/api/rules/{uid}/replay", responses=errors(400, 404, 409, 429, codes=REPLAY_CODES))
+async def replay(uid: str, body: ReplayIn, caller: CallerDep, services: ServicesDep) -> Replay:
+    """The rule's last 7 days in Grafana's backtest: its incidents with its own pending period and
+    with each one asked (one backtest, kept for the rule's version that day)."""
+    return await replay_rule(services, caller, uid, body.team_id, body.pending)
+
+
+@router.post("/api/rules/preview", responses=errors(400, 404, 429, codes=PREVIEW_CODES))
+async def preview(body: PreviewIn, caller: CallerDep, services: ServicesDep) -> QueryPreview:
+    """Test a new rule's query: the series it returns now, through Grafana's rule preview."""
+    return await preview_query(services, caller, body)
 
 
 @router.post("/api/rules/resolve", responses=errors(400, 404, 409))

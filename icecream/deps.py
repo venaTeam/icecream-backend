@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import httpx
 from alerts_bi_shared.db.connection import WebDatabasePool
@@ -16,6 +16,7 @@ from icecream.config import Settings
 from icecream.errors import ApiError
 from icecream.grafana.access import ViewCache
 from icecream.grafana.client import GrafanaClient
+from icecream.grafana.queries import QueryGrafana
 from icecream.grafana.rule_cache import TeamRuleCache
 from icecream.registry.store import RegistryStore
 from icecream.requests import RequestStore
@@ -25,6 +26,9 @@ from icecream.session.store import SessionData, SessionStore
 from icecream.standard import StandardSchemaCache
 from icecream.teams import TeamStore
 from icecream.weekly import WeeklyReader
+
+if TYPE_CHECKING:
+    from icecream.replay import Replays
 
 UNAUTHORIZED_MESSAGE = "Session expired or invalid."
 
@@ -48,6 +52,14 @@ class Services:
     view_cache: ViewCache
     rechecker: SessionRechecker
     clock: Callable[[], float]
+    # The service account again, with a backtest's timeout: replays and query tests (read-only).
+    queries: QueryGrafana
+    # Whether each login may query each data source, 30 s per (login, data source UID).
+    query_access: ViewCache
+    # Replays kept per rule version and day, and their limits.
+    replays: Replays
+    # The logins with a query test running (one each).
+    previews: set[str]
 
     def user_grafana(self, username: str, password: str) -> GrafanaClient:
         """The user's own credentials; used only to check them at login."""

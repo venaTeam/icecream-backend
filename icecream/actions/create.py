@@ -1,9 +1,11 @@
 """Create a v2 rule from the form (NW-1): every check before the first change, then the rule and
 its registry row, undone together (GR-5).
 
-The checks follow the form's order: the folder, the title, the operator, the values, Edit on the
-folder, a free title. There is no original, so no migration lock; the title check is fresh, and
-two people creating one title at the same moment can both pass it, as in migrate.
+The checks follow the form's order: the folder, the title, the operator, the values, the query
+(its pending period, then its data source, which the caller may query), Edit on the folder, a free
+title. With no query the rule is a skeleton that never fires. There is no original, so no
+migration lock; the title check is fresh, and two people creating one title at the same moment can
+both pass it, as in migrate.
 shortcut: no lock on the title, so that race stays; take an application lock on folder and title
 if it is ever seen. No audit row: the registry row is the record of a create. Logs name uids and
 outcomes, never a value (NF-5, NF-6).
@@ -17,6 +19,7 @@ from typing import TYPE_CHECKING
 from starlette.concurrency import run_in_threadpool
 
 from icecream.actions.payloads import build_labels, build_skeleton_rule, check_values
+from icecream.actions.query import checked_datasource, checked_for, rule_data
 from icecream.actions.reads import get_standard, get_team
 from icecream.actions.write import (
     PASTE_FOLDER,
@@ -52,17 +55,23 @@ async def create_rule(services: Services, caller: Caller, body: CreateIn) -> Cre
         raise refuse("title", GIVE_TITLE)
     operator = copy_operator(team, {}, [])  # no V1 original: the team's own operator
 
-    # 4. The values.
+    # 4. The values, and the query with its pending period.
     schema = await get_standard(services)
     check_values(schema, body.values, v2=True)
     labels, annotations = build_labels(schema, body.values, operator)
+    rule = build_skeleton_rule(dest, title, labels, annotations)
+    if body.query is not None:
+        pending = checked_for(body.query)
+        # The caller may query its data source, as the query test asks (fail closed).
+        datasource = await checked_datasource(services, caller, body.query.datasource_uid)
+        rule = {**rule, "condition": "C", "data": rule_data(body.query, datasource), "for": pending}
 
     # 5. Edit on the folder, asked now, and 6. nothing is overwritten (GR-3).
     folder_title = await destination(services, caller, dest)
     await refuse_taken_title(services, dest, folder_title, title)
 
     # 7. The rule, shown at once (NF-2).
-    rule = {**build_skeleton_rule(dest, title, labels, annotations), "uid": new_uid()}
+    rule = {**rule, "uid": new_uid()}
     made = await post_rule(services, rule)
 
     # 8. Its record: no original, the team that made it (RU-2, LM-2).

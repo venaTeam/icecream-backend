@@ -942,6 +942,38 @@ async def test_list_team_rules_refuses_a_state_that_is_not_one() -> None:
     assert backend.calls == []
 
 
+# --- Actions under the answer (v3) --------------------------------------------------------------
+
+
+async def test_rules_listed_in_a_state_become_one_group_action() -> None:
+    backend = FakeBackend()
+    listed = {"counts": {}, "rules": [{"uid": "a"}, {"uid": "b"}], "not_listed": 0, "hidden": 0}
+    backend.team_rules = lambda team_id, state: _answer(listed)  # type: ignore[method-assign]
+    toolbox = toolbox_for(backend)
+    await toolbox.run("list_team_rules", '{"state":"delete_first"}')
+    await toolbox.run("list_team_rules", "{}")  # every state: no group to act on
+    await toolbox.run("list_team_rules", '{"state":"delete_first"}')  # the same group once
+    assert toolbox.actions == [{"kind": "group", "state": "delete_first", "uids": ["a", "b"]}]
+
+
+async def test_a_state_with_no_rules_and_a_refused_tool_give_no_action() -> None:
+    toolbox = toolbox_for(FakeBackend())
+    await toolbox.run("list_team_rules", '{"state":"delete_first"}')  # the fake lists none
+    await toolbox.run("list_team_rules", '{"state":"deleted"}')
+    assert toolbox.actions == []
+
+
+async def test_a_dry_run_becomes_a_replay_action_of_its_rule() -> None:
+    toolbox = toolbox_for(FakeBackend(), dry_run=True)
+    await toolbox.run("dry_run", '{"rule_url": "o1", "threshold": 90}')
+    await toolbox.run("dry_run", '{"rule_url": "o1", "for": "10m"}')
+    assert toolbox.actions == [{"kind": "replay", "uid": "o1"}]
+
+
+async def _answer(value: dict[str, Any]) -> dict[str, Any]:
+    return value
+
+
 async def test_rule_alerts_reads_the_rule_for_the_open_team() -> None:
     backend = FakeBackend()
     outcome = await toolbox_for(backend).run("rule_alerts", '{"rule_url":"u"}')
