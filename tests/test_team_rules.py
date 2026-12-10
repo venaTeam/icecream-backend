@@ -369,12 +369,12 @@ def test_with_the_snapshot_stale_a_missing_rule_is_not_called_deleted() -> None:
     assert rules.state(uid) == "review_first"  # from its alerts, as if it were there
 
 
-def test_a_deleted_original_with_a_live_copy_is_migrated_and_listed() -> None:
+def test_a_deleted_original_with_a_live_copy_is_migrated_and_not_listed() -> None:
     gone = RULES["err"].uid
     snap = snapshot(without=(gone,))
     rules = build(snap, rows=clone_and_delete_rows())
     (view,) = (v for v in rules.views() if v.uid == gone)
-    assert (view.rule, view.state, shown_rule(view.facts)) == (None, "migrated", True)
+    assert (view.rule, view.state, shown_rule(view.facts)) == (None, "migrated", False)
     # The registry's folder, as the live rule is gone and the record says it was the original's.
     assert view.folder_uid == "ckt-api" and view.in_team_folder
     row = rules.row(gone, groups(), may_view=MAY)
@@ -619,13 +619,24 @@ def test_a_row_is_checked_when_every_group_was() -> None:
     assert rows[RULES["q1"].uid].checked is True  # no alerts, nothing unchecked
 
 
-def test_a_gone_rule_keeps_its_row_with_the_registry_title() -> None:
+def test_a_deleted_original_has_no_row_and_no_count() -> None:
+    """v3: Migrated originals are the ones left to delete, so one already gone is neither."""
     gone = RULES["err"].uid
     snap = snapshot(without=(gone,))
     result = page(snap=snap, rules=build(snap, rows=clone_and_delete_rows()))
-    rows = {r.uid: r for s in result.sections for r in s.rules}
-    assert rows[gone].title == f"{gone} (registry)" and rows[gone].state == "migrated"
-    assert result.counts["migrated"] == 4
+    assert gone not in {r.uid for s in result.sections for r in s.rules}
+    assert result.counts["migrated"] == 3
+
+
+def test_a_migrated_original_icecream_deleted_leaves_the_list_and_the_count() -> None:
+    """v3's Delete migrated originals: once deleted, the original is no task left; the team's
+    count of Migrated originals drops, and its copy stays listed."""
+    gone = RULES["err"].uid
+    snap = snapshot(without=(gone,))
+    result = page(snap=snap, rules=build(snap, rows=CHECKOUT_ROWS, deleted=(gone,)))
+    uids = {r.uid for s in result.sections for r in s.rules}
+    assert gone not in uids and RULES["err-v2"].uid in uids
+    assert result.counts["migrated"] == 3
 
 
 def test_a_plain_clone_original_the_folders_dont_hold_is_listed_outside() -> None:

@@ -175,10 +175,10 @@ def test_a_rule_that_cant_fire_is_in_the_delete_lane() -> None:
     assert PROBLEM_ORDER[0] == Bit.CANT_FIRE
 
 
-def test_deleted_original_with_copy_is_migrated() -> None:
+def test_deleted_original_with_copy_is_migrated_and_not_listed() -> None:
     original = RuleFacts("v1", migrated=True, deleted=True)
     assert rule_state(original, [v1(Bit.HEARTBEAT)]) == "migrated"
-    assert shown_rule(original)
+    assert not shown_rule(original)  # no original left to delete: its copy is listed
 
 
 def test_deleted_rule_is_deleted_and_hidden() -> None:

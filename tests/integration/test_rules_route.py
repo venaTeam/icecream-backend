@@ -615,7 +615,7 @@ def test_unknown_team(client: TestClient) -> None:
     assert (response.status_code, response.json()["error"]) == (404, "not_found")
 
 
-def test_a_gone_original_with_a_live_copy_is_listed_and_a_fired_rule_elsewhere_is_not_deleted(
+def test_a_gone_original_with_a_live_copy_is_not_listed_and_a_fired_rule_elsewhere_is_not_deleted(
     client: TestClient, pool: WebDatabasePool, grafana: Grafana
 ) -> None:
     team_id = make_team(pool, "Icecream IT Gone", API)
@@ -636,13 +636,12 @@ def test_a_gone_original_with_a_live_copy_is_listed_and_a_fired_rule_elsewhere_i
     response = read(client, team_id)
 
     rows = rules_of(response)
-    assert set(rows) == {"kept", "kept-v2", "lost"}
-    assert (rows["kept"]["state"], rows["kept"]["title"]) == ("migrated", "Kept rule")
-    assert rows["kept"]["folder"]["uid"] == API  # the registry's
+    # `kept` is no Migrated original left to delete (v3): its copy is listed in its place.
+    assert set(rows) == {"kept-v2", "lost"}
     # `lost` may live in a folder the team didn't add: only Icecream's deletes make it Deleted.
     assert (rows["lost"]["state"], rows["lost"]["folder"]) == ("ready_to_migrate", None)
-    assert response.json()["counts"] == {"migrated": 1, "v2": 1, "ready_to_migrate": 1}
-    assert response.json()["rule_count"] == 2
+    assert response.json()["counts"] == {"v2": 1, "ready_to_migrate": 1}
+    assert response.json()["rule_count"] == 1
 
 
 def plain_clone(pool: WebDatabasePool, grafana: Grafana) -> str:
@@ -704,13 +703,12 @@ def old_tool_team(pool: WebDatabasePool, grafana: Grafana) -> str:
 
 
 @pytest.mark.parametrize("role", ["Admin", "Viewer"])
-def test_a_gone_rule_with_no_known_folder_is_listed(
+def test_an_old_tool_clone_and_delete_lists_the_copy_only(
     sign_in: Callable[[str], TestClient], pool: WebDatabasePool, grafana: Grafana, role: str
 ) -> None:
     response = read(sign_in(role), old_tool_team(pool, grafana))
 
     rows = rules_of(response)
-    assert set(rows) == {"kept", "kept-v2"}
-    assert (rows["kept"]["title"], rows["kept"]["folder"]) == ("Kept rule", None)
+    assert set(rows) == {"kept-v2"}  # the original is gone: none left to delete (v3)
     assert rows["kept-v2"]["copy_of"] == {"uid": f"{PREFIX}kept", "title": "Kept rule"}
-    assert response.json()["counts"] == {"migrated": 1, "v2": 1}
+    assert response.json()["counts"] == {"v2": 1}

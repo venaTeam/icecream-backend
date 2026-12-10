@@ -202,9 +202,10 @@ def to_fix(alert: AlertFacts, rule: RuleFacts | None) -> bool:
 
 
 def shown_rule(rule: RuleFacts | None) -> bool:
-    """False when there is no rule, or it was deleted and not migrated (WK-10). A v2 rule that is
-    gone is `deleted` whatever its copy (as in `rule_state`); a v1 original with a copy is not."""
-    return rule is not None and (not rule.deleted or (rule.migrated and rule.schema == "v1"))
+    """False when there is no rule, or it was deleted (WK-10). A deleted original stays
+    `migrated` (`rule_state`) but is not listed: v3 lists the originals left to delete, and its
+    copy is listed in its place."""
+    return rule is not None and not rule.deleted
 
 
 @dataclass(frozen=True)
