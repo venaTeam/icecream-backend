@@ -182,6 +182,14 @@ class FakeBackend:
             "steps": [{"kind": "delete_lane", "count": 1}],
         }
 
+    async def team_rules(self, team_id: str, state: str | None) -> dict[str, Any]:
+        self.calls.append(("team_rules", team_id, state))
+        return {"counts": {"delete_first": 1}, "rules": [], "not_listed": 0, "hidden": 0}
+
+    async def rule_alerts(self, rule_url: str, team_id: str) -> dict[str, Any]:
+        self.calls.append(("rule_alerts", rule_url, team_id))
+        return {"week_end": "2026-11-30", "alerts": 0, "events": 0, "shown": []}
+
     async def folder_scan(self, folder_url: str) -> dict[str, Any]:
         return self._answer("folder_scan", folder_url)
 

@@ -36,11 +36,12 @@ from icecream.grafana.rule_cache import LiveRule, _live_rule
 from icecream.links import copy_operator, operator_team
 from icecream.permissions import grants_allow
 from icecream.registry.live import live_migrations
-from icecream.rules import load_team_rules, viewable
+from icecream.rules import listed, load_team_rules, state_counts, viewable
 from icecream.standard import (
     classify_rule_against_schema,
     sends_to_v2,
 )
+from icecream.states import PROBLEM_OF
 from icecream.teams import TEAM_NOT_FOUND
 from icecream.urls import (
     parse_absolute_url,
@@ -107,6 +108,12 @@ VERDICT_FIELD_KEYS = (
 )
 
 
+# What one answer hands the model: enough to see a pattern, bounded for the prompt.
+TEAM_RULE_LIMIT = 40
+RULE_ALERT_LIMIT = 20
+ALERT_MESSAGE_CHARS = 300
+
+
 class ToolError(Exception):
     """A lookup failed in a way the model should explain to the user."""
 
@@ -126,6 +133,10 @@ class AssistantBackend(Protocol):
     async def team_operators(self, team_id: str, rule_url: str | None = None) -> list[str]: ...
 
     async def team_progress(self, team_id: str) -> dict[str, Any]: ...
+
+    async def team_rules(self, team_id: str, state: str | None) -> dict[str, Any]: ...
+
+    async def rule_alerts(self, rule_url: str, team_id: str) -> dict[str, Any]: ...
 
     async def known_values(self, team_id: str) -> dict[str, list[dict[str, Any]]]: ...
 
@@ -443,6 +454,86 @@ class IcecreamBackend:
         except Exception as exc:
             raise _tool_error(exc) from exc
         return progress.team_progress(rules, history)
+
+    async def team_rules(self, team_id: str, state: str | None) -> dict[str, Any]:
+        """The open team's rules as the Rules screen lists them (today's state, the latest week's
+        problems and alerts), most alerts first: only rules in folders the caller may View are
+        named, the rest are counted in `hidden`. `counts` are the whole team's, as the screen's."""
+        services = self._services
+        try:
+            team = await run_in_threadpool(services.teams.get, team_id)
+            if team is None:
+                raise ToolError(TEAM_NOT_FOUND, "NO_TEAM")
+            rules, _, groups, _ = await load_team_rules(services, team, None)
+            wanted = [v for v in listed(rules) if state is None or v.state == state]
+            may_view = await self._access.can_view_all(v.folder_uid for v in wanted if v.folder_uid)
+        except Exception as exc:
+            raise _tool_error(exc) from exc
+        rows = sorted(
+            (
+                rules.row(v.uid, groups, may_view=may_view)
+                for v in wanted
+                if viewable(may_view, v.folder_uid)
+            ),
+            key=lambda row: (-row.alerts, row.title),
+        )
+        return {
+            "counts": state_counts(rules),
+            "rules": [
+                {
+                    "uid": row.uid,
+                    "title": row.title,
+                    "url": row.url,
+                    "schema": row.schema,
+                    "state": row.state,
+                    "problems": row.problems,
+                    "alerts": row.alerts,
+                }
+                for row in rows[:TEAM_RULE_LIMIT]
+            ],
+            "not_listed": max(0, len(rows) - TEAM_RULE_LIMIT),
+            "hidden": len(wanted) - len(rows),
+        }
+
+    async def rule_alerts(self, rule_url: str, team_id: str) -> dict[str, Any]:
+        """The rule's alerts in the open team's newest published week, most events first (the rule
+        page's list, RP-2), after the View check on its folder. The weekly run's, never live."""
+        rule = await self._rule(rule_url)
+        weekly = self._services.weekly
+        try:
+            week = await run_in_threadpool(weekly.week, team_id, None)
+            records = (
+                []
+                if week is None
+                else await run_in_threadpool(
+                    weekly.rule_alerts, week.run_id, str(rule.get("uid") or "")
+                )
+            )
+        except Exception as exc:
+            raise _tool_error(exc) from exc
+        return {
+            "week_end": week.key.isoformat() if week else None,
+            "alerts": len(records),
+            "events": sum(r.events for r in records),
+            "shown": [
+                {
+                    # The text is the rule author's: cut, and data to the model like the rule itself.
+                    "message": (r.message or "")[:ALERT_MESSAGE_CHARS],
+                    "node_name": r.node_name,
+                    "application": r.application,
+                    "component": r.component,
+                    "severity": r.severity,
+                    "events": r.events,
+                    "cycles": r.cycles,
+                    "active_minutes": None if r.active_seconds is None else r.active_seconds // 60,
+                    "first_seen": r.first_seen.isoformat(),
+                    "last_seen": r.last_seen.isoformat(),
+                    "problems": [name for bit, name in PROBLEM_OF.items() if r.problem_mask & bit],
+                    "checked_by_weekly_review": r.checked,
+                }
+                for r in records[:RULE_ALERT_LIMIT]
+            ],
+        }
 
     async def known_values(self, team_id: str) -> dict[str, list[dict[str, Any]]]:
         """Values of the common V2 labels, from the team's rules in folders the caller can

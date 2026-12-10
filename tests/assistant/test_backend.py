@@ -55,6 +55,7 @@ from tests.test_team_rules import (
     TEAM_FOLDERS,
     FakeTeams,
     FakeWeekly,
+    alert_record,
     groups,
     team,
 )
@@ -1319,3 +1320,115 @@ async def test_a_404_that_is_not_grafana_oss_is_forbidden(
     assert (evidence.query, evidence.query_unavailable) == (None, "forbidden")
     assert (await failure_of(backend.dry_run("t1", threshold=90, for_=None))).code == "FORBIDDEN"
     assert not preview.called and not backtest.called
+
+
+class Alerts:
+    """The weekly reader's two reads `rule_alerts` makes: the team's newest week, then the rule's
+    alerts in it."""
+
+    def __init__(self, week: Week | None, count: int = 1) -> None:
+        self.newest, self.count = week, count
+        self.asked: list[tuple[str, str]] = []
+
+    def week(self, team_id: str, key: date | None) -> Week | None:
+        self.asked.append(("week", team_id))
+        return self.newest
+
+    def rule_alerts(self, run_id: str, rule_uid: str) -> list[Any]:
+        self.asked.append((run_id, rule_uid))
+        return [
+            alert_record(
+                run_id=run_id,
+                rule_uid=rule_uid,
+                message="x" * 400,
+                node_name=f"host-{i}",
+                events=self.count - i,
+                active_seconds=600,
+                problem_mask=0,
+            )
+            for i in range(self.count)
+        ]
+
+
+async def test_rule_alerts_reads_the_newest_week_after_the_view_check(
+    backend: IcecreamBackend, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    weekly = Alerts(NEWEST, count=25)
+    monkeypatch.setattr(backend._services, "weekly", weekly)
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Orders consumer lag"))
+    checks = mock_permissions(mock, VIEW)
+
+    found = await backend.rule_alerts("o1", "t1")
+
+    assert checks.call_count == 1
+    assert weekly.asked == [("week", "t1"), ("run-9", "o1")]
+    assert (found["week_end"], found["alerts"]) == ("2026-11-30", 25)
+    assert found["events"] == sum(range(1, 26))
+    assert len(found["shown"]) == 20  # bounded for the prompt; the totals are all of them
+    first = found["shown"][0]
+    assert (first["node_name"], first["active_minutes"], len(first["message"])) == (
+        "host-0",
+        10,
+        300,
+    )
+
+
+async def test_rule_alerts_of_a_folder_the_person_cannot_view(
+    backend: IcecreamBackend, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    weekly = Alerts(NEWEST)
+    monkeypatch.setattr(backend._services, "weekly", weekly)
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Orders consumer lag"))
+    mock_permissions(mock, HIDDEN)
+
+    await failure_of(backend.rule_alerts("o1", "t1"))
+    assert weekly.asked == []  # nothing of the rule's alerts is read
+
+
+async def test_rule_alerts_of_a_team_with_no_week(
+    backend: IcecreamBackend, mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backend._services, "weekly", Alerts(None))
+    mock.get(f"{RULES}/o1").respond(json=grafana_rule("o1", "Orders consumer lag"))
+    mock_permissions(mock, VIEW)
+    assert await backend.rule_alerts("o1", "t1") == {
+        "week_end": None,
+        "alerts": 0,
+        "events": 0,
+        "shown": [],
+    }
+
+
+async def test_team_rules_lists_the_team_as_the_rules_screen_does(
+    backend: IcecreamBackend,
+    checkout: tuple[FakeWeekly, FakeTeams, tuple[respx.Route, respx.Route | None]],
+    mock: respx.MockRouter,
+) -> None:
+    for folder in {*TEAM_FOLDERS, *FOLDER_OF.values()}:  # a rule may live in another team's folder
+        mock_permissions(mock, VIEW, folder=folder)
+
+    found = await backend.team_rules("checkout", None)
+
+    assert found["counts"]["delete_first"] == 1
+    # The rule in no folder has no View check to pass: counted, never named (fail closed).
+    assert found["hidden"] == 1 and found["rules"]
+    alerts = [rule["alerts"] for rule in found["rules"]]
+    assert alerts == sorted(alerts, reverse=True)
+    only = await backend.team_rules("checkout", "delete_first")
+    assert [rule["state"] for rule in only["rules"]] == ["delete_first"]
+
+
+async def test_team_rules_names_no_rule_in_a_folder_the_person_cannot_view(
+    backend: IcecreamBackend,
+    checkout: tuple[FakeWeekly, FakeTeams, tuple[respx.Route, respx.Route | None]],
+    mock: respx.MockRouter,
+) -> None:
+    for folder in {*TEAM_FOLDERS, *FOLDER_OF.values()}:
+        mock_permissions(mock, HIDDEN, folder=folder)
+
+    found = await backend.team_rules("checkout", None)
+
+    # Only rules with no known folder could be listed; none of the team's folders is named.
+    titles = {m.title for m in CHECKOUT_RULES.values()}
+    assert not any(r["title"] in titles for r in found["rules"] if r["uid"] != r["title"])
+    assert found["hidden"] > 0

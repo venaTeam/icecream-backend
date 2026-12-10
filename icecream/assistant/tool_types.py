@@ -17,6 +17,9 @@ TOOL_LABELS = {
     "propose_migration": "Prepared the V2 rule",
     "dry_run": "Ran a dry run",
     "team_progress": "Read the team's progress",  # TX-47
+    # Pending Yarin's approval: new texts.
+    "list_team_rules": "Listed the team's rules",
+    "rule_alerts": "Read the rule's alerts",
 }
 
 

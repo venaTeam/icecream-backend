@@ -46,6 +46,8 @@ READ_AND_PROPOSE = {
     "gather_evidence",
     "propose_migration",
     "team_progress",
+    "list_team_rules",
+    "rule_alerts",
 }
 
 
@@ -924,3 +926,32 @@ async def test_no_card_when_migrate_would_give_the_copy_no_operator() -> None:
     outcome = await toolbox.run("propose_migration", proposal())
     assert outcome.content["proposed"] is False
     assert "o1" not in toolbox.migrations
+
+
+async def test_list_team_rules_reads_the_open_team_and_a_state() -> None:
+    backend = FakeBackend()
+    outcome = await toolbox_for(backend).run("list_team_rules", '{"state":"delete_first"}')
+    assert outcome.ok and outcome.content["counts"] == {"delete_first": 1}
+    assert backend.calls == [("team_rules", "t1", "delete_first")]
+
+
+async def test_list_team_rules_refuses_a_state_that_is_not_one() -> None:
+    backend = FakeBackend()
+    outcome = await toolbox_for(backend).run("list_team_rules", '{"state":"deleted"}')
+    assert outcome.ok is False and outcome.content["code"] == "BAD_ARGUMENTS"
+    assert backend.calls == []
+
+
+async def test_rule_alerts_reads_the_rule_for_the_open_team() -> None:
+    backend = FakeBackend()
+    outcome = await toolbox_for(backend).run("rule_alerts", '{"rule_url":"u"}')
+    assert outcome.ok and outcome.content["week_end"] == "2026-11-30"
+    assert backend.calls == [("rule_alerts", "u", "t1")]
+
+
+@pytest.mark.parametrize("tool", ["list_team_rules", "rule_alerts"])
+async def test_the_team_tools_need_a_team(tool: str) -> None:
+    backend = FakeBackend()
+    outcome = await toolbox_for(backend, team=None).run(tool, '{"rule_url":"u"}')
+    assert outcome.content == {"error": NO_TEAM, "code": "NO_TEAM"}
+    assert backend.calls == []

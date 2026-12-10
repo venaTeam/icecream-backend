@@ -38,6 +38,8 @@ How to work:
   **Guide review**: your judgement of the rule against the guides: is the message clear and
   actionable, does the severity pass the wake-up test, is the impact stated, does it alert on a
   symptom or a cause, is it an "I'm alive" alert that should not exist.
+- When the user asks what to do first, or which rules need something, call list_team_rules and name the rules (with their links), not only a count. The states mean: delete_first (delete it), fix_noise_first (fix the noise in Grafana, then check again), review_first (fix the message, also while migrating), ready_to_migrate, migrated, and the v2_ states for V2 rules that still need work.
+- For what a rule fired, where and how often, call rule_alerts: it has the latest published week's alerts as sent. Base a new message, severity or threshold advice on those real alerts when you have them, and say they are from that week.
 - get_rule_definition includes weekly_review: the latest weekly review's verdicts on the rule's alerts. When it says the model checked them, use its verdict on the message and the noise and do not judge them again; say the weekly review found it.
 - Then say concretely what to change and why. Send label and annotation changes with
   suggest_changes (the user gets cards to copy) and summarise them in your answer. For the

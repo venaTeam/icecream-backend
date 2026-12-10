@@ -10,7 +10,7 @@ import dataclasses
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, get_args
 
 from icecream.actions.payloads import build_labels, check_values
 from icecream.assistant.backend import AssistantBackend, ToolError
@@ -19,6 +19,7 @@ from icecream.assistant.evidence.checks import RULE_BOUND, TurnEvidence, check_e
 from icecream.assistant.evidence.extract import EVIDENCE_FIELDS, LABELLED_FIELDS, evidence_json
 from icecream.assistant.suggestions import Suggestion, validate_suggestions
 from icecream.assistant.tool_types import TOOL_LABELS, ToolOutcome
+from icecream.contract.models import State
 from icecream.errors import ApiError
 from icecream.grafana.errors import failure
 from icecream.standard import OPERATOR_FIELD, OPERATOR_LABEL_PREFIX, StandardSchema
@@ -36,6 +37,8 @@ OTHER_FOLDER = (
     "one of them"
 )
 DRY_RUN_SAMPLE = 10
+# The rule states a team's rules can be in today (a deleted rule is not listed).
+STATES = frozenset(get_args(State.__value__)) - {"deleted"}
 # Each dry run replays a week of the rule twice in Grafana: a few per answer at most.
 MAX_DRY_RUNS_PER_TURN = 3
 # Each runs the rule's queries in Grafana (the rule preview).
@@ -227,6 +230,8 @@ class Toolbox:
             "gather_evidence": self._gather_evidence,
             "propose_migration": self._propose_migration,
             "team_progress": self._team_progress,
+            "list_team_rules": self._team_rules,
+            "rule_alerts": self._rule_alerts,
         }
         self.definitions: list[dict[str, Any]] = [
             _function(
@@ -303,6 +308,33 @@ class Toolbox:
                 "finishes at this pace, and the biggest next step with its size. Read-only.",
                 {"type": "object", "properties": {}, "additionalProperties": False},
             ),
+            _function(
+                "list_team_rules",
+                "The open team's rules as its Rules page lists them, most alerts first: each with "
+                "its state today (what to do with it), its problems and its alerts in the latest "
+                "week, and counts of every state. Use it to name the rules behind a next step, or "
+                "to answer which rules need what. Read-only.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "state": {
+                            "type": "string",
+                            "enum": sorted(STATES),
+                            "description": "Only rules in this state; leave out for all.",
+                        }
+                    },
+                    "additionalProperties": False,
+                },
+            ),
+            _function(
+                "rule_alerts",
+                "The alerts one rule fired in the team's latest published week, most events first: "
+                "each alert's message as sent, node, severity, how often it fired and cleared, how "
+                "long it was active, and the problems the weekly review found. Use it for questions "
+                "about what the rule fired, where and how often, and to base a new message or "
+                "threshold on real alerts. Weekly data, not live. Read-only.",
+                _RULE_URL_PARAMETERS,
+            ),
         ]
         if dry_run:
             self._runners["dry_run"] = self._run_dry_run
@@ -326,6 +358,19 @@ class Toolbox:
         if not self._team:
             raise ToolError(NO_TEAM, "NO_TEAM")
         return await self._backend.team_progress(self._team)
+
+    async def _team_rules(self, args: dict[str, Any]) -> dict[str, Any]:
+        if not self._team:
+            raise ToolError(NO_TEAM, "NO_TEAM")
+        state = args.get("state")
+        if state is not None and state not in STATES:
+            raise _BadArgumentsError(f"state must be one of {', '.join(sorted(STATES))}")
+        return await self._backend.team_rules(self._team, state)
+
+    async def _rule_alerts(self, args: dict[str, Any]) -> dict[str, Any]:
+        if not self._team:
+            raise ToolError(NO_TEAM, "NO_TEAM")
+        return await self._backend.rule_alerts(_rule_url(args), self._team)
 
     async def _suggest(self, args: dict[str, Any]) -> dict[str, Any]:
         items = args.get("items")

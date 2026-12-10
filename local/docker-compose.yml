@@ -10,6 +10,8 @@ services:
     environment:
       # Local only: the seed script logs in with admin/admin.
       GF_SECURITY_ADMIN_PASSWORD: admin
+      # The assistant's dry run replays a rule with Grafana's backtest, which is off by default.
+      GF_FEATURE_TOGGLES_ENABLE: alertingBacktesting
     volumes:
       - grafana-data:/var/lib/grafana
     healthcheck:
