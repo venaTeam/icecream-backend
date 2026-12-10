@@ -437,7 +437,7 @@ STAGE4_CODES = {
     },
     ("post", "/api/rules/{uid}/replay"): {
         "400": ["pending"],
-        "403": ["query_access"],
+        "403": ["query_access", "not_team_rule"],
         "409": ["replay_unavailable"],
         "429": ["busy", "replay_limit"],
     },

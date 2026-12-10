@@ -2295,7 +2295,7 @@
             "description": "Unauthorized"
           },
           "403": {
-            "description": "`folder_access`: no View on the rule's folder; `query_access`: the caller may not query one of its data sources.",
+            "description": "`folder_access`: no View on the rule's folder; `not_team_rule`: the rule is not in one of the team's folders; `query_access`: the caller may not query one of its data sources.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2335,7 +2335,7 @@
             }
           },
           "429": {
-            "description": "`busy` (a replay of the caller's is running: try again when it ends), `replay_limit` (the team replayed 30 rules in the last hour).",
+            "description": "`busy` (a replay of the caller's is running: try again when it ends), `replay_limit` (the team, or the caller, replayed 30 rules in the last hour).",
             "content": {
               "application/json": {
                 "schema": {

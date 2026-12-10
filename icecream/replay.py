@@ -36,7 +36,7 @@ FIRING = frozenset({"Alerting", "Recovering"})
 REPLAY_DAYS = 7
 DEFAULT_INTERVAL_S = 60
 # Each backtest runs a week of the rule's queries in Grafana: at most two at once, the
-# assistant's dry runs included, one per person, and 30 an hour for a team.
+# assistant's dry runs included, one per person, and 30 an hour for a team and for a person.
 MAX_CONCURRENT_BACKTESTS = 2
 BACKTESTS = asyncio.Semaphore(MAX_CONCURRENT_BACKTESTS)
 TEAM_LIMIT = 30
@@ -48,6 +48,8 @@ Incidents = dict[SeriesKey, list[tuple[int, int]]]
 
 BUSY = "A replay of yours is still running. Try again when it ends."
 TEAM_BUSY = "This team replayed 30 rules in the last hour. Try again later."
+PERSON_BUSY = "You replayed 30 rules in the last hour. Try again later."
+NOT_TEAM_RULE = "This rule is not in one of the team's folders."
 UNAVAILABLE = "Replay is not available on this Grafana."
 QUERY_FORBIDDEN = "You may not query one of this rule's data sources in Grafana."
 UNREADABLE = "Grafana's backtest answered in a form Icecream can't read."
@@ -150,7 +152,8 @@ class Replays:
     clock: Callable[[], float]
     kept: dict[tuple[str, str, str, str], Incidents] = field(default_factory=dict)
     running: set[str] = field(default_factory=set)
-    by_team: dict[str, list[float]] = field(default_factory=dict)
+    # The last hour's replays by ("team", id) and ("login", login).
+    by_team: dict[tuple[str, str], list[float]] = field(default_factory=dict)
 
     def keep(self, key: tuple[str, str, str, str], runs: Incidents) -> None:
         self.kept.pop(key, None)
@@ -158,13 +161,22 @@ class Replays:
             del self.kept[next(iter(self.kept))]
         self.kept[key] = runs
 
-    def may_run(self, team_id: str) -> bool:
-        """Count one replay for the team; False when it ran TEAM_LIMIT in the last hour."""
+    def over_limit(self, team_id: str, login: str) -> str | None:
+        """Count one replay for the team and the person, or the text of the limit (TEAM_LIMIT in
+        the last hour) one of them reached; then nothing is counted. Per person too: the team in
+        the body is the caller's choice."""
         now = self.clock()
-        recent = [t for t in self.by_team.get(team_id, []) if now - t < TEAM_WINDOW_S]
-        allowed = len(recent) < TEAM_LIMIT
-        self.by_team[team_id] = [*recent, now] if allowed else recent
-        return allowed
+        keys = {("team", team_id): TEAM_BUSY, ("login", login): PERSON_BUSY}
+        recent = {
+            key: [t for t in self.by_team.get(key, []) if now - t < TEAM_WINDOW_S] for key in keys
+        }
+        self.by_team.update(recent)
+        for key, text in keys.items():
+            if len(recent[key]) >= TEAM_LIMIT:
+                return text
+        for key in keys:
+            self.by_team[key].append(now)
+        return None
 
 
 async def _backtests(
@@ -180,8 +192,8 @@ async def _backtests(
     replays = services.replays
     if caller.login in replays.running:
         raise ApiError(429, "busy", BUSY)
-    if not replays.may_run(team_id):
-        raise ApiError(429, "replay_limit", TEAM_BUSY)
+    if (limit := replays.over_limit(team_id, caller.login)) is not None:
+        raise ApiError(429, "replay_limit", limit)
     replays.running.add(caller.login)
     keys = set((rule.get("labels") or {}).keys())
     found: dict[str, Incidents] = {}
@@ -222,13 +234,16 @@ async def replay_rule(
     services: Services, caller: Caller, uid: str, team_id: str, pending: list[str]
 ) -> Replay:
     """The rule's 7 days before today (UTC), with its own pending period and each of `pending`."""
-    await get_team(services, team_id)  # an unknown team is a 404 before any check (A4)
+    team = await get_team(services, team_id)  # an unknown team is a 404 before any check (A4)
     for text in pending:
         try:
             parse_for(text)
         except ConditionError as exc:
             raise ApiError(400, "pending", str(exc), {"pending": str(exc)}) from None
-    _, raw = await open_rule(services, caller, uid)  # View on its folder (GR-2)
+    live, raw = await open_rule(services, caller, uid)  # View on its folder (GR-2)
+    # The team's own rules only: its limit can't be spent, or dodged, with another team's id.
+    if live.folder_uid not in team.folder_uids:
+        raise ApiError(403, "not_team_rule", NOT_TEAM_RULE)
     rule = dict(raw)
     sources = datasources(rule.get("data") or [])
     if not await may_query(services.queries, caller, sources, services.query_access):

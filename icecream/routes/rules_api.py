@@ -108,12 +108,12 @@ DELETE_CODES = {
 
 REPLAY_CODES = {
     400: "`pending`: a pending period Grafana does not take (with `fields`).",
-    403: "`folder_access`: no View on the rule's folder; `query_access`: the caller may not query "
-    "one of its data sources.",
+    403: "`folder_access`: no View on the rule's folder; `not_team_rule`: the rule is not in one "
+    "of the team's folders; `query_access`: the caller may not query one of its data sources.",
     404: f"{_TEAM}, `rule_deleted`.",
     409: "`replay_unavailable`: Grafana's backtest is switched off: hide the replay.",
     429: "`busy` (a replay of the caller's is running: try again when it ends), `replay_limit` "
-    "(the team replayed 30 rules in the last hour).",
+    "(the team, or the caller, replayed 30 rules in the last hour).",
     502: f"{_GRAFANA}.",
 }
 PREVIEW_CODES = {

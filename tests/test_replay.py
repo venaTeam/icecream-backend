@@ -125,7 +125,8 @@ def grafana(
     """The rule (`for: 5m`, one Prometheus query) in a folder the caller may View, on Grafana
     OSS; the backtest fires a 10-minute run, alerting as Grafana would with each `for`. Returns
     the pending periods each backtest asked, in order."""
-    monkeypatch.setattr(app.state.services, "teams", FakeTeams(team("t1", "Kafka", None, "f1")))
+    teams = FakeTeams(team("t1", "Kafka", None, "f1"), team("t2", "Redis", None, "f2"))
+    monkeypatch.setattr(app.state.services, "teams", teams)
     rule = {
         **grafana_rule("r1", "Kafka lag"),
         "for": "5m",
@@ -222,7 +223,36 @@ def test_one_replay_per_person_and_a_team_limit(
     assert (busy.status_code, busy.json()["error"]) == (429, "busy")
     replays.running.clear()
 
-    replays.by_team["t1"] = [replays.clock()] * TEAM_LIMIT
+    replays.by_team[("team", "t1")] = [replays.clock()] * TEAM_LIMIT
     limited = replay(logged_in, "10m")
     assert (limited.status_code, limited.json()["error"]) == (429, "replay_limit")
+    assert limited.json()["message"].startswith("This team")
     assert grafana["for"] == []
+
+
+def test_a_rule_outside_the_teams_folders_is_refused(
+    logged_in: TestClient, grafana: dict[str, list[str]]
+) -> None:
+    # r1 is in f1, t1's folder; t2 holds f2 only: its id spends, and dodges, no team's limit.
+    response = replay(logged_in, "10m", team_id="t2")
+    assert (response.status_code, response.json()["error"]) == (403, "not_team_rule")
+    assert grafana["for"] == []
+
+
+def test_the_hourly_limit_is_also_the_persons(
+    app: FastAPI, logged_in: TestClient, grafana: dict[str, list[str]]
+) -> None:
+    replays = app.state.services.replays
+    replays.by_team[("login", USERNAME)] = [replays.clock()] * TEAM_LIMIT
+    limited = replay(logged_in, "10m")  # t1 itself has replayed nothing
+    assert (limited.status_code, limited.json()["error"]) == (429, "replay_limit")
+    assert limited.json()["message"].startswith("You replayed")
+    assert grafana["for"] == [] and replays.by_team[("team", "t1")] == []
+
+
+def test_each_replay_counts_for_the_team_and_the_person(
+    app: FastAPI, logged_in: TestClient, grafana: dict[str, list[str]]
+) -> None:
+    assert replay(logged_in, "10m").status_code == 200
+    replays = app.state.services.replays
+    assert len(replays.by_team[("team", "t1")]) == len(replays.by_team[("login", USERNAME)]) == 1
