@@ -1414,6 +1414,9 @@ async def test_team_rules_lists_the_team_as_the_rules_screen_does(
     assert found["hidden"] == 1 and found["rules"]
     alerts = [rule["alerts"] for rule in found["rules"]]
     assert alerts == sorted(alerts, reverse=True)
+    # The model reads it as JSON: `schema` is the rule's, not pydantic's method of that name.
+    assert {rule["schema"] for rule in found["rules"]} <= {"v1", "v2"}
+    json.dumps(found)
     only = await backend.team_rules("checkout", "delete_first")
     assert [rule["state"] for rule in only["rules"]] == ["delete_first"]
 

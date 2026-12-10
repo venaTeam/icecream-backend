@@ -484,7 +484,7 @@ class IcecreamBackend:
                     "uid": row.uid,
                     "title": row.title,
                     "url": row.url,
-                    "schema": row.schema,
+                    "schema": row.schema_,
                     "state": row.state,
                     "problems": row.problems,
                     "alerts": row.alerts,
