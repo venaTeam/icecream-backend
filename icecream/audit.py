@@ -1,4 +1,5 @@
-"""The audit of what Icecream does to a rule: `rule_changes`, admin's migration 027 (NF-6).
+"""The audit of what Icecream does to a rule: `rule_changes`, admin's migration 027 (NF-6), and
+the backup of each rule it deletes: `deleted_rule_backups`, admin's migration 030.
 
 One row for each edit or delete: who, when, which rule, and the names of the fields that changed,
 never their values. The table is append-only (a trigger refuses an UPDATE and a DELETE), and so is
@@ -10,8 +11,8 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Collection
-from typing import Literal
+from collections.abc import Callable, Collection, Mapping
+from typing import Any, Literal
 
 from alerts_bi_shared.db.connection import WebDatabasePool
 from alerts_bi_shared.logging_setup import log
@@ -44,6 +45,32 @@ class RuleChanges:
             log.warn("audit.sql", "A read of the deleted rules failed", exc=exc)
             raise DatabaseUnavailableError from None
         return {row["rule_uid"] for row in rows}
+
+    def back_up(self, rule: Mapping[str, Any], by: str) -> None:
+        """Keep the whole rule as Grafana gave it (`get_rule`), before Icecream deletes it, so an
+        org admin can recreate it (admin's docs/deleted-rule-backups.md); or raise
+        `DatabaseUnavailableError`, and the caller deletes nothing. Append-only, as the audit."""
+        uid = str(rule.get("uid") or "")
+        try:
+            with self._pool.connect() as db, db.transaction():
+                db.execute(
+                    """INSERT INTO deleted_rule_backups
+                         (rule_uid, folder_uid, title, deleted_by, deleted_at, definition)
+                       VALUES (:rule_uid, :folder_uid, :title, :deleted_by, :deleted_at,
+                               :definition)""",
+                    {
+                        "rule_uid": uid,
+                        "folder_uid": str(rule.get("folderUID") or ""),
+                        "title": str(rule.get("title") or uid),
+                        "deleted_by": by,
+                        "deleted_at": utc_naive(self._clock()),
+                        "definition": json.dumps(rule, ensure_ascii=False),
+                    },
+                )
+        except Exception as exc:
+            # The uid only: the definition is the rule's whole text.
+            log.warn("audit.sql", "A rule was not backed up ({rule_uid})", exc=exc, rule_uid=uid)
+            raise DatabaseUnavailableError from None
 
     def record(
         self,

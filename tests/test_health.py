@@ -58,6 +58,7 @@ def test_schema_tables_are_the_agreed_nine() -> None:
         "icecream_weeks",
         "portal_reviews",
         "rule_changes",
+        "deleted_rule_backups",
         "team_links",
         "team_link_applications",
         "migration_requests",

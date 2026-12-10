@@ -82,7 +82,15 @@ async def _delete_original(
     """Delete the original, now that its copy and the record of it exist (GR-1, ED-7). False when
     Grafana refused or failed: the copy and its record stay (GR-5). Once it is deleted the answer
     is True whatever the bookkeeping does: Grafana and the copy are right, and Migrated is decided
-    live (LM-1), so a failed update or audit is logged by row id and uid, never by a value."""
+    live (LM-1), so a failed update or audit is logged by row id and uid, never by a value. With no
+    backup of the original it is not deleted (False): never gone with no way back."""
+    try:
+        await run_in_threadpool(services.rule_changes.back_up, original, caller.login)
+    except Exception as exc:
+        log.error(
+            "[migrate] the original %s was not backed up, so not deleted: %s", uid, failure(exc)
+        )
+        return False
     try:
         await services.admin.delete_rule(uid)
     except RuleNotFoundError:

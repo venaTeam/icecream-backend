@@ -97,6 +97,15 @@ SCHEMA_TABLES: dict[str, tuple[str, ...]] = {
         "changed_by",
         "changed_at",
     ),
+    "deleted_rule_backups": (
+        "id",
+        "rule_uid",
+        "folder_uid",
+        "title",
+        "deleted_by",
+        "deleted_at",
+        "definition",
+    ),
     "team_links": ("l3_team_id", "l2_team_id"),
     "team_link_applications": ("l3_team_id", "l2_team_id", "position", "application", "name_key"),
     "migration_requests": (

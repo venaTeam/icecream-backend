@@ -3,8 +3,8 @@
 The rule's migration lock is held from the read to the audit, so a delete can't race a migration
 of the same rule (GR-4). The rule is read fresh, then Edit is asked on the folder it is in now
 (A6), and everything the answer needs (the folder, the team's alerts, the original that loses
-Migrated) is read before the DELETE: once Grafana has deleted the rule nothing here can fail the
-answer (GR-5). The audit names the rule and who, never a value (NF-6); a failure of it is logged by
+Migrated) is read, and the rule's backup written, before the DELETE: no backup, no delete. Once
+Grafana has deleted the rule nothing here can fail the answer (GR-5). The audit names the rule and who, never a value (NF-6); a failure of it is logged by
 uid and the answer stays 200 (A11). Logs name uids and outcomes, never a value (NF-5, NF-6).
 """
 
@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 NOT_DELETED = "Grafana did not delete the rule. Nothing changed."
+NOT_BACKED_UP = "The rule's backup could not be saved, so it was not deleted. Try again."
 
 
 async def _reopened(services: Services, caller: Caller, uid: str) -> RuleRef | None:
@@ -80,7 +81,15 @@ async def delete_rule(services: Services, caller: Caller, uid: str, team: str) -
         )
         alerts = sum(group.alerts for group in groups if group.rule_uid == uid)
 
-        # 3. The DELETE.
+        # 3. Its backup, before anything changes: without one the rule is not deleted, so it is
+        # never gone with no way back.
+        try:
+            await run_in_threadpool(services.rule_changes.back_up, rule, caller.login)
+        except Exception as exc:
+            log.error("[delete] %s was not backed up, so not deleted: %s", uid, failure(exc))
+            raise ApiError(503, "backup_failed", NOT_BACKED_UP) from exc
+
+        # 4. The DELETE.
         try:
             await services.admin.delete_rule(uid)
         except RuleNotFoundError:
@@ -90,7 +99,7 @@ async def delete_rule(services: Services, caller: Caller, uid: str, team: str) -
             raise ApiError(502, "delete_failed", NOT_DELETED) from exc
         services.rule_cache.drop(uid)  # gone from every screen at once (NF-2)
 
-        # 4. Its audit. Grafana has deleted the rule, so a failure here is logged and not
+        # 5. Its audit. Grafana has deleted the rule, so a failure here is logged and not
         # answered (A11).
         try:
             await run_in_threadpool(
