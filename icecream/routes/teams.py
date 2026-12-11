@@ -208,7 +208,10 @@ async def team_rules(
         if record.level == "L2" and record.links
         else []
     )
-    return rules_page(record, rules, chosen, snapshot, state, l3)
+    deleted = await run_in_threadpool(
+        services.rule_changes.deleted_in_folders, [folder.uid for folder in record.folders]
+    )
+    return rules_page(record, rules, chosen, snapshot, state, l3, deleted)
 
 
 def _policy_names(answer: Any) -> list[str]:

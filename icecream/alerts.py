@@ -113,6 +113,7 @@ def _row(
         alert_id=alert.alert_id,
         message=alert.message or "",
         application=alert.application,
+        node_name=alert.node_name,
         component=alert.component or "",
         schema=alert.alert_schema,
         lane=cast(State, bucket) if v1 else None,

@@ -30,6 +30,15 @@ DELETED_UIDS_SQL = """SELECT DISTINCT c.rule_uid FROM OPENJSON(:uids)
 JOIN rule_changes AS c WITH (FORCESEEK (ix_rule_changes_rule (rule_uid))) ON c.rule_uid = w.uid
 WHERE c.action = N'delete'"""
 
+# How many rules Icecream deleted in these folders, other than originals that have a copy (those
+# count as migrated). shortcut: reads rule_changes whole (no folder index); it has a row per rule
+# edited or deleted in Icecream, not per alert. Add an index on (folder_uid, action) if it grows.
+DELETED_IN_FOLDERS_SQL = """SELECT COUNT(DISTINCT c.rule_uid) AS deleted FROM rule_changes AS c
+WHERE c.action = N'delete'
+  AND c.folder_uid IN (SELECT f FROM OPENJSON(:folders)
+                       WITH (f NVARCHAR(256) COLLATE Latin1_General_100_BIN2 '$'))
+  AND NOT EXISTS (SELECT 1 FROM rule_migrations AS m WHERE m.original_uid = c.rule_uid)"""
+
 
 class RuleChanges:
     def __init__(self, pool: WebDatabasePool, clock: Callable[[], float] = time.time) -> None:
@@ -45,6 +54,19 @@ class RuleChanges:
             log.warn("audit.sql", "A read of the deleted rules failed", exc=exc)
             raise DatabaseUnavailableError from None
         return {row["rule_uid"] for row in rows}
+
+    def deleted_in_folders(self, folder_uids: Collection[str]) -> int | None:
+        """Rules Icecream deleted in these folders, migrated originals left out; None when SQL
+        can't be read (the number is shown, never relied on)."""
+        if not folder_uids:
+            return 0
+        try:
+            with self._pool.connect() as db:
+                rows = db.query(DELETED_IN_FOLDERS_SQL, {"folders": json.dumps(list(folder_uids))})
+        except Exception as exc:
+            log.warn("audit.sql", "A read of the deleted rules failed", exc=exc)
+            return None
+        return int(rows[0]["deleted"]) if rows else 0
 
     def back_up(self, rule: Mapping[str, Any], by: str) -> None:
         """Keep the whole rule as Grafana gave it (`get_rule`), before Icecream deletes it, so an

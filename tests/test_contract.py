@@ -157,7 +157,7 @@ STAGE2_PROPERTIES = {
         "owner",
     },
     "FolderSection": {"folder", "v1_left", "migrated", "v2", "rules"},
-    "RulesPage": {"as_of", "stale", "counts", "sections", "rule_count"},
+    "RulesPage": {"as_of", "stale", "counts", "sections", "rule_count", "deleted"},
     "RuleAlert": {
         "alert_id",
         "message",
@@ -255,6 +255,7 @@ STAGE3_PROPERTIES = {
         "alert_id",
         "message",
         "application",
+        "node_name",
         "component",
         "schema",
         "lane",

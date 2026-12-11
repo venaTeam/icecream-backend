@@ -288,6 +288,10 @@ class RulesPage(BaseModel):
     counts: dict[State, int]
     sections: list[FolderSection]
     rule_count: int = Field(description="The Rules tab number; copies are not counted.")
+    deleted: int | None = Field(
+        description="Rules Icecream deleted in the team's folders, migrated originals left out; "
+        "None when it could not be read.",
+    )
 
 
 class RequestRef(BaseModel):
@@ -524,6 +528,7 @@ class AlertRow(BaseModel):
     message: str
     application: str
     component: str
+    node_name: str | None = Field(description="The node the alert came from.")
     schema_: SchemaVersion = Field(alias="schema")
     lane: State | None
     category: Category | None

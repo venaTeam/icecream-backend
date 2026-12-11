@@ -396,6 +396,7 @@ def rules_page(
     snapshot: Snapshot,
     state: State | Literal["all"] | None = None,
     l3: Sequence[LinkedTeam] = (),
+    deleted: int | None = None,
 ) -> RulesPage:
     """The Rules screen: **Not in your folders** first, when it has rules (RU-1), by application
     then title, then a section for each of the team's folders in its order, even one with no rules
@@ -453,6 +454,7 @@ def rules_page(
         counts=state_counts(rules),
         sections=sections,
         rule_count=rule_count(rules),
+        deleted=deleted,
     )
 
 

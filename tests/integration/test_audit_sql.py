@@ -21,6 +21,7 @@ from alerts_bi_shared.db.connection import WebDatabasePool
 from icecream.audit import RuleChanges
 from icecream.config import Settings
 from icecream.errors import DatabaseUnavailableError
+from icecream.registry.store import SqlRegistry
 from icecream.sql import open_pool
 from tests.conftest import FakeClock
 from tests.contracts.registry_contract import JAN_2001, UID_PREFIX
@@ -180,3 +181,46 @@ def test_deleted_uids_are_the_ones_icecream_deleted(changes: RuleChanges) -> Non
 
     assert changes.deleted_uids([deleted, edited, unknown, deleted.upper()]) == {deleted}
     assert changes.deleted_uids([]) == set()
+
+
+def test_deleted_in_folders_counts_rules_deleted_without_a_copy(
+    pool: WebDatabasePool, changes: RuleChanges
+) -> None:
+    """Next step's `deleted`: each rule deleted in the folders once, however often; not an edit, not
+    a migrated original (it counts as migrated), not another folder's."""
+    folder, other = fresh_uid("folder"), fresh_uid("other")
+    noise, twice, original, edited, elsewhere = (
+        fresh_uid(name) for name in ("noise", "twice", "original", "edited", "elsewhere")
+    )
+    for uid, action, where in (
+        (noise, "delete", folder),
+        (twice, "delete", folder),
+        (twice, "delete", folder),
+        (original, "delete", folder),
+        (edited, "edit_v1", folder),
+        (elsewhere, "delete", other),
+    ):
+        changes.record(
+            rule_uid=uid,
+            rule_title="Kafka consumer lag",
+            folder_uid=where,
+            team_id=None,
+            action=action,
+            fields=None,
+            by="alice",
+        )
+    SqlRegistry(pool, FakeClock()).record_migration(
+        original_uid=original,
+        original_title="Kafka consumer lag",
+        created_uid=fresh_uid("copy"),
+        created_title="Kafka consumer lag",
+        folder_uid=folder,
+        deleted_original=False,
+        created_via="clone",
+        migrated_by="alice",
+    )
+
+    assert changes.deleted_in_folders([folder]) == 2
+    assert changes.deleted_in_folders([folder, other]) == 3
+    assert changes.deleted_in_folders([fresh_uid("empty")]) == 0
+    assert changes.deleted_in_folders([]) == 0

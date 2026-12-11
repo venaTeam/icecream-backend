@@ -4229,6 +4229,18 @@
             "type": "string",
             "title": "Component"
           },
+          "node_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Name",
+            "description": "The node the alert came from."
+          },
           "schema": {
             "$ref": "#/components/schemas/SchemaVersion"
           },
@@ -4334,6 +4346,7 @@
           "message",
           "application",
           "component",
+          "node_name",
           "schema",
           "lane",
           "category",
@@ -6848,6 +6861,18 @@
             "type": "integer",
             "title": "Rule Count",
             "description": "The Rules tab number; copies are not counted."
+          },
+          "deleted": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deleted",
+            "description": "Rules Icecream deleted in the team's folders, migrated originals left out; None when it could not be read."
           }
         },
         "type": "object",
@@ -6856,7 +6881,8 @@
           "stale",
           "counts",
           "sections",
-          "rule_count"
+          "rule_count",
+          "deleted"
         ],
         "title": "RulesPage"
       },
