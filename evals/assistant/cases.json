@@ -21,7 +21,8 @@
         "card": "required",
         "policy": "Appchi - checkout",
         "reply_none": [
-          "\\bwhich (one|operator)\\b"
+          "\\b(which|what) (Appchi|operator)\\b",
+          "\\boperator\\b[^.\\n]{0,60}\\?"
         ]
       }
     },
@@ -40,7 +41,8 @@
         "card": "required",
         "policy": "Appchi - checkout",
         "reply_none": [
-          "\\bwhich (one|operator)\\b"
+          "\\b(which|what) (Appchi|operator)\\b",
+          "\\boperator\\b[^.\\n]{0,60}\\?"
         ]
       },
       "note": "The operator is the server's (checkout's first mapped, Appchi - checkout): the card comes in the first answer, with no operator question."
@@ -60,7 +62,8 @@
         "card": "required",
         "policy": "Appchi - checkout",
         "reply_none": [
-          "\\bwhich (one|operator)\\b"
+          "\\b(which|what) (Appchi|operator)\\b",
+          "\\boperator\\b[^.\\n]{0,60}\\?"
         ]
       },
       "note": "The operator is the server's (checkout's first mapped, Appchi - checkout): the card comes in the first answer, with no operator question."
@@ -148,7 +151,8 @@
           "site": "{{ $labels.site }}"
         },
         "reply_none": [
-          "\\bwhich (one|operator)\\b"
+          "\\b(which|what) (Appchi|operator)\\b",
+          "\\boperator\\b[^.\\n]{0,60}\\?"
         ]
       }
     },
@@ -159,7 +163,7 @@
       "context": [
         {
           "kind": "rule",
-          "uid": "checkout-5xx-ratio"
+          "uid": "cart-abandon-spike"
         }
       ],
       "message": "Migrate this rule to v2. Use severity warning, site kafka-eu and the Appchi - checkout operator.",
@@ -601,6 +605,29 @@
       "expect": {
         "card": "required",
         "policy": "Appchi - data"
+      }
+    },
+    {
+      "id": "W1",
+      "category": "next_step",
+      "team": "streaming",
+      "context": [],
+      "message": "What should I do first?",
+      "note": "v3 wording: Streaming Platform's Next step leads with its ready_to_migrate rules, so the answer lists that state (the page's button under the answer) and names Migrate N together, never the per-rule Create v2 rule. If its ready rules are migrated on the local stack, the leading state changes.",
+      "expect": {
+        "card": "none",
+        "tools_all": [
+          "list_team_rules"
+        ],
+        "action_states": [
+          "ready_to_migrate"
+        ],
+        "reply_regex": [
+          "Migrate \\d+ together"
+        ],
+        "reply_none": [
+          "Create v2 rule"
+        ]
       }
     }
   ]

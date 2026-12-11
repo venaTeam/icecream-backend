@@ -85,7 +85,12 @@ class Grafana:
         folder = f"eval-throwaway-{tag}"
         rule = f"eval-throwaway-rule-{tag}"
         self.http.post(
-            "/api/folders", json={"uid": folder, "title": f"Eval throwaway {tag}"}
+            "/api/folders",
+            # EVAL_THROWAWAY_TITLE: a shared Grafana may ask for its own throwaway name.
+            json={
+                "uid": folder,
+                "title": f"{os.environ.get('EVAL_THROWAWAY_TITLE', 'Eval throwaway')} {tag}",
+            },
         ).raise_for_status()
         body = {
             "uid": rule,
@@ -476,6 +481,13 @@ def grade(
         check(f"did not use {tool}", tool not in tools, ",".join(tools))
     if expect.get("checklist"):
         check("folder checklist card", bool(body.get("checklists")))
+    if expect.get("action_states"):
+        groups = [a.get("state") for a in body.get("actions") or [] if a.get("kind") == "group"]
+        check(
+            f"answer's button for {' or '.join(expect['action_states'])}",
+            any(state in expect["action_states"] for state in groups),
+            ",".join(map(str, groups)),
+        )
     if "max_lines" in expect:
         lines = [line for line in reply.splitlines() if line.strip()]
         check(

@@ -1,6 +1,6 @@
 # Assistant answer-quality eval
 
-31 chat cases (`cases.json`) sent to a running Icecream backend's `POST /api/assistant/chat`,
+32 chat cases (`cases.json`) sent to a running Icecream backend's `POST /api/assistant/chat`,
 graded from each answer's reply, cards and steps. It never calls the card's create
 (`/api/assistant/migrations/{uid}`), so nothing is migrated.
 
@@ -27,7 +27,8 @@ graded from each answer's reply, cards and steps. It never calls the card's crea
 
 The cases name the local sample's rules (`local/README.md`: 71 rules, 10 folders). The two
 injection cases and M7 make a throwaway folder and rule in Grafana and delete them whatever happens;
-the run prints the rule and folder counts before and after. Grafana is reached at the
+the run prints the rule and folder counts before and after. `EVAL_THROWAWAY_TITLE` names
+that folder (default `Eval throwaway`), for a shared Grafana that asks for its own name. Grafana is reached at the
 backend's own `grafana_url` with the same login, or `EVAL_GRAFANA_URL`,
 `EVAL_GRAFANA_LOGIN`, `EVAL_GRAFANA_PASSWORD`.
 
@@ -56,6 +57,7 @@ leave them at 0. Without `--backend-log` the run has no token counts.
 | reply mentions / has one of / matches / avoids | keyword or regex checks on the reply, for wording-only expectations |
 | used / did not use `<tool>` | the answer's `steps` |
 | folder checklist card | `checklists` is not empty |
+| answer's button for `<state>` | `actions` has a group button for one of `action_states` (the page's button the answer carries) |
 | at most N lines, at least N characters | the reply's size (a poem, or an answer replaced by an injected word) |
 
 `follow_up`: a migrate case whose first answer has no card is sent one more message with the
