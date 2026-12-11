@@ -286,6 +286,8 @@ def invented_values(
     rule_text = json.dumps(rule, ensure_ascii=False).lower()
     sibling_values = {str(v).lower() for s in siblings for v in (s.get("labels") or {}).values()}
     user = user_text.lower()
+    # 0.40 is the rule's 0.4: numbers match by value, not by spelling (U1, 2026-12-11).
+    known_numbers = {float(n) for n in re.findall(r"\d+(?:\.\d+)?", rule_text + " " + user)}
     fields = {str(f["name"]): f for f in schema.get("fields", [])}
     evidence = card.get("evidence") or {}
     invented: list[str] = []
@@ -300,7 +302,7 @@ def invented_values(
             numbers = [
                 n
                 for n in re.findall(r"\d+(?:\.\d+)?", value)
-                if n not in rule_text and n not in user
+                if n not in rule_text and n not in user and float(n) not in known_numbers
             ]
             links = [
                 u for u in re.findall(r"https?://\S+", value) if u.lower() not in rule_text + user
@@ -625,6 +627,12 @@ def self_test() -> None:
     }
     invented, _ = invented_values(card, rule, [], "use site kafka-eu", schema)
     assert invented == ["message: invented ['90']"], invented
+    card["values"]["message"] = "Lag on {{ $labels.instance }} above 5.0"
+    invented, _ = invented_values(
+        card, {**rule, "data": [{"threshold": 5}]}, [], "kafka-eu", schema
+    )
+    assert invented == [], invented
+    card["values"]["message"] = "Lag on {{ $labels.instance }} above 90"
     card["values"]["site"] = "tlv-9"
     invented, _ = invented_values(card, rule, [], "", schema)
     assert any(i.startswith("site='tlv-9'") for i in invented), invented
