@@ -222,9 +222,10 @@ RULE_SECTION = (
     "judging it. Suggestion cards (suggest_changes) are for the user to copy; only a migration "
     "card's Create v2 rule button writes anything, and the V1 rule is kept."
 )
+# v3 has no folder page: a folder is only attached (2026-12-11).
 FOLDER_SECTION = (
-    "## The folder open beside the chat\n"
-    f"The user has this folder open in Icecream: {FOLDER_LINK}\n"
+    "## The folder attached to the chat\n"
+    f"The user attached this folder to the chat: {FOLDER_LINK}\n"
     'When they say "this folder" or "these rules", they mean it. Scan it with review_folder '
     "before answering, and check single rules with check_rule."
 )
@@ -241,6 +242,37 @@ def test_the_open_folder_section_is_the_approved_text() -> None:
     prompt = build_system_prompt(SCHEMA, context=[OpenItem("folder", FOLDER_LINK)])
     assert FOLDER_SECTION in prompt
     for old in ("The folder open in the migration tool", "folder overview", "no form on this"):
+        assert old not in prompt
+
+
+def test_what_to_do_first_follows_next_step_and_names_the_pages_buttons() -> None:
+    prompt = " ".join(build_system_prompt(SCHEMA).split())
+    assert "Recommend what Next step leads with" in prompt
+    for order in (
+        "delete_first, fix_noise_first, ready_to_migrate, review_first",
+        "ready_to_migrate, review_first, migrated, delete_first, fix_noise_first",
+        "with the critical_no_runbook problem, which need a runbook link, then v2_better_message",
+    ):
+        assert order in prompt
+    for button in (
+        '"Migrate N together"',
+        '"Draft the empty fields with the assistant"',
+        '"Review and delete N"',
+        '"Fix the noise of N"',
+        '"Fix N messages"',
+        '"Show N in Rules"',
+    ):
+        assert button in prompt
+    assert "Never tell them to migrate a group one rule at a time" in prompt
+    assert '"Open the replay"' in " ".join(build_system_prompt(SCHEMA, dry_run=True).split())
+
+
+@pytest.mark.parametrize(
+    "context", [None, [OpenItem("rule", RULE_LINK)], [OpenItem("folder", FOLDER_LINK)]]
+)
+def test_the_prompt_names_no_page_v3_retired(context: list[OpenItem] | None) -> None:
+    prompt = build_system_prompt(SCHEMA, dry_run=True, context=context).lower()
+    for old in ("overview", "action plan", "migrate page", "folder page", "folder open"):
         assert old not in prompt
 
 

@@ -298,17 +298,20 @@ class Toolbox:
             ),
             _function(
                 "propose_migration",
-                "Offer the user a complete V2 version of a V1 rule as a card they can review "
-                "and create with one click. You cannot create it yourself. Send the full set "
-                "of labels and annotations the V2 rule should have; the draft is checked "
-                "first and refused if anything is wrong.",
+                "Offer the user a complete V2 version of the V1 rule open beside the chat as a "
+                "card they can review and create with one click (Create v2 rule). You cannot "
+                "create it yourself. Send the full set of labels and annotations the V2 rule "
+                "should have; the draft is checked first and refused if anything is wrong. For "
+                "several rules use list_team_rules with their state instead: the answer gets "
+                "the review table's button, Migrate N together.",
                 _PROPOSAL_PARAMETERS,
             ),
             _function(
                 "team_progress",
                 # TX-48
                 "The team's migration progress: rules migrated in each recent week, the date it "
-                "finishes at this pace, and the biggest next step with its size. Read-only.",
+                "finishes at this pace, its V1 rules left, and how many rules to delete "
+                "(delete_first). What to do next comes from list_team_rules. Read-only.",
                 {"type": "object", "properties": {}, "additionalProperties": False},
             ),
             _function(
@@ -316,7 +319,9 @@ class Toolbox:
                 "The open team's rules as its Rules page lists them, most alerts first: each with "
                 "its state today (what to do with it), its problems and its alerts in the latest "
                 "week, and counts of every state. Use it to name the rules behind a next step, or "
-                "to answer which rules need what. Read-only.",
+                "to answer which rules need what. With a state, your answer gets the page's "
+                "button for the rules listed (for example Migrate N together, Review and delete "
+                "N). Read-only.",
                 {
                     "type": "object",
                     "properties": {
@@ -347,7 +352,8 @@ class Toolbox:
                     "Replay the rule as it is (V1) and with a new threshold and/or pending "
                     "period (V2) over the past 7 days with Grafana's own evaluation, and "
                     "compare their incidents. Read-only. Use it before advising a "
-                    "threshold or 'for' change.",
+                    "threshold or 'for' change. Your answer gets the button Open the replay "
+                    "(the rule's page).",
                     _DRY_RUN_PARAMETERS,
                 )
             )

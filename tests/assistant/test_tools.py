@@ -131,7 +131,8 @@ async def test_team_progress_needs_a_team() -> None:
 TX_47 = "Read the team's progress"
 TX_48 = (
     "The team's migration progress: rules migrated in each recent week, the date it finishes at "
-    "this pace, and the biggest next step with its size. Read-only."
+    "this pace, its V1 rules left, and how many rules to delete (delete_first). What to do next "
+    "comes from list_team_rules. Read-only."
 )
 TX_49 = (
     "get_rule_definition includes weekly_review: the latest weekly review's verdicts on the "

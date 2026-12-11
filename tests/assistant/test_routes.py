@@ -267,7 +267,7 @@ def test_the_open_folder_reaches_the_model_as_context(
     body = ask("Review this folder", folder_url=f"{GRAFANA}/dashboards/f/f1/kafka")
     assert logged_in.post("/api/assistant/chat", json=body).status_code == 200
     system = system_prompt(route)
-    assert f"The user has this folder open in Icecream: {GRAFANA}/dashboards/f/f1/\n" in system
+    assert f"The user attached this folder to the chat: {GRAFANA}/dashboards/f/f1/\n" in system
     assert "folder overview" not in system
 
 

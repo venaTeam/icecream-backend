@@ -404,7 +404,7 @@ class IcecreamBackend:
 
     async def team_progress(self, team_id: str) -> dict[str, Any]:
         """V2-5 for the open team: its rules (its folders, the team cache) and the weeks the pace
-        reads, as the Overview reads them. Counts and dates only: no folder or rule is named, so no
+        reads, as History reads them. Counts and dates only: no folder or rule is named, so no
         View check, as a list has none."""
         services = self._services
         try:
