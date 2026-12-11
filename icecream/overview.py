@@ -146,7 +146,8 @@ def build_overview(
         side=Side(
             phase=phase,
             v1_left=left,
-            migrated_all_time=sum(view.state == "migrated" for view in board),
+            # the copies, as Next step counts: a deleted original is not listed, its copy is
+            migrated_all_time=sum(rules.is_copy(view.uid) for view in listed(rules)),
             v1_operators=team.v1_operators,
             v2_operators=team.v2_operators,
             loudest=loudest,
