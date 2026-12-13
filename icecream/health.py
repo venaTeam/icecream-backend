@@ -1,7 +1,7 @@
 """GET /healthz: ready only when SQL Server answers and admin's migrations are applied.
 
 The tables are the ones this backend reads and writes; the columns are the ones it names, as
-admin's migrations 020 and 023 to 029 create them. A probe selects no rows (`TOP 0`), so a
+admin's migrations 020 and 023 to 030 create them. A probe selects no rows (`TOP 0`), so a
 table that is missing, or lacks a column, fails without reading anything.
 """
 

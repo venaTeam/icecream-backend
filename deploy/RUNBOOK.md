@@ -85,7 +85,7 @@ What changes for this deploy:
 
 1. Collect the inputs (section 1), with the Grafana token (1.8) and the integration check (1.9).
 2. Get the code (section 2).
-3. Database: migrations 023 to 029, then the teams import (section 3).
+3. Database: migrations 023 to 030, then the teams import (section 3).
 4. Deploy admin and run the weekly job (section 4).
 5. Grafana prerequisites (section 5).
 6. Build the Icecream images, and find the exporter image in the mirror (section 6).
@@ -104,11 +104,11 @@ hosts before and after cutover. Section 10 moves the old hosts to Icecream.
 
 This runbook uses the word for two unrelated things. Always say which one.
 
-**1. SQL schema migrations: admin's `001` to `029`.**
+**1. SQL schema migrations: admin's `001` to `030`.**
 
 They change the database's tables and views. This deploy needs `023_teams`,
 `024_icecream_alerts`, `025_web_sessions`, `026_rule_migrations`, `027_rule_changes`,
-`028_team_links_requests` and `029_team_department_group` (section 3).
+`028_team_links_requests`, `029_team_department_group` and `030_deleted_rule_backups` (section 3).
 
 - **Files.** Each is a SQL file `src/engine/db/migrations/0NN_<name>.sql` with an Alembic revision
   `src/engine/db/migrations/versions/0NN_<name>.py`. `env.py` builds the connection from the
@@ -675,10 +675,10 @@ so in the deployment record.
 
 ---
 
-## 3. Database (SQL Server): admin migrations 023 to 029, then the teams import
+## 3. Database (SQL Server): admin migrations 023 to 030, then the teams import
 
 Admin owns every migration. Icecream holds none. The backend's `/healthz` needs the tables of
-migrations 020 and 023 to 029 (backend: `icecream/health.py`).
+migrations 020 and 023 to 030 (backend: `icecream/health.py`).
 
 | Migration | Creates (from admin: `src/engine/db/migrations/`) |
 |---|---|
@@ -689,6 +689,7 @@ migrations 020 and 023 to 029 (backend: `icecream/health.py`).
 | `027_rule_changes` | table `rule_changes` (append only: a trigger refuses UPDATE and DELETE) |
 | `028_team_links_requests` | column `teams.team_level`; tables `team_links`, `team_link_applications` and `migration_requests` |
 | `029_team_department_group` | columns `teams.department` and `teams.team_group` |
+| `030_deleted_rule_backups` | table `deleted_rule_backups`, a backup of each rule Icecream deletes |
 
 Migrations run as `alerts-bi-admin db setup`. It creates `SQL_DATABASE` if it is missing,
 applies only the missing migrations and refuses checksum drift (admin: README section 5;
@@ -1248,7 +1249,8 @@ These are the tables `/healthz` probes (backend: `icecream/health.py`):
 - `team_links`, `team_link_applications` and `migration_requests`;
 - the views `icecream_alerts` and `icecream_weeks`;
 - the view `portal_reviews`;
-- `rule_changes`.
+- `rule_changes`;
+- `deleted_rule_backups` (admin's migration 030).
 
 The code also reads `run_icecream_alerts` (`icecream/weekly.py`) and inserts into `team_changes`
 (`icecream/teams.py`), although `/healthz` does not probe them.
@@ -1258,7 +1260,8 @@ The rights the code needs:
 - **Writes:** `web_sessions` (INSERT, UPDATE, DELETE), `rule_migrations` (INSERT, UPDATE),
   `rule_changes` (INSERT), `teams` (INSERT, UPDATE), `team_operators` and `team_folders` (INSERT,
   DELETE), `team_changes` (INSERT), `team_links` (INSERT, DELETE), `team_link_applications`
-  (INSERT; its rows go with their link, ON DELETE CASCADE), `migration_requests` (INSERT, UPDATE).
+  (INSERT; its rows go with their link, ON DELETE CASCADE), `migration_requests` (INSERT, UPDATE),
+  `deleted_rule_backups` (INSERT; a rule is deleted only after its backup is written).
 - **Reads:** SELECT on all of the above. `rule_migration_seed_scans` needs SELECT only: `/healthz`
   probes it, and nothing else reads or writes it now (`icecream/registry/store.py`).
 
@@ -2144,7 +2147,7 @@ oc set env deployment/icecream-backend -c icecream-backend -n "$NS" ASSISTANT_EN
 
 - **No migration was applied** in 3.5: redeploy the previous release with its own files and
   digests (admin: README section 12).
-- **Migrations 023 to 029, or others, were applied:** an older admin image stops in its init
+- **Migrations 023 to 030, or others, were applied:** an older admin image stops in its init
   container with `Can't locate revision identified by '<revision>'`. There are two ways back:
   1. keep this admin image (the new tables do not change older tables);
   2. the database owner restores the backup from 3.5, with the previous image, files and registry.
